@@ -6,6 +6,7 @@ import type { PointerEvent as ReactPointerEvent, MouseEvent as ReactMouseEvent, 
 import { usePlanetData } from "../../App.tsx";
 import { appStore, useAppState } from "../../state/store.ts";
 import type { AppState, AppStore } from "../../state/store.ts";
+import { useSelectionPulse } from "../../ui/selectionPulse.ts";
 import Tooltip from "../../ui/Tooltip.tsx";
 import { DomainHighlights, DomainLabels, DomainPaths, WallPaths } from "./DomainPaths.tsx";
 import type { MapAnchor, MapShape } from "./DomainPaths.tsx";
@@ -27,6 +28,8 @@ const GRATICULE_STEP_DEG = 15;
 export const LABEL_ZOOM = 2;
 /** Spacing of the unclaimed-land hatch lines, in px at 1×. */
 const HATCH_PX = 6;
+/** Starting radius of the selection pulse ring in screen px; `.selection-pulse` scales it 6×. */
+export const PULSE_RADIUS_PX = 6;
 
 type PointerPosition = { x: number; y: number } | null;
 
@@ -86,6 +89,7 @@ export default function MapView({ store = appStore }: MapViewProps) {
   const hoveredId = useAppState(selectHoveredId, store);
   const [pointer, setPointer] = useState<PointerPosition>(null);
   const [zoomedIn, setZoomedIn] = useState(false);
+  const pulse = useSelectionPulse(selectedId);
 
   const projection = useMemo(() => createMapProjection(size), [size]);
   const geometry = useMemo(() => {
@@ -180,6 +184,7 @@ export default function MapView({ store = appStore }: MapViewProps) {
     [store],
   );
 
+  const pulseAnchor = pulse === null ? undefined : [...geometry.labels, ...geometry.markers].find((a) => a.id === pulse.id);
   const label = hoveredId === null ? null : (data.byId.get(hoveredId)?.name ?? null);
 
   return (
@@ -219,8 +224,28 @@ export default function MapView({ store = appStore }: MapViewProps) {
         </g>
         <g ref={labelsRef}>
           <DomainLabels anchors={geometry.labels} selectedId={selectedId} showAll={zoomedIn} />
+          {/* Screen-space anchored like the labels, so the ring keeps its pixel size at every zoom. */}
+          {pulse !== null && pulseAnchor !== undefined && (
+            <g
+              key={pulse.key}
+              data-selection-pulse={pulse.id}
+              data-anchor-x={pulseAnchor.x}
+              data-anchor-y={pulseAnchor.y}
+              className="pointer-events-none"
+            >
+              <circle
+                r={PULSE_RADIUS_PX}
+                fill="none"
+                className="selection-pulse stroke-accent"
+                strokeWidth={2}
+                vectorEffect="non-scaling-stroke"
+              />
+            </g>
+          )}
         </g>
       </svg>
+      {/* §6: static scanlines over the view area only, under the markers and tooltip. */}
+      <div aria-hidden="true" className="scanlines pointer-events-none absolute inset-0" />
       <div ref={markersRef}>
         <Markers2D markers={geometry.markers} selectedId={selectedId} />
       </div>
