@@ -63,3 +63,32 @@ test("globe renders the data pack: 9 sampled points give at least 3 distinct col
     .poll(async () => new Set(await sampleGlobeColours(page)).size, { timeout: 30_000, intervals: [500, 1000, 2000] })
     .toBeGreaterThanOrEqual(3);
 });
+
+test("clicking the projected screen position of doomstadt.center selects it; clicking space clears", async ({ page }) => {
+  // SwiftShader WebGL in CI is slow. Reduced motion makes the camera focus instant and stops auto-rotate.
+  test.setTimeout(120_000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // The deep link selects doomstadt, so the camera focuses it: its centre projects to the middle of the canvas.
+  await page.goto("/?domain=doomstadt");
+  const canvas = page.locator("main canvas");
+  await expect(canvas).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('main [role="status"]')).toHaveCount(0, { timeout: 30_000 });
+  const inspector = page.getByRole("complementary");
+  await expect(inspector.getByRole("heading", { level: 2 })).toHaveText(/doomstadt/i, { timeout: 30_000 });
+
+  const box = await canvas.boundingBox();
+  if (box === null) throw new Error("globe canvas has no bounding box");
+
+  // Empty space in the bottom-left corner, well outside the globe disc: clears the selection.
+  await page.mouse.click(box.x + 40, box.y + box.height - 40);
+  await expect(page).not.toHaveURL(/domain=/, { timeout: 30_000 });
+  await expect(inspector).toHaveCount(0, { timeout: 30_000 });
+
+  // The camera still looks at doomstadt.center, which projects to the canvas centre.
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(page).toHaveURL(/[?&]domain=doomstadt(&|$)/, { timeout: 30_000 });
+  await expect(page.getByRole("complementary").getByRole("heading", { level: 2 })).toHaveText(/doomstadt/i, {
+    timeout: 30_000,
+  });
+});
