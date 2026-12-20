@@ -123,3 +123,62 @@
     outline-offset: 2px;
   }
 }
+
+/*
+ * §6 Tactical effects. All static except the selection pulse, which plays exactly once and never loops (§9).
+ */
+@layer components {
+  /*
+   * Static scanlines over the view area: 2 px lines every 4 px at 3 % opacity. The repeating
+   * gradient uses hard stops only, so it draws flat stripes, not a colour gradient (§9).
+   */
+  .scanlines {
+    background-image: repeating-linear-gradient(to bottom, var(--color-text) 0 2px, transparent 2px 4px);
+    opacity: 0.03;
+  }
+
+  /* The one gradient §9 allows: a radial vignette behind the globe, `bg` fading to black at the edges. */
+  .globe-vignette {
+    background-image: radial-gradient(ellipse at center, var(--color-bg) 45%, #000 100%);
+  }
+
+  /*
+   * The selection pulse: one `accent` ring growing 8× from the domain centre and fading out over
+   * 600 ms (SELECTION_PULSE_MS in src/ui/selectionPulse.ts), played once per mount. Used on an
+   * SVG circle (map) and a DOM ring (globe); the stroke stays 2 px while the ring scales.
+   */
+  .selection-pulse {
+    transform-box: fill-box;
+    transform-origin: center;
+    /* Grows with the shared easing and fades with ease-in, so the ring stays readable until it is wide. */
+    animation:
+      selection-pulse-grow 600ms cubic-bezier(0.22, 1, 0.36, 1) 1 forwards,
+      selection-pulse-fade 600ms ease-in 1 forwards;
+  }
+
+  @keyframes selection-pulse-grow {
+    from {
+      scale: 1;
+    }
+    to {
+      scale: 8;
+    }
+  }
+
+  @keyframes selection-pulse-fade {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+
+  /* §6 reduced motion: no pulse (the hook never mounts it; this is the CSS backstop). */
+  @media (prefers-reduced-motion: reduce) {
+    .selection-pulse {
+      animation: none;
+      opacity: 0;
+    }
+  }
+}

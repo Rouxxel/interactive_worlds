@@ -1,13 +1,16 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { Color } from "three";
+import { BufferGeometry, Color, Float32BufferAttribute, LineBasicMaterial, LineSegments, Vector3 } from "three";
+import type { Camera } from "three";
 import { usePlanetData } from "../../App.tsx";
+import { lonLatToVec3 } from "../../geo/coords.ts";
 import type { FillPalette } from "../../geo/fillTexture.ts";
 import { appStore, useAppState } from "../../state/store.ts";
-import type { AppState } from "../../state/store.ts";
+import type { AppState, AppStore } from "../../state/store.ts";
+import { useSelectionPulse } from "../../ui/selectionPulse.ts";
 import Tooltip from "../../ui/Tooltip.tsx";
 import { BorderLines } from "./BorderLines.tsx";
-import { MarkerLayer, MarkerProjector, MarkerRegistry } from "./Markers3D.tsx";
+import { isFacingCamera, MarkerLayer, MarkerProjector, MarkerRegistry, placeMarker } from "./Markers3D.tsx";
 import { startCameraFocus } from "./cameraFocus.ts";
 import type { CameraFocus } from "./cameraFocus.ts";
 import { PlanetMesh } from "./PlanetMesh.tsx";
@@ -17,6 +20,17 @@ import { getReducedMotionQuery, useOrbitControls } from "./useOrbitControls.ts";
 
 /** Starting camera distance: between the 1.3–4 clamps, with the whole globe in frame. */
 const CAMERA_DISTANCE = 2.8;
+
+/** AESTHETICS §6 / §9: the globe graticule is a static 15° lat/lon grid, like the map's. */
+const GRATICULE_STEP_DEG = 15;
+/** Sample spacing along each graticule line, in degrees (smooth at the closest zoom). */
+const GRATICULE_SAMPLE_DEG = 2;
+/** Just above the planet (1) and below the borders (1.002) and The Shield (1.003). */
+export const GRATICULE_RADIUS = 1.0015;
+/** Starting radius of the selection pulse ring in CSS px; `.selection-pulse` scales it 8×. */
+const PULSE_RADIUS_PX = 6;
+/** Side of the pulse's SVG box: fits the ring at 8× (96 px) plus its stroke. */
+const PULSE_BOX_PX = 104;
 
 type PointerPosition = { x: number; y: number } | null;
 
@@ -44,7 +58,64 @@ function readGlobeColors() {
     highlight,
     border: new Color(readToken("--color-domain-border")),
     accent: new Color(readToken("--color-accent")),
+    graticule: parseHexWithAlpha(readToken("--color-graticule")),
   };
+}
+
+/** `#rrggbb` or `#rrggbbaa` as a three colour plus opacity (three's Color ignores the alpha byte). */
+export function parseHexWithAlpha(hex: string): { color: Color; opacity: number } {
+  const match = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(hex);
+  if (match === null) throw new Error(`Expected a #rrggbb(aa) colour token, got ${hex}`);
+  return {
+    color: new Color(`#${match[1]}`),
+    opacity: match[2] === undefined ? 1 : parseInt(match[2], 16) / 255,
+  };
+}
+
+/**
+ * Flat xyz pairs (one line segment per pair) for a `stepDeg` lat/lon grid on a sphere of
+ * `radius`: every meridian from pole to pole and every parallel strictly between the poles,
+ * sampled every `sampleDeg` degrees.
+ */
+export function graticulePositions(stepDeg: number, sampleDeg: number, radius: number): number[] {
+  const out: number[] = [];
+  const segment = (lonA: number, latA: number, lonB: number, latB: number) => {
+    const a = lonLatToVec3(lonA, latA, radius);
+    const b = lonLatToVec3(lonB, latB, radius);
+    out.push(a.x, a.y, a.z, b.x, b.y, b.z);
+  };
+  for (let lon = -180; lon < 180; lon += stepDeg) {
+    for (let lat = -90; lat < 90; lat += sampleDeg) segment(lon, lat, lon, Math.min(90, lat + sampleDeg));
+  }
+  for (let lat = -90 + stepDeg; lat < 90; lat += stepDeg) {
+    for (let lon = -180; lon < 180; lon += sampleDeg) segment(lon, lat, Math.min(180, lon + sampleDeg), lat);
+  }
+  return out;
+}
+
+/** Builds the graticule line object (module-level, so the hooks never mutate three objects). */
+function createGraticule(color: Color, opacity: number): LineSegments {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute(
+    "position",
+    new Float32BufferAttribute(graticulePositions(GRATICULE_STEP_DEG, GRATICULE_SAMPLE_DEG, GRATICULE_RADIUS), 3),
+  );
+  const material = new LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false });
+  const lines = new LineSegments(geometry, material);
+  lines.raycast = () => {}; // never steals hover or clicks from the planet
+  return lines;
+}
+
+function disposeGraticule(lines: LineSegments): void {
+  lines.geometry.dispose();
+  (lines.material as LineBasicMaterial).dispose();
+}
+
+/** The static 15° graticule: 1 px lines in the `graticule` token, drawn under the borders. */
+function Graticule({ color, opacity }: { color: Color; opacity: number }) {
+  const lines = useMemo(() => createGraticule(color, opacity), [color, opacity]);
+  useEffect(() => () => disposeGraticule(lines), [lines]);
+  return <primitive object={lines} />;
 }
 
 const selectSelectedId = (state: AppState) => state.selectedId;
@@ -116,6 +187,7 @@ const Globe = memo(function Globe({ onPointer }: GlobeProps) {
   return (
     <>
       <PlanetMesh palette={colors.palette} highlight={colors.highlight} onPointer={onPointer} />
+      <Graticule color={colors.graticule.color} opacity={colors.graticule.opacity} />
       <BorderLines color={colors.border} />
       <ShieldWall color={colors.accent} />
     </>
@@ -130,11 +202,97 @@ function GlobeTooltip({ position }: { position: PointerPosition }) {
   return <Tooltip label={label} position={position} />;
 }
 
+const pulseScratch = new Vector3();
+
+/** Moves the pulse over `point`, or hides it while `point` faces away or is off screen (module-level: it mutates the camera's matrices). */
+function placePulse(element: HTMLElement, point: Vector3, camera: Camera, size: { width: number; height: number }): void {
+  if (!isFacingCamera(point, camera.position)) {
+    placeMarker(element, null);
+    return;
+  }
+  camera.updateMatrixWorld();
+  pulseScratch.copy(point).project(camera);
+  const onScreen = Math.abs(pulseScratch.x) <= 1 && Math.abs(pulseScratch.y) <= 1;
+  placeMarker(
+    element,
+    onScreen ? { x: ((pulseScratch.x + 1) / 2) * size.width, y: ((1 - pulseScratch.y) / 2) * size.height } : null,
+  );
+}
+
+/**
+ * Inside the `<Canvas>`: while the selection pulse plays (registered in `registry` under the
+ * selected domain's id), places it over the domain centre every frame, so it follows the camera
+ * focus. Mount it after `Globe`, so it sees the camera's final position for the frame.
+ */
+function PulseProjector({ registry }: { registry: MarkerRegistry }) {
+  const data = usePlanetData();
+  const selectedId = useAppState(selectSelectedId);
+  const camera = useThree((state) => state.camera);
+  const size = useThree((state) => state.size);
+  const point = useMemo(() => {
+    const domain = selectedId === null ? undefined : data.byId.get(selectedId);
+    if (domain === undefined) return null;
+    const p = lonLatToVec3(domain.center.lon, domain.center.lat, 1);
+    return new Vector3(p.x, p.y, p.z);
+  }, [data, selectedId]);
+
+  useFrame(() => {
+    if (point === null || selectedId === null) return;
+    const element = registry.get(selectedId);
+    if (element !== undefined) placePulse(element, point, camera, size);
+  });
+  return null;
+}
+
+interface GlobePulseLayerProps {
+  registry: MarkerRegistry;
+  /** Defaults to the app-wide store; tests pass their own. */
+  store?: AppStore;
+}
+
+/**
+ * DOM overlay for the selection pulse (AESTHETICS §6): one `accent` ring, 600 ms, once per
+ * selection, never under reduced motion. `PulseProjector` positions it in screen space, so the
+ * ring has the same pixel size as the map's.
+ */
+export function GlobePulseLayer({ registry, store = appStore }: GlobePulseLayerProps) {
+  const selectedId = useAppState(selectSelectedId, store);
+  const pulse = useSelectionPulse(selectedId);
+  if (pulse === null) return null;
+  return (
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+      <div
+        key={pulse.key}
+        data-selection-pulse={pulse.id}
+        ref={(element) => {
+          if (element === null) return;
+          registry.attach(pulse.id, element);
+          return () => registry.detach(pulse.id, element);
+        }}
+        className="absolute top-0 left-0"
+      >
+        <svg width={PULSE_BOX_PX} height={PULSE_BOX_PX} className="block overflow-visible">
+          <circle
+            cx={PULSE_BOX_PX / 2}
+            cy={PULSE_BOX_PX / 2}
+            r={PULSE_RADIUS_PX}
+            fill="none"
+            className="selection-pulse stroke-accent"
+            strokeWidth={2}
+            vectorEffect="non-scaling-stroke"
+          />
+        </svg>
+      </div>
+    </div>
+  );
+}
+
 /** The 3D globe view: a transparent canvas, so `bg` and the vignette show through. */
 export default function GlobeView() {
   const [pointer, setPointer] = useState<PointerPosition>(null);
   // Shared between the projector inside the canvas and the DOM marker layer above it.
   const [markers] = useState(() => new MarkerRegistry());
+  const [pulses] = useState(() => new MarkerRegistry());
 
   // The canvas never re-renders for pointer moves; only the tooltip does.
   const canvas = useMemo(
@@ -148,16 +306,20 @@ export default function GlobeView() {
         <Globe onPointer={setPointer} />
         {/* After Globe, so its frame callback sees the camera after controls and focus moved it. */}
         <MarkerProjector registry={markers} />
+        <PulseProjector registry={pulses} />
       </Canvas>
     ),
-    [markers],
+    [markers, pulses],
   );
 
   return (
-    <>
+    // The vignette sits behind the transparent canvas; the scanlines lie over it, under the markers.
+    <div data-testid="globe-view" className="globe-vignette absolute inset-0">
       {canvas}
+      <div aria-hidden="true" className="scanlines pointer-events-none absolute inset-0" />
+      <GlobePulseLayer registry={pulses} />
       <MarkerLayer registry={markers} />
       <GlobeTooltip position={pointer} />
-    </>
+    </div>
   );
 }
