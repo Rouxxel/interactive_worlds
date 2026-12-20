@@ -1,6 +1,6 @@
 # System Architecture
 
-> Status: **DRAFT — awaiting user approval.**
+> Status: **APPROVED (2026-12-20).**
 
 A static single-page app. One planet data pack (`public/data/battleworld/`) is the single source of geometry and lore. **Both views draw from the same data**: the 3D globe paints fills to a generated equirectangular texture, and the 2D map renders SVG paths through a d3 projection. Picking in both views goes through one shared pure function on `(lon, lat)`, so the two views can never disagree about which domain sits under the cursor. No precomputed ID texture or PNG asset exists.
 
@@ -9,23 +9,26 @@ A static single-page app. One planet data pack (`public/data/battleworld/`) is t
 /
 ├── index.html
 ├── package.json / package-lock.json / .nvmrc
-├── vite.config.ts                 # React + Tailwind plugins; manualChunks: globe, map
+├── vite.config.ts                 # React + Tailwind plugins (view chunks come from React.lazy imports)
 ├── tsconfig.json / tsconfig.app.json / tsconfig.node.json
 ├── eslint.config.js
 ├── vitest.config.ts               # jsdom env for *.test.tsx, node env for *.test.ts
 ├── playwright.config.ts           # webServer: vite preview --port 4197
 ├── .github/workflows/ci.yml
 ├── README.md
+├── LICENSE.md                     # PolyForm Noncommercial 1.0.0 + Required Notice lines (do not edit the license text)
+├── .gitignore
 ├── public/
 │   └── data/battleworld/
 │       ├── map.geojson            # domain geometry (RFC 7946, lon/lat)
 │       └── domains.json           # domain metadata + lore
 ├── scripts/
-│   └── check-bundle-size.ts       # fails build if initial JS > 350 KB gzip
+│   └── check-bundle-size.ts       # fails build if a chunk exceeds its gzip budget (TECH_STACK)
 ├── tools/trace/                   # dev-only authoring pipeline (never imported by src/)
 │   ├── calibration.json           # pixel <-> lon/lat fit of the reference graticule
 │   ├── seeds.json                 # one seed pixel (x,y) + fill tolerance per domain id
 │   ├── trace.ts                   # JPEG -> per-domain masks -> contours -> draft GeoJSON
+│   ├── d3-geo-projection.d.ts     # minimal local typings (package ships none)
 │   └── README.md                  # authoring workflow + hand-correction in geojson.io
 ├── src/
 │   ├── main.tsx
@@ -49,7 +52,8 @@ A static single-page app. One planet data pack (`public/data/battleworld/`) is t
 │   │   └── *.test.ts
 │   ├── views/
 │   │   ├── globe/                 # lazy chunk "globe" (three / r3f)
-│   │   │   ├── GlobeView.tsx      # Canvas, OrbitControls, auto-rotate, reduced-motion
+│   │   │   ├── GlobeView.tsx      # Canvas, auto-rotate, reduced-motion
+│   │   │   ├── useOrbitControls.ts # wraps three/addons OrbitControls (no drei)
 │   │   │   ├── PlanetMesh.tsx     # sphere + fill texture + highlight overlay + raycast pick
 │   │   │   ├── BorderLines.tsx    # LineSegments at R + 0.002
 │   │   │   ├── ShieldWall.tsx
@@ -81,7 +85,7 @@ Unit tests sit next to the files they test (`*.test.ts(x)`). E2E tests live in `
   - `pickDomain` uses `geoContains` for polygons and `geoDistance` to the line for The Shield (tolerance in degrees, supplied by the caller from its CSS-px tolerance at the current zoom);
   - unclaimed land returns `null`.
 - **State (`src/state/`):** One store holding `{ view: "globe" | "map", selectedId: string | null, hoveredId: string | null }`, plus `select(id)`, `hover(id)` and `setView(v)`. `urlSync` is the only code touching `window.location` or `history`. Views and UI read and write the store and never talk to each other directly.
-- **Globe view (`src/views/globe/`):** Rendering and input for 3D. A raycast hit on the sphere gives a UV, then `uvToLonLat`, then `pickDomain`. Highlight is an overlay texture or shader uniform for the hovered or selected id; the base texture is never repainted on hover. Lazy-loaded; imports `three`, `@react-three/*` and `geo/*`.
+- **Globe view (`src/views/globe/`):** Rendering and input for 3D. A raycast hit on the sphere gives a UV, then `uvToLonLat`, then `pickDomain`. Highlight is an overlay texture or shader uniform for the hovered or selected id; the base texture is never repainted on hover. Lazy-loaded; imports `three`, `three/addons`, `@react-three/fiber` and `geo/*`.
 - **Map view (`src/views/map/`):** Rendering and input for 2D. Each domain is an SVG `<path>` with `data-domain-id`, so hover and click come straight from the element and `pickDomain` serves tests and the Shield tolerance only. `projection.invert` exists for parity tests. Lazy-loaded; must not import `three`.
 - **UI (`src/ui/`):** DOM chrome. It may import `state/`, `data/` types and `ui/search.ts`, never `views/*`. `Inspector` and `DomainList` render from `PlanetData` plus the store only.
 - **App (`src/App.tsx`):** Loads the planet, owns loading and error states, lazy-mounts the active view with `React.lazy`, and wires `urlSync` at startup.

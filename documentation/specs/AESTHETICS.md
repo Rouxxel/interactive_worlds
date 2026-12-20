@@ -1,6 +1,6 @@
 # Aesthetics — Visual Language
 
-> Status: **DRAFT — awaiting user approval.** Values marked *(suggested)* are proposals the user has not yet confirmed.
+> Status: **APPROVED (2026-12-20).** Values marked *(suggested)* were accepted as proposed and may be revised through Triage Mode.
 > Scope: this is the **Battleworld theme**. Future planets may get their own universe-specific theme (see PRD §3, "Per-universe UI themes"). Every value below is defined once as a CSS custom property in `src/index.css`, so a future theme is a token swap.
 
 ## 1. Intent & Vibe

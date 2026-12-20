@@ -1,6 +1,6 @@
 # Product Requirements Document (PRD)
 
-> Status: **DRAFT — awaiting user approval.** This file is the canonical product spec. Items marked *(suggested)* are proposals the user has not yet confirmed.
+> Status: **APPROVED (2026-12-20).** This file is the canonical product spec. Items marked *(suggested)* are proposals the user has not yet confirmed.
 
 ## 1. Problem & Goal
 **Interactive Worlds** is a fast, public, zero-sign-up web app for exploring fictional planets. v1 ships one planet: Marvel's **Battleworld** (Secret Wars, 2015). A visitor opens the URL and immediately sees Battleworld as a slowly rotating 3D globe, or as a flat 2D map with one toggle. They can click, tap, search or deep-link to any of its domains and read its lore in an inspector panel.
@@ -46,7 +46,7 @@ It is for comics fans and curious visitors who want to understand Battleworld's 
   - every `map.geojson` feature id has exactly one `domains.json` entry, and vice versa;
   - every polygon has the correct spherical winding (each domain's area is < 2π sr);
   - every domain's `center` lies inside its own geometry (The Shield: within 1° of its line).
-- Production JS is ≤ 350 KB gzipped for the initial load, with the inactive view's chunk lazy-loaded. The build script enforces this.
+- Production JS budgets, gzip, enforced by the build: app shell ≤ 110 KB, globe view chunk ≤ 280 KB, map view chunk ≤ 40 KB. Only the active view's chunk loads initially. The dependency spike measured three.js + React Three Fiber alone at 246 KB, which is why the earlier 350 KB total was not achievable.
 - Lighthouse (mobile preset) on the production URL: Performance ≥ 85, Accessibility ≥ 95.
 - First interactive frame in < 2.5 s on Lighthouse's simulated mobile 4G throttling.
 - The 3D view holds ≥ 55 fps on a desktop with integrated graphics during orbit, measured over 10 s with the browser performance monitor.
