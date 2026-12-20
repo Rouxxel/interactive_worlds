@@ -14,7 +14,18 @@ import { rewindForD3 } from "../../geo/winding.ts";
 import { createStore, type AppStore } from "../../state/store.ts";
 import { SHIELD_TOLERANCE_PX } from "./DomainPaths.tsx";
 import MapView, { FALLBACK_SIZE } from "./MapView.tsx";
-import { createMapProjection, cubicBezier, FOCUS_MIN_ZOOM } from "./mapTransform.ts";
+import { zoomIdentity, zoomTransform } from "d3-zoom";
+import {
+  bindZoom,
+  createMapProjection,
+  cubicBezier,
+  focusTransform,
+  FOCUS_MIN_ZOOM,
+  INSPECTOR_DRAWER_PX,
+  visibleArea,
+  visibleCenter,
+} from "./mapTransform.ts";
+import type { MapSize } from "./mapTransform.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -27,12 +38,15 @@ const PLANET: PlanetData = {
 const TINY_IDS = ["spider-island", "marville", "the-eye-of-agamotto", "manhattan", "hala-field"];
 const PARITY_SAMPLES = 20;
 
-/** Stubs matchMedia so every `prefers-reduced-motion: reduce` query matches (pan-to becomes instant). */
-function stubReducedMotion(): void {
+/**
+ * Stubs matchMedia so every `prefers-reduced-motion: reduce` query matches (pan-to becomes instant),
+ * and `min-width` queries match only when `wide` (the inspector is then a right drawer).
+ */
+function stubReducedMotion(wide = false): void {
   vi.stubGlobal(
     "matchMedia",
     vi.fn((query: string) => ({
-      matches: query.includes("reduce"),
+      matches: query.includes("reduce") || (wide && query.includes("min-width")),
       media: query,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
@@ -93,6 +107,64 @@ describe("cubicBezier", () => {
   it("is the identity for the linear curve", () => {
     const linear = cubicBezier(0.25, 0.25, 0.75, 0.75);
     expect(linear(0.3)).toBeCloseTo(0.3, 5);
+  });
+});
+
+describe("visibleCenter / pan-to offset", () => {
+  const DESKTOP: MapSize = { width: 1440, height: 900 };
+  const PHONE: MapSize = { width: 375, height: 812 };
+
+  /** The screen position of `id`'s centre after an instant pan-to through d3-zoom (with its clamping). */
+  function panTo(id: string, size: MapSize, layout: "drawer" | "sheet"): [number, number] {
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    try {
+      const controller = bindZoom(target, size, () => {});
+      const { center } = PLANET.byId.get(id)!;
+      const point = createMapProjection(size)([center.lon, center.lat])!;
+      controller.setVisibleArea(visibleArea(size, layout), false);
+      controller.focus(point, false);
+      const t = zoomTransform(target);
+      controller.destroy();
+      return [t.x + t.k * point[0], t.y + t.k * point[1]];
+    } finally {
+      target.remove();
+    }
+  }
+
+  it("is the middle left of the 400 px drawer, and above the 60 % sheet", () => {
+    expect(visibleCenter(DESKTOP, "drawer")).toEqual([(1440 - INSPECTOR_DRAWER_PX) / 2, 450]);
+    expect(visibleCenter(PHONE, "sheet")[0]).toBe(375 / 2);
+    expect(visibleCenter(PHONE, "sheet")[1]).toBeCloseTo((0.4 * 812) / 2, 6);
+    expect(visibleCenter(DESKTOP, "none")).toEqual([720, 450]);
+    // A panel that would cover the whole axis leaves the viewport centre.
+    expect(visibleCenter({ width: 300, height: 600 }, "drawer")).toEqual([150, 300]);
+  });
+
+  it("puts the focused point at the centre of the visible area, at 2× when that fits", () => {
+    const t = focusTransform([500, 300], zoomIdentity, DESKTOP, visibleArea(DESKTOP, "drawer"));
+    expect(t.k).toBe(FOCUS_MIN_ZOOM);
+    expect(t.x + t.k * 500).toBeCloseTo(520, 6);
+    expect(t.y + t.k * 300).toBeCloseTo(450, 6);
+  });
+
+  it("zooms past 2× when a point near the edge could not be centred otherwise", () => {
+    // At 2× the map's right edge would sit at 520 + 2 × 240 = 1000 px, short of the drawer at 1040 px.
+    const t = focusTransform([1200, 450], zoomIdentity, DESKTOP, visibleArea(DESKTOP, "drawer"));
+    expect(t.k).toBeCloseTo(520 / 240, 6);
+    expect(t.x + t.k * 1200).toBeCloseTo(520, 6);
+    expect(t.x + t.k * DESKTOP.width).toBeCloseTo(1040, 6);
+  });
+
+  it("centres a domain at x ≈ (1440 − 400) / 2 with the drawer open at 1440 × 900", () => {
+    const [x, y] = panTo("the-wastelands", DESKTOP, "drawer");
+    expect(Math.abs(x - (1440 - 400) / 2)).toBeLessThanOrEqual(0.02 * ((1440 - 400) / 2));
+    expect(Math.abs(y - 450)).toBeLessThanOrEqual(0.02 * 450);
+  });
+
+  it("centres a domain at y ≈ 0.4 × 812 / 2 with the sheet open at 375 × 812", () => {
+    const [, y] = panTo("manhattan", PHONE, "sheet");
+    expect(Math.abs(y - (0.4 * 812) / 2)).toBeLessThanOrEqual(0.02 * ((0.4 * 812) / 2));
   });
 });
 
@@ -197,7 +269,11 @@ describe("MapView (real pack)", () => {
     expect(container.querySelector('[data-highlight="hover"]')).not.toBeNull();
   });
 
-  it("pans to the selected domain (instantly under reduced motion), centring it at ≥ 2×", () => {
+  it("sets touch-action: none on the map SVG", () => {
+    expect(container.querySelector('[data-testid="map-view"] svg')?.getAttribute("class")).toContain("touch-none");
+  });
+
+  it("pans to the selected domain (instantly under reduced motion), centring it above the sheet at ≥ 2×", () => {
     act(() => store.select("doomstadt"));
     const transform = container.querySelector('[data-testid="map-view"] svg > g')?.getAttribute("transform") ?? "";
     const match = /translate\(([-\d.e]+),([-\d.e]+)\) scale\(([-\d.e]+)\)/.exec(transform);
@@ -206,7 +282,22 @@ describe("MapView (real pack)", () => {
     expect(k).toBe(FOCUS_MIN_ZOOM);
     const { center } = PLANET.byId.get("doomstadt")!;
     const [px, py] = createMapProjection(FALLBACK_SIZE)([center.lon, center.lat])!;
+    // jsdom matches no min-width query, so the inspector is the 60 % bottom sheet.
     expect(x + k * px).toBeCloseTo(FALLBACK_SIZE.width / 2, 0);
+    expect(y + k * py).toBeCloseTo((0.4 * FALLBACK_SIZE.height) / 2, 0);
+  });
+
+  it("centres the selected domain left of the drawer when the viewport is ≥ 768 px", () => {
+    vi.unstubAllGlobals();
+    stubReducedMotion(true);
+    act(() => store.select("doomstadt"));
+    const transform = container.querySelector('[data-testid="map-view"] svg > g')?.getAttribute("transform") ?? "";
+    const match = /translate\(([-\d.e]+),([-\d.e]+)\) scale\(([-\d.e]+)\)/.exec(transform);
+    expect(match).not.toBeNull();
+    const [x, y, k] = match!.slice(1).map(Number);
+    const { center } = PLANET.byId.get("doomstadt")!;
+    const [px, py] = createMapProjection(FALLBACK_SIZE)([center.lon, center.lat])!;
+    expect(x + k * px).toBeCloseTo((FALLBACK_SIZE.width - INSPECTOR_DRAWER_PX) / 2, 0);
     expect(y + k * py).toBeCloseTo(FALLBACK_SIZE.height / 2, 0);
   });
 
