@@ -29,7 +29,8 @@ Black, grey, white and red only. No other hues anywhere in the UI or the map.
 | `accent-hover` | `#ff2a1f` | Hover/active of accent elements |
 | `accent-dim` | `#e1060033` | Selection fill overlay (red at 20 % alpha) |
 | `danger` | `#e10600` | Errors (same red; errors also carry an icon and text) |
-| `warning` | `#f2f2f2` on `#3a3a3a` | Warnings: inverted chip, no extra hue |
+| `warning` | `#f2f2f2` | Warning text/icon: inverted chip, no extra hue |
+| `warning-bg` | `#3a3a3a` | Warning chip background (pairs with `warning`) |
 | `success` | `#bdbdbd` | Success: neutral grey + check icon, no green |
 | `border` | `#2e2e2e` | Dividers, panel edges |
 | `ring` | `#e10600` | Focus ring |
@@ -37,7 +38,8 @@ Black, grey, white and red only. No other hues anywhere in the UI or the map.
 | `graticule` | `#ffffff14` | Lat/lon grid lines (white at 8 % alpha) |
 | `domain-1` … `domain-8` | `#2b2b2b` `#353535` `#404040` `#4a4a4a` `#555555` `#606060` `#6b6b6b` `#767676` | Domain fill tones *(suggested)*; adjacent domains never share a tone (assigned by the data, `Domain.color`) |
 | `domain-border` | `#d9d9d9` | Domain borders (1 px on screen) |
-| `unclaimed` | `#1a1a1a` with `#2e2e2e` 45° hatch | Unclaimed land |
+| `unclaimed` | `#1a1a1a` | Unclaimed land fill |
+| `unclaimed-hatch` | `#2e2e2e` | Unclaimed land 45° hatch lines (over `unclaimed`) |
 
 - **Dark mode only** in v1; no light theme, no theme switcher.
 - **Map states:**
