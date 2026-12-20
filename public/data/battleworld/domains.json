@@ -248,6 +248,256 @@
         "lon": -31.75
       },
       "loreStatus": "unverified"
+    },
+    {
+      "id": "higher-avalon",
+      "legendNumber": 15,
+      "name": "Higher Avalon",
+      "kind": "region",
+      "summary": "A broad realm west of the City, near the middle of the continent, steeped in the trappings of legend. Its people speak of oaths, champions and an ancient order of protectors sworn to defend the land from whatever crosses its borders. Castles and standing stones dot the countryside, and travellers report that old tales seem to hold real weight here. The domain borders several powerful neighbours, so its knights spend as much time guarding the frontier as they do keeping order at home.",
+      "tags": [
+        "Legendary",
+        "Knights"
+      ],
+      "color": "#2b2b2b",
+      "center": {
+        "lat": -0.33,
+        "lon": -30.6
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "arachnia",
+      "legendNumber": 16,
+      "name": "Arachnia",
+      "kind": "region",
+      "summary": "A southern domain said to be home to an unusual concentration of spider-themed heroes drawn from many different worlds. Its settlements are tangled with webbing and high walkways, and its defenders move across the rooftops more easily than along the streets. Arachnia keeps a wary watch on the neighbouring domains, and its people are known for banding together quickly whenever one of their own is threatened. Visitors describe it as tight-knit, restless and fiercely protective of its residents.",
+      "tags": [
+        "Heroes",
+        "Southern Interior"
+      ],
+      "color": "#353535",
+      "center": {
+        "lat": -31.71,
+        "lon": -47.68
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "marville",
+      "legendNumber": 17,
+      "name": "Marville",
+      "kind": "region",
+      "summary": "A small domain tucked into the south-west of the continent, between Weirdworld and Arachnia. Its townships carry an oddly familiar look, as though built from half-remembered versions of other places, and visitors often find the place slightly off in ways that are hard to name. Marville has little military weight of its own and survives by staying out of its neighbours' quarrels. It appears on most charts only as a tiny marked patch that is easy to overlook.",
+      "tags": [
+        "Tiny",
+        "Southern Interior"
+      ],
+      "color": "#404040",
+      "center": {
+        "lat": -41.86,
+        "lon": -51.36
+      },
+      "tiny": true,
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "the-eye-of-agamotto",
+      "legendNumber": 18,
+      "name": "The Eye of Agamotto",
+      "kind": "region",
+      "summary": "A tiny domain perched beside Doomgard and Doomstadt, named after a famous mystic artefact. It is said to be a place of sorcery and seclusion, where the boundaries between the ordinary world and stranger dimensions run thin. Few people live there permanently, and those who do keep their own counsel. Its closeness to the seat of power suggests the domain is watched carefully, either for what it can offer or for what it might unleash if left unchecked.",
+      "tags": [
+        "Mystic",
+        "Tiny"
+      ],
+      "color": "#4a4a4a",
+      "center": {
+        "lat": 25.05,
+        "lon": -21.65
+      },
+      "tiny": true,
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "doomstadt",
+      "legendNumber": 19,
+      "name": "Doomstadt",
+      "kind": "region",
+      "ruler": "God Emperor Doom",
+      "summary": "The capital of Battleworld and seat of its absolute ruler. Doomstadt sits near the centre of the patchwork world, ringed by lesser domains that answer directly to the throne. Its grand architecture, imposing statues and constant ceremony leave no visitor in doubt about who holds power. Barons from across the planet are summoned here to report, and the law that binds every domain is said to be written within its walls. Defiance is rare in Doomstadt, and swiftly answered when it appears.",
+      "tags": [
+        "Capital",
+        "Central"
+      ],
+      "color": "#555555",
+      "center": {
+        "lat": 9.57,
+        "lon": 3.68
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "manhattan",
+      "legendNumber": 20,
+      "name": "Manhattan",
+      "kind": "region",
+      "summary": "A tiny but crowded domain made up of several versions of the same famous island, set side by side as if collected from different realities. Each district keeps its own skyline, customs and loyalties, so walking a few blocks can feel like crossing into another world. Alongside the familiar city sit stranger enclaves, including a refuge for an isolated royal people and a district overrun by monsters. Disputes between the neighbourhoods are common, and peace there depends on careful local bargains.",
+      "tags": [
+        "Urban",
+        "Tiny"
+      ],
+      "color": "#606060",
+      "center": {
+        "lat": 10.44,
+        "lon": -11.76
+      },
+      "notableLocations": [
+        "Attilan",
+        "Manhattan (Earth-616)",
+        "Manhattan (Earth-1610)",
+        "Monster Metropolis"
+      ],
+      "tiny": true,
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "the-city",
+      "legendNumber": 21,
+      "name": "The City",
+      "kind": "region",
+      "summary": "A sprawling urban domain spread across the centre of the continent, south of Doomstadt. Its streets stretch far beyond what any single government seems able to manage, and its districts range from gleaming towers to neglected outskirts. Residents simply call it the City, as if no other place deserved the name. Its size and position make it a crossroads for trade and travellers, and a constant concern for the neighbouring domains that share its long borders.",
+      "tags": [
+        "Urban",
+        "Central"
+      ],
+      "color": "#6b6b6b",
+      "center": {
+        "lat": -7.64,
+        "lon": -9.31
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "the-warzone",
+      "legendNumber": 22,
+      "name": "The Warzone",
+      "kind": "region",
+      "summary": "A large domain in the south-centre of Battleworld, defined by a conflict that never ended. Rival factions of former allies hold opposing halves of the land and maintain a tense, heavily armed frontier between them. Generations of fortification have turned its cities into strongholds and its open country into contested ground. Neighbouring domains treat it with caution, since the fighting occasionally spills across its many borders. Its people know little of peace beyond the uneasy pauses between campaigns.",
+      "tags": [
+        "Conflict",
+        "Southern Interior"
+      ],
+      "color": "#767676",
+      "center": {
+        "lat": -28.05,
+        "lon": 16.09
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "new-quack-city",
+      "legendNumber": 23,
+      "name": "New Quack City",
+      "kind": "region",
+      "summary": "A modest domain in the south-west whose name hints at its unusual population of anthropomorphic waterfowl and other talking animals. It is reputed to be noisy, chaotic and stubbornly independent, a place where everyday life drifts towards the absurd. Its residents shrug off the grandeur of the surrounding domains and tend to mock authority rather than obey it. Despite its comic reputation, the domain has survived for a long time wedged between much larger neighbours.",
+      "tags": [
+        "Urban",
+        "Comedic"
+      ],
+      "color": "#2b2b2b",
+      "center": {
+        "lat": -42.63,
+        "lon": -37.43
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "the-far-east",
+      "legendNumber": 24,
+      "name": "The Far East",
+      "kind": "region",
+      "summary": "A compact domain in the far south of the continent, despite a name that suggests somewhere much farther away. Its landscape is described as mountainous and misty, scattered with temples, fortified towns and training halls. Its warriors are known for discipline and patience, and the domain prefers to defend its borders quietly rather than seek new ones. Visitors report strict customs of hospitality, along with a deep suspicion of anyone who arrives uninvited.",
+      "tags": [
+        "Martial",
+        "Southern Coast"
+      ],
+      "color": "#353535",
+      "center": {
+        "lat": -47.48,
+        "lon": -26.03
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "valley-of-flame",
+      "legendNumber": 25,
+      "name": "Valley of Flame",
+      "kind": "region",
+      "summary": "A vast domain stretching across the south of the continent, known for scorched plains, volcanic ridges and rivers that run hot. Fire shapes everything there, from the rugged settlements built in the shelter of cooled lava to the beliefs of the people who endure it. Crossing the valley is dangerous for the unprepared, and its inhabitants guard the few safe routes jealously. Its size makes it one of the largest landholdings in the south.",
+      "tags": [
+        "Volcanic",
+        "Southern Coast"
+      ],
+      "color": "#404040",
+      "center": {
+        "lat": -49.65,
+        "lon": 0.02
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "the-hydra-empire",
+      "legendNumber": 26,
+      "name": "The Hydra Empire",
+      "kind": "region",
+      "summary": "A domain in the south-east ruled by a militant order that has made itself the state. Its banners, salutes and slogans are everywhere, and loyalty to the organisation is expected of every citizen from childhood. The empire is efficient, well armed and deeply secretive, and its neighbours suspect it of plotting expansion whenever the opportunity arises. Those who flee its borders tell of constant surveillance and of a regime that answers every loss by growing back stronger.",
+      "tags": [
+        "Authoritarian",
+        "Militant"
+      ],
+      "color": "#4a4a4a",
+      "center": {
+        "lat": -42.01,
+        "lon": 36.93
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "2099",
+      "legendNumber": 27,
+      "name": "2099",
+      "kind": "region",
+      "sourceUniverse": "Earth-928",
+      "summary": "A large eastern domain drawn from a possible future, where corporations wield more power than governments and towering arcologies dominate the skyline. Its technology far outstrips that of most neighbouring realms, from flying vehicles to advanced cybernetics, yet daily life beneath the gleaming surface is often hard and unequal. Its residents treat the rest of Battleworld as something of a relic. The domain lies far to the east, well away from the crowded centre around Doomstadt.",
+      "tags": [
+        "Futuristic",
+        "Technology"
+      ],
+      "color": "#555555",
+      "center": {
+        "lat": 1.54,
+        "lon": 78.26
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "hala-field",
+      "legendNumber": 28,
+      "name": "Hala Field",
+      "kind": "region",
+      "summary": "A tiny domain in the south-east, wedged between the Warzone, the Valley of Flame and the Hydra Empire. Its name recalls the homeworld of a proud alien warrior race, and it is said to serve as a remote garrison or landing ground for visitors from the stars. The field is heavily guarded for its size and has little contact with the domains around it. Its exact purpose remains unclear to outsiders, which only feeds the rumours about it.",
+      "tags": [
+        "Alien",
+        "Tiny"
+      ],
+      "color": "#606060",
+      "center": {
+        "lat": -45.17,
+        "lon": 52.41
+      },
+      "tiny": true,
+      "loreStatus": "unverified"
     }
   ]
 }
