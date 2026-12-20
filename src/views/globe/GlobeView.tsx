@@ -1,28 +1,46 @@
 import { Canvas } from "@react-three/fiber";
 import { useMemo } from "react";
 import { Color } from "three";
+import type { FillPalette } from "../../geo/fillTexture.ts";
+import { BorderLines } from "./BorderLines.tsx";
+import { PlanetMesh } from "./PlanetMesh.tsx";
+import { ShieldWall } from "./ShieldWall.tsx";
 import { useOrbitControls } from "./useOrbitControls.ts";
 
 /** Starting camera distance: between the 1.3–4 clamps, with the whole globe in frame. */
 const CAMERA_DISTANCE = 2.8;
 
-/** Reads an AESTHETICS colour token (a CSS custom property from `index.css`) as a three.js colour. */
-function readColorToken(name: string): Color {
+/** Reads an AESTHETICS colour token (a CSS custom property from `index.css`) as a CSS colour string. */
+function readToken(name: string): string {
   const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   if (value === "") throw new Error(`Missing colour token ${name}`);
-  return new Color(value);
+  return value;
+}
+
+/** Every token colour the globe uses, read once at mount. */
+function readGlobeColors() {
+  const palette: FillPalette = {
+    water: readToken("--color-water"),
+    unclaimed: readToken("--color-unclaimed"),
+    unclaimedHatch: readToken("--color-unclaimed-hatch"),
+  };
+  return {
+    palette,
+    border: new Color(readToken("--color-domain-border")),
+    accent: new Color(readToken("--color-accent")),
+  };
 }
 
 function Globe() {
   useOrbitControls();
-  const water = useMemo(() => readColorToken("--color-water"), []);
+  const colors = useMemo(() => readGlobeColors(), []);
 
   return (
-    <mesh>
-      <sphereGeometry args={[1, 96, 64]} />
-      {/* Unlit and not tone-mapped, so the sphere renders exactly the token colour. */}
-      <meshBasicMaterial color={water} toneMapped={false} />
-    </mesh>
+    <>
+      <PlanetMesh palette={colors.palette} />
+      <BorderLines color={colors.border} />
+      <ShieldWall color={colors.accent} />
+    </>
   );
 }
 
