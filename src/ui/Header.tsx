@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import ViewToggle from "./ViewToggle.tsx";
 
 /** 8 px L-shaped corner strokes framing a panel (AESTHETICS §4). Decorative only. */
 function CornerBrackets() {
@@ -14,11 +15,11 @@ function CornerBrackets() {
 }
 
 export interface HeaderProps {
-  /** Right-hand slot for the search box and view toggle (filled by later issues). */
+  /** Extra right-hand controls (e.g. the search box), rendered before the view toggle. */
   actions?: ReactNode;
 }
 
-/** Top bar: 48 px on `surface` with a `border` bottom edge, title left, actions right. */
+/** Top bar: 48 px on `surface` with a `border` bottom edge, title left, actions and the view toggle right. */
 export default function Header({ actions }: HeaderProps) {
   return (
     <header className="relative flex h-header w-full items-center justify-between gap-space-4 border-b border-border bg-surface px-space-4">
@@ -27,8 +28,9 @@ export default function Header({ actions }: HeaderProps) {
       <h1 className="min-w-0 truncate font-display text-display-lg text-text uppercase">
         <span className="hidden md:inline">INTERACTIVE WORLDS // </span>BATTLEWORLD
       </h1>
-      <div data-slot="header-actions" className="flex items-center gap-space-2">
+      <div data-slot="header-actions" className="flex shrink-0 items-center gap-space-2">
         {actions}
+        <ViewToggle />
       </div>
     </header>
   );
