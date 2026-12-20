@@ -23,8 +23,9 @@ export default function Header({ actions }: HeaderProps) {
   return (
     <header className="relative flex h-header w-full items-center justify-between gap-space-4 border-b border-border bg-surface px-space-4">
       <CornerBrackets />
-      <h1 className="font-display text-display-lg whitespace-nowrap text-text uppercase">
-        INTERACTIVE WORLDS // BATTLEWORLD
+      {/* Below md only BATTLEWORLD shows; the full title stays in textContent and the accessible name. */}
+      <h1 className="min-w-0 truncate font-display text-display-lg text-text uppercase">
+        <span className="hidden md:inline">INTERACTIVE WORLDS // </span>BATTLEWORLD
       </h1>
       <div data-slot="header-actions" className="flex items-center gap-space-2">
         {actions}
