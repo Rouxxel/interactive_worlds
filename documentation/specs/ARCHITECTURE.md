@@ -11,6 +11,7 @@ A static single-page app. One planet data pack (`public/data/battleworld/`) is t
 ├── package.json / package-lock.json / .nvmrc
 ├── vite.config.ts                 # React + Tailwind plugins (view chunks come from React.lazy imports)
 ├── tsconfig.json / tsconfig.app.json / tsconfig.node.json
+├── tsconfig.e2e.json              # playwright.config.ts + tests/e2e (DOM libs)
 ├── eslint.config.js
 ├── vitest.config.ts               # jsdom env for *.test.tsx, node env for *.test.ts
 ├── playwright.config.ts           # webServer: vite preview --port 4197
@@ -25,14 +26,17 @@ A static single-page app. One planet data pack (`public/data/battleworld/`) is t
 ├── scripts/
 │   └── check-bundle-size.ts       # fails build if a chunk exceeds its gzip budget (TECH_STACK)
 ├── tools/trace/                   # dev-only authoring pipeline (never imported by src/)
-│   ├── calibration.json           # pixel <-> lon/lat fit of the reference graticule
+│   ├── calibration.json           # pixel <-> lon/lat correction mesh (the reference grid defines lon/lat; see tools/trace/README.md)
 │   ├── seeds.json                 # one seed pixel (x,y) + fill tolerance per domain id
 │   ├── trace.ts                   # JPEG -> per-domain masks -> contours -> draft GeoJSON
+│   ├── trace.test.ts              # unit tests on synthetic in-memory images
 │   ├── d3-geo-projection.d.ts     # minimal local typings (package ships none)
+│   ├── image-data.d.ts            # minimal DOM ImageData typing for @types/d3-array (tsconfig.node has no DOM lib)
 │   └── README.md                  # authoring workflow + hand-correction in geojson.io
 ├── src/
 │   ├── main.tsx
 │   ├── App.tsx                    # layout shell: Header, active view, Inspector, DomainList
+│   ├── App.test.tsx
 │   ├── index.css                  # Tailwind entry + AESTHETICS tokens as CSS variables
 │   ├── data/
 │   │   ├── schema.ts              # zod schemas + inferred types (contract below)
@@ -54,6 +58,7 @@ A static single-page app. One planet data pack (`public/data/battleworld/`) is t
 │   │   ├── globe/                 # lazy chunk "globe" (three / r3f)
 │   │   │   ├── GlobeView.tsx      # Canvas, auto-rotate, reduced-motion
 │   │   │   ├── useOrbitControls.ts # wraps three/addons OrbitControls (no drei)
+│   │   │   ├── useOrbitControls.test.ts
 │   │   │   ├── PlanetMesh.tsx     # sphere + fill texture + highlight overlay + raycast pick
 │   │   │   ├── BorderLines.tsx    # LineSegments at R + 0.002
 │   │   │   ├── ShieldWall.tsx
@@ -107,7 +112,8 @@ export interface Domain {
   sourceUniverse?: string;       // e.g. "Earth-616"
   summary: string;               // original prose, 40–120 words
   tags: string[];                // e.g. ["Capital"]
-  color: string;                 // /^#[0-9a-f]{6}$/ — fill (region) or stroke (wall)
+  color: string;                 // /^#[0-9a-f]{6}$/ — fill (region) or stroke (wall); wall domains use the
+                                 // accent #e10600 and are excluded from the tone-adjacency check
   center: { lat: number; lon: number }; // label/focus point; inside geometry
   notableLocations?: string[];
   tiny?: boolean;                // true -> label marker with >= 44px hit target
