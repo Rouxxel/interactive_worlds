@@ -1,0 +1,125 @@
+/*
+ * Tailwind v4 entry and the Battleworld theme (documentation/specs/AESTHETICS.md).
+ * Every visual value is defined once here as a CSS custom property; a future
+ * per-universe theme is a token swap. Components use the generated utilities
+ * (bg-surface, text-muted, h-header, ...) and never hard-code colours.
+ */
+
+/* Self-hosted fonts: Latin subsets only (the bare weight files ship Devanagari too). */
+@import "@fontsource/rajdhani/latin-600.css";
+@import "@fontsource/rajdhani/latin-700.css";
+@import "@fontsource/jetbrains-mono/latin-400.css";
+@import "@fontsource/jetbrains-mono/latin-500.css";
+
+@import "tailwindcss";
+
+/* `static` emits every token as a variable, so canvas/SVG code can read them at runtime. */
+@theme static {
+  /* §2 Colour palette: black, grey, white and red only. Default Tailwind hues are removed. */
+  --color-*: initial;
+  --color-bg: #0a0a0a;
+  --color-surface: #141414;
+  --color-elevated: #1f1f1f;
+  --color-text: #f2f2f2;
+  --color-text-on-accent: #ffffff;
+  --color-text-muted: #9a9a9a;
+  --color-accent: #e10600;
+  --color-accent-hover: #ff2a1f;
+  --color-accent-dim: #e1060033;
+  --color-danger: #e10600;
+  --color-warning: #f2f2f2;
+  --color-warning-bg: #3a3a3a;
+  --color-success: #bdbdbd;
+  --color-border: #2e2e2e;
+  --color-ring: #e10600;
+  --color-water: #050505;
+  --color-graticule: #ffffff14;
+  --color-domain-1: #2b2b2b;
+  --color-domain-2: #353535;
+  --color-domain-3: #404040;
+  --color-domain-4: #4a4a4a;
+  --color-domain-5: #555555;
+  --color-domain-6: #606060;
+  --color-domain-7: #6b6b6b;
+  --color-domain-8: #767676;
+  --color-domain-border: #d9d9d9;
+  --color-unclaimed: #1a1a1a;
+  --color-unclaimed-hatch: #2e2e2e;
+
+  /* §3 Typography: families. */
+  --font-*: initial;
+  --font-display: "Rajdhani", "Arial Narrow", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  /* §3 Typography: scale (size / line-height / weight; display styles carry their tracking). */
+  --text-*: initial;
+  --text-display-lg: 28px;
+  --text-display-lg--line-height: 1.1;
+  --text-display-lg--font-weight: 700;
+  --text-display-lg--letter-spacing: 0.08em;
+  --text-display-sm: 14px;
+  --text-display-sm--line-height: 1.2;
+  --text-display-sm--font-weight: 600;
+  --text-display-sm--letter-spacing: 0.08em;
+  --text-body: 15px;
+  --text-body--line-height: 1.6;
+  --text-body--font-weight: 400;
+  --text-label: 12px;
+  --text-label--line-height: 1.3;
+  --text-label--font-weight: 500;
+  --text-mono: 12px;
+  --text-mono--line-height: 1.4;
+  --text-mono--font-weight: 400;
+  --text-mono-min: 11px;
+  --text-mono-min--line-height: 1.4;
+  --text-mono-min--font-weight: 400;
+
+  /* §4 Spacing: 4 px base unit and the space-1..8 scale (utilities: p-space-4, gap-space-2, ...). */
+  --spacing: 4px;
+  --spacing-space-1: 4px;
+  --spacing-space-2: 8px;
+  --spacing-space-3: 12px;
+  --spacing-space-4: 16px;
+  --spacing-space-5: 24px;
+  --spacing-space-6: 32px;
+  --spacing-space-7: 48px;
+  --spacing-space-8: 64px;
+
+  /* §4 / §7 Fixed chrome dimensions. */
+  --spacing-header: 48px;
+  --spacing-bracket: 8px;
+
+  /* §4 Shape: hard edges for panels/inputs, 2 px for chips/buttons, full only for circular focus rings. */
+  --radius-*: initial;
+  --radius-panel: 0;
+  --radius-control: 2px;
+  --radius-full: 9999px;
+
+  /* §4 Elevation: no drop shadows anywhere. */
+  --shadow-*: initial;
+  --drop-shadow-*: initial;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    background-color: var(--color-bg);
+    color: var(--color-text);
+    font-family: var(--font-body);
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* §8 Focus: replace the browser default with a 2 px ring at 2 px offset; never remove it. */
+  :focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
+  }
+}
