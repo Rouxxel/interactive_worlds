@@ -7,6 +7,7 @@ import { usePlanetData } from "../../App.tsx";
 import { appStore, useAppState } from "../../state/store.ts";
 import type { AppState, AppStore } from "../../state/store.ts";
 import { useSelectionPulse } from "../../ui/selectionPulse.ts";
+import { DRAWER_QUERY, SHEET_COLLAPSED } from "../../ui/Inspector.tsx";
 import Tooltip from "../../ui/Tooltip.tsx";
 import { DomainHighlights, DomainLabels, DomainPaths, WallPaths } from "./DomainPaths.tsx";
 import type { MapAnchor, MapShape } from "./DomainPaths.tsx";
@@ -16,6 +17,7 @@ import {
   createMapProjection,
   placeAnchors,
   prefersReducedMotion,
+  visibleArea,
 } from "./mapTransform.ts";
 import type { MapSize, MapZoom } from "./mapTransform.ts";
 import { Markers2D } from "./Markers2D.tsx";
@@ -52,6 +54,11 @@ function useElementSize(ref: RefObject<HTMLElement | null>): MapSize {
     return () => observer.disconnect();
   }, [ref]);
   return size;
+}
+
+/** The inspector opens with a selection: a right drawer at ≥ 768 px, a bottom sheet below (jsdom: sheet). */
+function inspectorLayout(): "drawer" | "sheet" {
+  return typeof window.matchMedia === "function" && window.matchMedia(DRAWER_QUERY).matches ? "drawer" : "sheet";
 }
 
 /** The domain id under an event target: a region path, the Shield's hit stroke or a tiny marker. */
@@ -138,13 +145,20 @@ export default function MapView({ store = appStore }: MapViewProps) {
   }, [size, applyTransform]);
 
   // Pan to the selection (AESTHETICS §6: 600 ms, instant under reduced motion), including a deep link at mount.
+  // A selection opens the inspector, so the map is seen through the part it leaves visible and the
+  // domain is centred there; closing it lets the map settle back over the whole viewport.
   useEffect(() => {
+    const controller = zoomRef.current;
+    if (controller === null) return;
+    const animate = !prefersReducedMotion();
     const domain = selectedId === null ? undefined : data.byId.get(selectedId);
+    const layout = domain === undefined ? "none" : inspectorLayout();
+    controller.setVisibleArea(visibleArea(size, layout, SHEET_COLLAPSED), animate);
     if (domain === undefined) return;
     const point = projection([domain.center.lon, domain.center.lat]);
     if (point === null) return;
-    zoomRef.current?.focus([point[0], point[1]], !prefersReducedMotion());
-  }, [selectedId, data, projection]);
+    controller.focus([point[0], point[1]], animate);
+  }, [selectedId, data, projection, size]);
 
   // Labels or markers that just (re)rendered get their screen position for the current zoom.
   useLayoutEffect(() => {
@@ -197,7 +211,7 @@ export default function MapView({ store = appStore }: MapViewProps) {
       onClick={onClick}
     >
       <svg
-        className="block"
+        className="block touch-none"
         width={size.width}
         height={size.height}
         role="img"

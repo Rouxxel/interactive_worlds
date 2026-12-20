@@ -19,6 +19,49 @@ export interface MapSize {
   height: number;
 }
 
+/** Width of the inspector's right drawer at ≥ 768 px (`w-[400px]` in `src/ui/Inspector.tsx`). */
+export const INSPECTOR_DRAWER_PX = 400;
+/** Height of the collapsed bottom sheet below 768 px, as a fraction of the viewport (`SHEET_COLLAPSED`). */
+export const INSPECTOR_SHEET_FRACTION = 0.6;
+
+/** How the inspector covers the map: a right drawer (≥ 768 px), a bottom sheet (below) or not at all. */
+export type InspectorLayout = "drawer" | "sheet" | "none";
+
+/** A screen rectangle `[[x0, y0], [x1, y1]]` in CSS px, as d3-zoom's `extent`. */
+export type ScreenRect = [[number, number], [number, number]];
+
+/**
+ * The part of the map the open inspector leaves visible: left of the 400 px drawer, or above the
+ * 60 % sheet; the whole viewport when it is closed. A panel that would cover the whole axis is
+ * ignored, so the rect is never empty.
+ */
+export function visibleArea(
+  size: MapSize,
+  layout: InspectorLayout,
+  sheetFraction: number = INSPECTOR_SHEET_FRACTION,
+): ScreenRect {
+  let { width, height } = size;
+  if (layout === "drawer" && width > INSPECTOR_DRAWER_PX) width -= INSPECTOR_DRAWER_PX;
+  if (layout === "sheet" && sheetFraction < 1) height *= 1 - sheetFraction;
+  return [
+    [0, 0],
+    [width, height],
+  ];
+}
+
+/**
+ * The screen point a pan-to centres the selection on: the middle of `visibleArea`, i.e.
+ * x = (width − 400) / 2 beside the drawer and y = (0.4 × height) / 2 above the sheet.
+ */
+export function visibleCenter(
+  size: MapSize,
+  layout: InspectorLayout,
+  sheetFraction: number = INSPECTOR_SHEET_FRACTION,
+): [number, number] {
+  const [[x0, y0], [x1, y1]] = visibleArea(size, layout, sheetFraction);
+  return [(x0 + x1) / 2, (y0 + y1) / 2];
+}
+
 /** The oval world projection, fitted so the whole sphere fills `size` (PRD §2). */
 export function createMapProjection(size: MapSize): GeoProjection {
   return geoNaturalEarth1().fitSize([size.width, size.height], { type: "Sphere" });
@@ -96,10 +139,30 @@ export function interpolateView(from: ZoomTransform, to: ZoomTransform, e: numbe
   return transformOf({ cx: a.cx + (b.cx - a.cx) * e, cy: a.cy + (b.cy - a.cy) * e, k }, size);
 }
 
-/** The transform that centres map point `point` at zoom `max(current, FOCUS_MIN_ZOOM)` (before clamping). */
-export function focusTransform(point: [number, number], current: ZoomTransform, size: MapSize): ZoomTransform {
-  const k = Math.min(MAX_ZOOM, Math.max(current.k, FOCUS_MIN_ZOOM));
-  return transformOf({ cx: point[0], cy: point[1], k }, size);
+/**
+ * The transform that centres map point `point` in the screen rect `area` (default: the whole
+ * viewport), before clamping. It zooms to `max(current, FOCUS_MIN_ZOOM)`, or further (up to
+ * MAX_ZOOM) when a point near the map's edge could not otherwise be centred without panning the
+ * map off the area: beside the drawer, the eastern domains need a little more than 2×.
+ */
+export function focusTransform(
+  point: [number, number],
+  current: ZoomTransform,
+  size: MapSize,
+  area: ScreenRect = [
+    [0, 0],
+    [size.width, size.height],
+  ],
+): ZoomTransform {
+  const [[x0, y0], [x1, y1]] = area;
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  // Centred at zoom k, the map covers the area while k·p ≥ c − a0 and k·(size − p) ≥ a1 − c on each axis.
+  const fits = (p: number, extent: number, c: number, a0: number, a1: number) =>
+    Math.max(p > 0 ? (c - a0) / p : Infinity, p < extent ? (a1 - c) / (extent - p) : Infinity);
+  const needed = Math.max(fits(point[0], size.width, cx, x0, x1), fits(point[1], size.height, cy, y0, y1));
+  const k = Math.min(MAX_ZOOM, Math.max(current.k, FOCUS_MIN_ZOOM, needed));
+  return zoomIdentity.translate(cx - k * point[0], cy - k * point[1]).scale(k);
 }
 
 /**
@@ -123,7 +186,13 @@ export function applyLayerTransform(layer: SVGGElement | null, t: ZoomTransform)
 }
 
 export interface MapZoom {
-  /** Centres map point `point`, over 600 ms or instantly. */
+  /**
+   * Sets the part of the viewport the map is seen through (see `visibleArea`). Panning is clamped
+   * so the map still covers that area, which lets it slide clear of the inspector; a map left
+   * outside the new area settles back over 600 ms, or instantly.
+   */
+  setVisibleArea(area: ScreenRect, animate: boolean): void;
+  /** Centres map point `point` in the visible area, over 600 ms or instantly. */
   focus(point: [number, number], animate: boolean): void;
   destroy(): void;
 }
@@ -133,10 +202,11 @@ export interface MapZoom {
  * change. A focus move is cancelled as soon as the user drags, scrolls or pinches.
  */
 export function bindZoom(target: HTMLElement, size: MapSize, onTransform: (t: ZoomTransform) => void): MapZoom {
-  const bounds: [[number, number], [number, number]] = [
+  const bounds: ScreenRect = [
     [0, 0],
     [size.width, size.height],
   ];
+  let visible: ScreenRect = bounds;
   let frame: number | null = null;
   const cancel = () => {
     if (frame !== null) cancelAnimationFrame(frame);
@@ -145,7 +215,7 @@ export function bindZoom(target: HTMLElement, size: MapSize, onTransform: (t: Zo
 
   const behavior = zoom<HTMLElement, unknown>()
     .scaleExtent([MIN_ZOOM, MAX_ZOOM])
-    .extent(bounds)
+    .extent(() => visible)
     .translateExtent(bounds)
     .on("start", (event: D3ZoomEvent<HTMLElement, unknown>) => {
       if (event.sourceEvent !== null && event.sourceEvent !== undefined) cancel();
@@ -155,24 +225,35 @@ export function bindZoom(target: HTMLElement, size: MapSize, onTransform: (t: Zo
   const selection = select(target);
   selection.call(behavior);
   selection.call(behavior.transform, zoomIdentity);
-  const clamp = (t: ZoomTransform) => behavior.constrain()(t, bounds, bounds);
+  const clamp = (t: ZoomTransform) => behavior.constrain()(t, visible, bounds);
+
+  /** Moves to `to`, instantly or eased over 600 ms; `clampFrames` keeps every frame inside the bounds. */
+  const moveTo = (to: ZoomTransform, animate: boolean, clampFrames: boolean) => {
+    cancel();
+    const from = zoomTransform(target);
+    if (!animate || typeof requestAnimationFrame !== "function") {
+      selection.call(behavior.transform, to);
+      return;
+    }
+    const start = performance.now();
+    const step = (now: number) => {
+      const progress = Math.min(1, (now - start) / FOCUS_DURATION_MS);
+      const t = interpolateView(from, to, easeOutExpoLike(progress), size);
+      selection.call(behavior.transform, clampFrames ? clamp(t) : t);
+      frame = progress < 1 ? requestAnimationFrame(step) : null;
+    };
+    frame = requestAnimationFrame(step);
+  };
 
   return {
+    setVisibleArea(area, animate) {
+      visible = area;
+      const current = zoomTransform(target);
+      const settled = clamp(current);
+      if (settled.x !== current.x || settled.y !== current.y || settled.k !== current.k) moveTo(settled, animate, false);
+    },
     focus(point, animate) {
-      cancel();
-      const from = zoomTransform(target);
-      const to = clamp(focusTransform(point, from, size));
-      if (!animate || typeof requestAnimationFrame !== "function") {
-        selection.call(behavior.transform, to);
-        return;
-      }
-      const start = performance.now();
-      const step = (now: number) => {
-        const progress = Math.min(1, (now - start) / FOCUS_DURATION_MS);
-        selection.call(behavior.transform, clamp(interpolateView(from, to, easeOutExpoLike(progress), size)));
-        frame = progress < 1 ? requestAnimationFrame(step) : null;
-      };
-      frame = requestAnimationFrame(step);
+      moveTo(clamp(focusTransform(point, zoomTransform(target), size, visible)), animate, true);
     },
     destroy() {
       cancel();
