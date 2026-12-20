@@ -6,6 +6,9 @@
 //                                    pixel <-> lon/lat correction mesh, check it (leave-one-out
 //                                    and round trip), write tools/trace/calibration.json.
 //                                    Standard projections are fitted as diagnostics only.
+//   extract <id|--all> [--out <path>] Grow seeded colour masks (seeds.json) over the reference,
+//                                    trace and inverse-map their outlines, and print a draft
+//                                    RFC 7946 FeatureCollection (stdout, or --out outside public/).
 //
 // The reference JPEG (documentation/references/battleworld.jpeg) is local-only material: the
 // tool reads it but never copies, embeds or writes any of its pixels.
@@ -13,8 +16,10 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { contours } from "d3-contour";
 import { geoNaturalEarth1, type GeoProjection } from "d3-geo";
 import { geoMollweide, geoRobinson } from "d3-geo-projection";
+import type { LineString, MultiLineString, MultiPolygon, Polygon } from "geojson";
 import { decode } from "jpeg-js";
 
 const TOOL_DIR = dirname(fileURLToPath(import.meta.url));
@@ -1311,6 +1316,1002 @@ export function calibrate(maxResidualPx = DEFAULT_MAX_RESIDUAL_PX): CalibrationF
 }
 
 // ---------------------------------------------------------------------------
+// Extraction: seeded colour masks -> draft GeoJSON
+// ---------------------------------------------------------------------------
+//
+// The core works on any in-memory RGBA image and any pixel -> lon/lat function, so tests can use
+// small synthetic images and a linear mapping. The CLI feeds it the reference and the mesh.
+//
+// 1. Walls are traced first, column by column along their coloured stroke (full resolution).
+// 2. The image is box-downsampled by `scale` and every pixel is classified: outside the map,
+//    water (saturated cyan-blue), grid (light grey grid lines and white labels), barrier (dark
+//    borders and the wall band) or land. Colours are blurred over land pixels only, in CIE Lab, so
+//    grid pixels take the colour of the land around them.
+// 3. Seeded region growing: all seeds grow at once, cheapest pixel first, and a land or grid
+//    pixel joins a region while its colour is within the region's tolerance (CIE76 delta E to the
+//    running mean). Barriers and water stop the growth.
+// 4. Fill: what is left (borders, shaded land, out-of-tolerance texture) goes to the
+//    geodesically nearest region, crossing at most `fillNeutralSteps` grid/barrier pixels in a row.
+// 5. Clean-up: an opening per region, only the components holding a seed survive, and holes
+//    enclosed by a single region are filled.
+// 6. Outlines: d3-contour on each region mask, inverse-mapped, simplified to `simplifyDeg`, wound
+//    RFC 7946 style (exterior counter-clockwise). Several parts make a MultiPolygon.
+
+export const SEEDS_PATH = resolve(TOOL_DIR, "seeds.json");
+
+export type FeatureKind = "region" | "wall" | "unclaimed";
+const FEATURE_KINDS: readonly FeatureKind[] = ["region", "wall", "unclaimed"];
+
+export interface SeedEntry {
+  /** Domain id (`Feature.id`), or `unclaimed-<n>` for unlabelled land. */
+  id: string;
+  kind: FeatureKind;
+  legendNumber?: number;
+  /** Region: CIE76 delta E from the region's mean colour. Wall: delta E from the stroke colour. */
+  tolerance: number;
+  /** Reference pixels [x, y]. Edge-split domains get one per side; a wall gets one per stroke. */
+  seeds: Point[];
+}
+
+export interface SeedsFile {
+  note?: string;
+  /** Downsampling factor used for the region masks. */
+  scale: number;
+  features: SeedEntry[];
+}
+
+export interface RgbaImage {
+  width: number;
+  height: number;
+  /** RGBA bytes, row-major. */
+  data: ArrayLike<number>;
+}
+
+export type PixelToLonLat = (pixel: Point) => Point | null;
+
+export interface ExtractOptions {
+  /** Integer box-downsampling factor before segmentation (default 1). */
+  scale?: number;
+  /** Full-resolution pixel test for "inside the map" (default: the whole image). */
+  inside?: (x: number, y: number) => boolean;
+  /** Masked box-blur radius in downsampled pixels (default 3). */
+  blurRadius?: number;
+  /** Opening/closing radius separating thin grid lines from water (default 2). */
+  waterCloseRadius?: number;
+  /** Most grid or barrier pixels in a row the fill may cross (default 6). */
+  fillNeutralSteps?: number;
+  /** Most unclaimed land pixels in a row the fill may claim (default 20). */
+  fillLandSteps?: number;
+  /**
+   * Growth continues past the tolerance up to tolerance x relax (default 2.5), still cheapest
+   * first, so texture and shading go to the most similar neighbouring region; only pixels within
+   * the tolerance update the region's mean colour.
+   */
+  relax?: number;
+  /** Opening radius in downsampled pixels: removes arrows and thin leaks (default 2). */
+  openRadius?: number;
+  /** Largest enclosed hole that is filled, in downsampled pixels (default 4000). */
+  holeMaxPx?: number;
+  /** Douglas-Peucker tolerance in degrees (default 0.1). */
+  simplifyDeg?: number;
+  /** Longitudes within this many degrees of +-180 snap to +-180 (default 0.5). */
+  edgeSnapDeg?: number;
+  /** Half-width of the wall band, in full-resolution pixels, kept out of land growth (default 14). */
+  wallHalfWidthPx?: number;
+}
+
+export interface ExtractedFeature {
+  type: "Feature";
+  id: string;
+  properties: { kind: FeatureKind };
+  geometry: Polygon | MultiPolygon | LineString | MultiLineString;
+}
+
+export interface FeatureStats {
+  id: string;
+  kind: FeatureKind;
+  /** Region: mask pixels (downsampled). Wall: polyline vertices. */
+  size: number;
+  parts: number;
+  warnings: string[];
+}
+
+export interface ExtractResult {
+  collection: { type: "FeatureCollection"; features: ExtractedFeature[] };
+  stats: FeatureStats[];
+  /** Final label image (downsampled; -1 = no feature), indexed like `areas`. For diagnostics. */
+  labels: Int32Array;
+  width: number;
+  height: number;
+}
+
+/** Validates seeds.json content; throws with the offending entry named. */
+export function parseSeeds(value: unknown): SeedsFile {
+  const fail = (msg: string): never => {
+    throw new Error(`seeds.json: ${msg}`);
+  };
+  if (typeof value !== "object" || value === null) fail("not an object");
+  const file = value as Partial<SeedsFile>;
+  if (!Number.isInteger(file.scale) || (file.scale ?? 0) < 1) fail("scale must be a positive integer");
+  if (!Array.isArray(file.features)) fail("features must be an array");
+  const ids = new Set<string>();
+  const okPoint = (p: unknown) =>
+    Array.isArray(p) && p.length === 2 && p.every((c) => typeof c === "number" && Number.isFinite(c));
+  for (const f of file.features ?? []) {
+    const name = typeof f?.id === "string" ? f.id : JSON.stringify(f);
+    if (typeof f?.id !== "string" || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(f.id)) fail(`bad id ${name}`);
+    if (ids.has(f.id)) fail(`duplicate id ${f.id}`);
+    ids.add(f.id);
+    if (!FEATURE_KINDS.includes(f.kind)) fail(`${name}: kind must be one of ${FEATURE_KINDS.join(", ")}`);
+    if (f.kind === "unclaimed" && !/^unclaimed-\d+$/.test(f.id)) fail(`${name}: unclaimed ids are unclaimed-<n>`);
+    if (!(typeof f.tolerance === "number" && f.tolerance > 0)) fail(`${name}: tolerance must be > 0`);
+    if (!Array.isArray(f.seeds) || f.seeds.length === 0 || !f.seeds.every(okPoint)) {
+      fail(`${name}: seeds must be a non-empty array of [x, y] pixels`);
+    }
+  }
+  return file as SeedsFile;
+}
+
+export function readSeeds(path = SEEDS_PATH): SeedsFile {
+  return parseSeeds(JSON.parse(readFileSync(path, "utf8")));
+}
+
+// --- colour ------------------------------------------------------------------
+
+const SRGB_LINEAR = Float64Array.from({ length: 256 }, (_, i) => {
+  const c = i / 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+});
+
+const labF = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+
+/** sRGB bytes (fractional values are rounded) -> CIE Lab (D65). */
+export function rgbToLab(r: number, g: number, b: number): [number, number, number] {
+  const lin = (c: number) => SRGB_LINEAR[Math.max(0, Math.min(255, Math.round(c)))];
+  const R = lin(r);
+  const G = lin(g);
+  const B = lin(b);
+  const fx = labF((0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047);
+  const fy = labF(0.2126 * R + 0.7152 * G + 0.0722 * B);
+  const fz = labF((0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883);
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+
+const labDistance = (a: ArrayLike<number>, b: ArrayLike<number>) =>
+  Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+function hueOf(r: number, g: number, b: number): number {
+  const max = Math.max(r, g, b);
+  const d = max - Math.min(r, g, b);
+  if (d === 0) return 0;
+  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return (h * 60 + 360) % 360;
+}
+
+const CLASS_OUTSIDE = 0;
+const CLASS_WATER = 1;
+/** Dark borders and the wall band: no region grows across them; the fill crosses a few pixels. */
+const CLASS_BARRIER = 2;
+/** Light grey grid lines and white labels: they take the colour of the land around them. */
+const CLASS_GRID = 3;
+const CLASS_LAND = 4;
+
+/** Water is saturated cyan-blue; grid is light and grey (lines, labels); barrier is very dark. */
+function classifyColour(r: number, g: number, b: number): number {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const sat = max === 0 ? 0 : (max - min) / max;
+  const hue = hueOf(r, g, b);
+  if (hue >= 175 && hue <= 206 && b > r + 30 && ((sat > 0.25 && max > 110) || max > 170)) return CLASS_WATER;
+  if (min > 165 && sat < 0.22) return CLASS_GRID;
+  if (max < 40) return CLASS_BARRIER;
+  return CLASS_LAND;
+}
+
+// --- raster helpers ----------------------------------------------------------
+
+const NEIGHBOURS_4 = (w: number) => [-1, 1, -w, w];
+
+/** True when stepping from p by `off` (one of NEIGHBOURS_4) stays on the grid. */
+const onGrid = (p: number, off: number, w: number, n: number) => {
+  const q = p + off;
+  if (q < 0 || q >= n) return false;
+  const x = p % w;
+  return !((off === -1 && x === 0) || (off === 1 && x === w - 1));
+};
+
+/** Square dilation of a 0/1 mask (separable sliding window). */
+function dilate(mask: Uint8Array, w: number, h: number, r: number): Uint8Array {
+  const pass = (src: Uint8Array, len: number, lines: number, stride: number, step: number) => {
+    const out = new Uint8Array(src.length);
+    for (let l = 0; l < lines; l++) {
+      const base = l * stride;
+      let count = 0;
+      for (let i = 0; i < Math.min(r, len); i++) count += src[base + i * step];
+      for (let i = 0; i < len; i++) {
+        if (i + r < len) count += src[base + (i + r) * step];
+        if (i - r - 1 >= 0) count -= src[base + (i - r - 1) * step];
+        out[base + i * step] = count > 0 ? 1 : 0;
+      }
+    }
+    return out;
+  };
+  return pass(pass(mask, w, h, w, 1), h, w, 1, w);
+}
+
+function erode(mask: Uint8Array, w: number, h: number, r: number): Uint8Array {
+  const inv = mask.map((v) => 1 - v);
+  return dilate(inv, w, h, r).map((v) => 1 - v);
+}
+
+/** Grid lines are 5-6 px wide: compare a pixel with the pixels this far away on either side. */
+const GRID_LINE_HALF_PX = 7;
+/** How much brighter (min channel) than both sides a grid-line pixel is. */
+const GRID_RIDGE_MIN = 10;
+/** Smallest land share of the blur window that lets a grid pixel take the land colour. */
+const GRID_MIN_LAND = 0.35;
+
+interface Segmentation {
+  w: number;
+  h: number;
+  scale: number;
+  /** CLASS_* per downsampled pixel. */
+  cls: Uint8Array;
+  /** Blurred Lab, 3 floats per pixel (meaningful where hasColour). */
+  lab: Float32Array;
+  /** 1 where region growing may use the pixel: land, and grid pixels with land in blur reach. */
+  hasColour: Uint8Array;
+}
+
+function segment(
+  img: RgbaImage,
+  o: Required<ExtractOptions>,
+  wallBand: Uint8Array | null,
+): Segmentation {
+  const { scale, inside } = o;
+  const w = Math.floor(img.width / scale);
+  const h = Math.floor(img.height / scale);
+  const n = w * h;
+  const cls = new Uint8Array(n).fill(CLASS_OUTSIDE);
+  const raw = new Float32Array(3 * n);
+  const lo = new Float32Array(n);
+  const half = scale / 2;
+  const s2 = scale * scale;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      if (!inside(x * scale + half, y * scale + half)) continue;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      for (let j = 0; j < scale; j++) {
+        for (let i = 0; i < scale; i++) {
+          const k = 4 * ((y * scale + j) * img.width + x * scale + i);
+          r += img.data[k];
+          g += img.data[k + 1];
+          b += img.data[k + 2];
+        }
+      }
+      r /= s2;
+      g /= s2;
+      b /= s2;
+      cls[p] = wallBand?.[p] ? CLASS_BARRIER : classifyColour(r, g, b);
+      lo[p] = Math.min(r, g, b);
+      const lab = rgbToLab(r, g, b);
+      raw[3 * p] = lab[0];
+      raw[3 * p + 1] = lab[1];
+      raw[3 * p + 2] = lab[2];
+    }
+  }
+  // The semi-transparent grid lines only lighten the land: find them as thin bright ridges in
+  // min(R, G, B) across the line. Texture highlights caught too are harmless (grid pixels take the
+  // blurred colour of the land around them).
+  const d = Math.max(1, Math.round(GRID_LINE_HALF_PX / scale));
+  const ridge = (p: number, step: number) => lo[p] - Math.max(lo[p - step], lo[p + step]) > GRID_RIDGE_MIN;
+  for (let y = d; y < h - d; y++) {
+    for (let x = d; x < w - d; x++) {
+      const p = y * w + x;
+      if (cls[p] === CLASS_LAND && (ridge(p, d) || ridge(p, d * w))) cls[p] = CLASS_GRID;
+    }
+  }
+  // The grid is drawn in a light cyan that passes the water test where it crosses land: an opening
+  // of the water mask drops such thin lines back to grid. Grid lines crossing water are not water
+  // either; the closing that follows turns them into water.
+  const rawWater = cls.map((c) => (c === CLASS_WATER ? 1 : 0));
+  const water = dilate(erode(rawWater, w, h, o.waterCloseRadius), w, h, o.waterCloseRadius);
+  for (let p = 0; p < n; p++) if (rawWater[p] && !water[p]) cls[p] = CLASS_GRID;
+  const closed = erode(dilate(water, w, h, o.waterCloseRadius), w, h, o.waterCloseRadius);
+  for (let p = 0; p < n; p++) if (closed[p] && cls[p] === CLASS_GRID) cls[p] = CLASS_WATER;
+
+  // Box blur over land pixels only (summed-area tables), so water and grid never tint the land.
+  // Grid pixels get the blurred colour of the land around them; with no land in reach they are
+  // left out of region growing (hasColour 0).
+  const W1 = w + 1;
+  const sums = [0, 1, 2, 3].map(() => new Float64Array(W1 * (h + 1)));
+  const rowSum = new Float64Array(4);
+  for (let y = 0; y < h; y++) {
+    rowSum.fill(0);
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      if (cls[p] === CLASS_LAND) {
+        rowSum[0] += raw[3 * p];
+        rowSum[1] += raw[3 * p + 1];
+        rowSum[2] += raw[3 * p + 2];
+        rowSum[3] += 1;
+      }
+      const q = (y + 1) * W1 + x + 1;
+      for (let c = 0; c < 4; c++) sums[c][q] = sums[c][q - W1] + rowSum[c];
+    }
+  }
+  const lab = new Float32Array(3 * n);
+  const hasColour = new Uint8Array(n);
+  const r = o.blurRadius;
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - r);
+    const y1 = Math.min(h, y + r + 1);
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      if (cls[p] !== CLASS_LAND && cls[p] !== CLASS_GRID) continue;
+      const x0 = Math.max(0, x - r);
+      const x1 = Math.min(w, x + r + 1);
+      const box = (c: number) =>
+        sums[c][y1 * W1 + x1] - sums[c][y0 * W1 + x1] - sums[c][y1 * W1 + x0] + sums[c][y0 * W1 + x0];
+      const count = box(3);
+      // A grid pixel needs mostly land around it: white arrows and grid lines over water do not.
+      if (count === 0 || (cls[p] === CLASS_GRID && count < GRID_MIN_LAND * (x1 - x0) * (y1 - y0))) continue;
+      hasColour[p] = 1;
+      for (let c = 0; c < 3; c++) lab[3 * p + c] = box(c) / count;
+    }
+  }
+  return { w, h, scale, cls, lab, hasColour };
+}
+
+/** Nearest land pixel to a downsampled point within `reach`, or -1. */
+function nearestLand(seg: Segmentation, x: number, y: number, reach: number): number {
+  let best = -1;
+  let bestD = Infinity;
+  for (let j = -reach; j <= reach; j++) {
+    for (let i = -reach; i <= reach; i++) {
+      const xx = x + i;
+      const yy = y + j;
+      if (xx < 0 || yy < 0 || xx >= seg.w || yy >= seg.h) continue;
+      const p = yy * seg.w + xx;
+      const d = i * i + j * j;
+      if (seg.cls[p] === CLASS_LAND && d < bestD) {
+        bestD = d;
+        best = p;
+      }
+    }
+  }
+  return best;
+}
+
+/** Weight of the seed neighbourhood's colour in a region's running mean, in pixels. */
+const SEED_PRIOR = 20;
+
+/** Seeded region growing; returns the label image (-1 = unlabelled) and the seed pixels per region. */
+function growRegions(
+  seg: Segmentation,
+  regions: SeedEntry[],
+  relax: number,
+): { labels: Int32Array; seedPixels: number[][] } {
+  const { w, h, cls, lab, hasColour } = seg;
+  const n = w * h;
+  const seedReach = Math.max(3, Math.round(24 / seg.scale));
+  const seedPixels: number[][] = regions.map((region) =>
+    region.seeds.map(([sx, sy]) => {
+      const p = nearestLand(seg, Math.floor(sx / seg.scale), Math.floor(sy / seg.scale), seedReach);
+      if (p < 0) throw new Error(`${region.id}: seed (${sx}, ${sy}) is not on land`);
+      return p;
+    }),
+  );
+  // Every seed grows as its own unit with its own mean colour (a domain may have differently
+  // coloured patches); units map back to their region at the end.
+  const unitRegion = seedPixels.flatMap((pixels, k) => pixels.map(() => k));
+  const unitSeed = seedPixels.flat();
+  const U = unitSeed.length;
+  const STRIDE = 1024;
+  if (U >= STRIDE) throw new Error(`at most ${STRIDE - 1} seeds`);
+  const tol = unitRegion.map((k) => regions[k].tolerance);
+  const reach = tol.map((t) => t * relax);
+  const sums = new Float64Array(4 * U);
+  const units = new Int32Array(n).fill(-1);
+  const NB = 4 * Math.ceil(Math.max(...reach, 1)) + 2;
+  const buckets: number[][] = Array.from({ length: NB }, () => []);
+  let cur = 0;
+  const distTo = (p: number, u: number) => {
+    const c = sums[4 * u + 3];
+    return Math.hypot(
+      lab[3 * p] - sums[4 * u] / c,
+      lab[3 * p + 1] - sums[4 * u + 1] / c,
+      lab[3 * p + 2] - sums[4 * u + 2] / c,
+    );
+  };
+  const offsets = NEIGHBOURS_4(w);
+  const pushNeighbours = (p: number, u: number) => {
+    for (const off of offsets) {
+      if (!onGrid(p, off, w, n)) continue;
+      const q = p + off;
+      if (!hasColour[q] || units[q] !== -1) continue;
+      const d = distTo(q, u);
+      if (d > reach[u]) continue;
+      const b = Math.min(NB - 1, Math.floor(d * 4));
+      buckets[b].push(q * STRIDE + u);
+      if (b < cur) cur = b;
+    }
+  };
+  unitSeed.forEach((p0, u) => {
+    // Seed colour: mean of the land pixels around the seed.
+    const x0 = p0 % w;
+    const y0 = (p0 - x0) / w;
+    const acc = [0, 0, 0, 0];
+    for (let j = -3; j <= 3; j++) {
+      for (let i = -3; i <= 3; i++) {
+        const xx = x0 + i;
+        const yy = y0 + j;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const q = yy * w + xx;
+        if (cls[q] !== CLASS_LAND) continue;
+        for (let c = 0; c < 3; c++) acc[c] += lab[3 * q + c];
+        acc[3] += 1;
+      }
+    }
+    for (let c = 0; c < 3; c++) sums[4 * u + c] = (acc[c] / acc[3]) * SEED_PRIOR;
+    sums[4 * u + 3] = SEED_PRIOR;
+    if (units[p0] === -1) units[p0] = u;
+  });
+  unitSeed.forEach((p, u) => {
+    if (units[p] === u) pushNeighbours(p, u);
+  });
+  for (;;) {
+    while (cur < NB && buckets[cur].length === 0) cur++;
+    if (cur >= NB) break;
+    const e = buckets[cur].pop() as number;
+    const u = e % STRIDE;
+    const p = (e - u) / STRIDE;
+    if (units[p] !== -1) continue;
+    units[p] = u;
+    // Only pixels within the tolerance refine the mean, so relaxed growth cannot drag it away.
+    if (cur / 4 <= tol[u]) {
+      for (let c = 0; c < 3; c++) sums[4 * u + c] += lab[3 * p + c];
+      sums[4 * u + 3] += 1;
+    }
+    pushNeighbours(p, u);
+  }
+  const labels = units.map((u) => (u === -1 ? -1 : unitRegion[u]));
+  return { labels, seedPixels };
+}
+
+/** Breadth-first fill of unlabelled non-water pixels from the labelled ones. */
+function fillRegions(seg: Segmentation, labels: Int32Array, o: Required<ExtractOptions>): void {
+  const { w, cls } = seg;
+  const n = labels.length;
+  const queue = new Int32Array(n);
+  const landRun = new Uint16Array(n);
+  const neutralRun = new Uint16Array(n);
+  let head = 0;
+  let tail = 0;
+  for (let p = 0; p < n; p++) if (labels[p] !== -1) queue[tail++] = p;
+  const offsets = NEIGHBOURS_4(w);
+  while (head < tail) {
+    const p = queue[head++];
+    for (const off of offsets) {
+      if (!onGrid(p, off, w, n)) continue;
+      const q = p + off;
+      if (labels[q] !== -1) continue;
+      if (cls[q] === CLASS_LAND) {
+        if (landRun[p] + 1 > o.fillLandSteps) continue;
+        landRun[q] = landRun[p] + 1;
+        neutralRun[q] = 0;
+      } else if (cls[q] === CLASS_GRID || cls[q] === CLASS_BARRIER) {
+        if (neutralRun[p] + 1 > o.fillNeutralSteps) continue;
+        neutralRun[q] = neutralRun[p] + 1;
+        landRun[q] = landRun[p];
+      } else {
+        continue;
+      }
+      labels[q] = labels[p];
+      queue[tail++] = q;
+    }
+  }
+}
+
+/** Square opening of every region at once (pixels beyond the image border count as interior). */
+function openRegions(labels: Int32Array, w: number, h: number, r: number): Int32Array {
+  const n = labels.length;
+  const same = (x: number, y: number, k: number) => x < 0 || y < 0 || x >= w || y >= h || labels[y * w + x] === k;
+  const eroded = new Int32Array(n).fill(-1);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const k = labels[y * w + x];
+      if (k === -1) continue;
+      let keep = true;
+      for (let j = -r; j <= r && keep; j++) for (let i = -r; i <= r; i++) if (!same(x + i, y + j, k)) keep = false;
+      if (keep) eroded[y * w + x] = k;
+    }
+  }
+  const out = new Int32Array(n).fill(-1);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const k = labels[y * w + x];
+      if (k === -1) continue;
+      let hit = false;
+      for (let j = -r; j <= r && !hit; j++) {
+        for (let i = -r; i <= r && !hit; i++) {
+          const xx = x + i;
+          const yy = y + j;
+          hit = xx >= 0 && yy >= 0 && xx < w && yy < h && eroded[yy * w + xx] === k;
+        }
+      }
+      if (hit) out[y * w + x] = k;
+    }
+  }
+  return out;
+}
+
+/** Connected components (4-neighbour) of equal value; returns the component id per pixel. */
+function components(values: ArrayLike<number>, w: number): { comp: Int32Array; sizes: number[] } {
+  const n = values.length;
+  const comp = new Int32Array(n).fill(-1);
+  const sizes: number[] = [];
+  const stack = new Int32Array(n);
+  const offsets = NEIGHBOURS_4(w);
+  for (let s = 0; s < n; s++) {
+    if (comp[s] !== -1) continue;
+    const id = sizes.length;
+    const v = values[s];
+    let top = 0;
+    stack[top++] = s;
+    comp[s] = id;
+    let size = 0;
+    while (top > 0) {
+      const p = stack[--top];
+      size++;
+      for (const off of offsets) {
+        if (!onGrid(p, off, w, n)) continue;
+        const q = p + off;
+        if (comp[q] !== -1 || values[q] !== v) continue;
+        comp[q] = id;
+        stack[top++] = q;
+      }
+    }
+    sizes.push(size);
+  }
+  return { comp, sizes };
+}
+
+/** Keeps the seed components of each region (its largest one if every seed was opened away). */
+function keepSeedComponents(labels: Int32Array, w: number, seedPixels: number[][]): void {
+  const { comp, sizes } = components(labels, w);
+  const keep = new Set<number>();
+  const largest = new Map<number, number>();
+  for (let p = 0; p < labels.length; p++) {
+    const k = labels[p];
+    if (k === -1) continue;
+    const best = largest.get(k);
+    if (best === undefined || sizes[comp[p]] > sizes[best]) largest.set(k, comp[p]);
+  }
+  seedPixels.forEach((pixels, k) => {
+    const own = pixels.filter((p) => labels[p] === k).map((p) => comp[p]);
+    for (const c of own) keep.add(c);
+    const best = largest.get(k);
+    if (own.length === 0 && best !== undefined) keep.add(best);
+  });
+  for (let p = 0; p < labels.length; p++) if (labels[p] !== -1 && !keep.has(comp[p])) labels[p] = -1;
+}
+
+/** Fills unlabelled holes that a single region encloses (not touching the image edge). */
+function fillHoles(labels: Int32Array, w: number, h: number, maxPx: number): void {
+  const n = labels.length;
+  const free = labels.map((k) => (k === -1 ? 0 : 1));
+  const { comp, sizes } = components(free, w);
+  const MIXED = -2;
+  const owner = new Map<number, number>();
+  const offsets = NEIGHBOURS_4(w);
+  for (let p = 0; p < n; p++) {
+    if (free[p] !== 0) continue;
+    const c = comp[p];
+    const x = p % w;
+    const y = (p - x) / w;
+    if (x === 0 || y === 0 || x === w - 1 || y === h - 1) owner.set(c, MIXED);
+    if (owner.get(c) === MIXED) continue;
+    for (const off of offsets) {
+      if (!onGrid(p, off, w, n)) continue;
+      const k = labels[p + off];
+      if (k === -1) continue;
+      const prev = owner.get(c);
+      if (prev === undefined) owner.set(c, k);
+      else if (prev !== k) owner.set(c, MIXED);
+    }
+  }
+  for (let p = 0; p < n; p++) {
+    if (free[p] !== 0) continue;
+    const k = owner.get(comp[p]);
+    if (k !== undefined && k >= 0 && sizes[comp[p]] <= maxPx) labels[p] = k;
+  }
+}
+
+// --- geometry ----------------------------------------------------------------
+
+type Ring = Point[];
+
+/** Planar signed area (shoelace); positive for counter-clockwise rings in lon/lat. */
+export function ringArea(ring: Ring): number {
+  let a = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    a += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
+  }
+  return a / 2;
+}
+
+function segmentDistance(p: Point, a: Point, b: Point): number {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const len2 = dx * dx + dy * dy;
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2));
+  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+}
+
+/** Douglas-Peucker on an open polyline (endpoints kept). */
+export function simplifyLine(points: Point[], tolerance: number): Point[] {
+  if (points.length <= 2) return points.slice();
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+  const stack: [number, number][] = [[0, points.length - 1]];
+  while (stack.length > 0) {
+    const [a, b] = stack.pop() as [number, number];
+    let far = -1;
+    let farD = tolerance;
+    for (let i = a + 1; i < b; i++) {
+      const d = segmentDistance(points[i], points[a], points[b]);
+      if (d > farD) {
+        farD = d;
+        far = i;
+      }
+    }
+    if (far !== -1) {
+      keep[far] = 1;
+      stack.push([a, far], [far, b]);
+    }
+  }
+  return points.filter((_, i) => keep[i] === 1);
+}
+
+/** Douglas-Peucker on a closed ring, split at its first vertex and the vertex farthest from it. */
+function simplifyRing(ring: Ring, tolerance: number): Ring {
+  const open = ring.slice(0, -1);
+  if (open.length < 4) return ring;
+  let far = 0;
+  let farD = -1;
+  for (let i = 1; i < open.length; i++) {
+    const d = Math.hypot(open[i][0] - open[0][0], open[i][1] - open[0][1]);
+    if (d > farD) {
+      farD = d;
+      far = i;
+    }
+  }
+  const a = simplifyLine(open.slice(0, far + 1), tolerance);
+  const b = simplifyLine([...open.slice(far), open[0]], tolerance);
+  return [...a, ...b.slice(1)];
+}
+
+const roundCoord = (v: number) => Math.round(v * 1e4) / 1e4;
+
+/** Full-resolution pixels -> rounded lon/lat (clamped, snapped to +-180), consecutive duplicates dropped. */
+function toLonLatPath(pixels: Point[], toLonLat: PixelToLonLat, edgeSnapDeg: number): Point[] {
+  const out: Point[] = [];
+  for (const pixel of pixels) {
+    const ll = toLonLat(pixel);
+    if (!ll) continue;
+    let lon = Math.max(-180, Math.min(180, ll[0]));
+    if (Math.abs(lon) > 180 - edgeSnapDeg) lon = Math.sign(lon) * 180;
+    const p: Point = [roundCoord(lon), roundCoord(Math.max(-90, Math.min(90, ll[1])))];
+    const last = out[out.length - 1];
+    if (!last || last[0] !== p[0] || last[1] !== p[1]) out.push(p);
+  }
+  return out;
+}
+
+/** Smallest ring kept, in square degrees (smaller rings are tracing noise). */
+const MIN_RING_DEG2 = 0.02;
+/** Regions under this many full-resolution pixels are flagged for a manual check. */
+const SMALL_REGION_PX = 4000;
+
+function regionGeometry(
+  labels: Int32Array,
+  seg: Segmentation,
+  k: number,
+  toLonLat: PixelToLonLat,
+  o: Required<ExtractOptions>,
+): Polygon | MultiPolygon | null {
+  const { w, h } = seg;
+  let x0 = w;
+  let y0 = h;
+  let x1 = -1;
+  let y1 = -1;
+  for (let p = 0; p < labels.length; p++) {
+    if (labels[p] !== k) continue;
+    const x = p % w;
+    const y = (p - x) / w;
+    x0 = Math.min(x0, x);
+    x1 = Math.max(x1, x);
+    y0 = Math.min(y0, y);
+    y1 = Math.max(y1, y);
+  }
+  if (x1 < 0) return null;
+  // Crop with one pixel of padding; at the image edge d3-contour closes rings along the boundary.
+  const px0 = Math.max(0, x0 - 1);
+  const py0 = Math.max(0, y0 - 1);
+  const cw = Math.min(w, x1 + 2) - px0;
+  const ch = Math.min(h, y1 + 2) - py0;
+  const values = new Array<number>(cw * ch).fill(0);
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) if (labels[(y + py0) * w + x + px0] === k) values[y * cw + x] = 1;
+  }
+  const [shape] = contours().size([cw, ch]).thresholds([0.5])(values);
+  const polygons: Ring[][] = [];
+  for (const poly of shape.coordinates) {
+    const rings: Ring[] = [];
+    poly.forEach((ring, i) => {
+      const pixels = ring.map(([x, y]) => [(x + px0) * seg.scale, (y + py0) * seg.scale] as Point);
+      const path = toLonLatPath(pixels, toLonLat, o.edgeSnapDeg);
+      if (path.length < 3) return;
+      const first = path[0];
+      const last = path[path.length - 1];
+      if (first[0] !== last[0] || first[1] !== last[1]) path.push([first[0], first[1]]);
+      let ll = simplifyRing(path, o.simplifyDeg);
+      if (ll.length < 4 || Math.abs(ringArea(ll)) < MIN_RING_DEG2) return;
+      // A hole is only kept when its exterior survived.
+      if (i > 0 && rings.length === 0) return;
+      if ((i === 0) !== ringArea(ll) > 0) ll = ll.reverse();
+      rings.push(ll);
+    });
+    if (rings.length > 0) polygons.push(rings);
+  }
+  if (polygons.length === 0) return null;
+  return polygons.length === 1
+    ? { type: "Polygon", coordinates: polygons[0] }
+    : { type: "MultiPolygon", coordinates: polygons };
+}
+
+// --- walls -------------------------------------------------------------------
+
+const WALL_STEP_PX = 6;
+const WALL_REACH_PX = 14;
+const WALL_MAX_GAP_PX = 150;
+/** The direction comes from a least-squares fit over the last WALL_FIT_POINTS centres, clamped. */
+const WALL_FIT_POINTS = 12;
+const WALL_MAX_SLOPE = 0.25;
+
+function pixelLab(img: RgbaImage, x: number, y: number): [number, number, number] {
+  const k = 4 * (y * img.width + x);
+  return rgbToLab(img.data[k], img.data[k + 1], img.data[k + 2]);
+}
+
+function fittedSlope(points: Point[]): number {
+  const n = points.length;
+  if (n < 2) return 0;
+  const mx = points.reduce((s, p) => s + p[0], 0) / n;
+  const my = points.reduce((s, p) => s + p[1], 0) / n;
+  let sxy = 0;
+  let sxx = 0;
+  for (const [x, y] of points) {
+    sxy += (x - mx) * (y - my);
+    sxx += (x - mx) ** 2;
+  }
+  const slope = sxx === 0 ? 0 : sxy / sxx;
+  return Math.max(-WALL_MAX_SLOPE, Math.min(WALL_MAX_SLOPE, slope));
+}
+
+/**
+ * Follows a wall stroke left and right from a seed on it: in each column, the centre of the run of
+ * stroke-coloured pixels nearest the predicted row. Returns the polyline in full-resolution pixels,
+ * ending on the map edge where the stroke reaches it.
+ */
+export function traceWall(
+  img: RgbaImage,
+  seed: Point,
+  tolerance: number,
+  inside: (x: number, y: number) => boolean = () => true,
+): Point[] {
+  const sx = Math.round(seed[0]);
+  const sy = Math.round(seed[1]);
+  const acc = [0, 0, 0];
+  let count = 0;
+  for (let j = -1; j <= 1; j++) {
+    for (let i = -1; i <= 1; i++) {
+      const xx = Math.max(0, Math.min(img.width - 1, sx + i));
+      const yy = Math.max(0, Math.min(img.height - 1, sy + j));
+      const lab = pixelLab(img, xx, yy);
+      for (let c = 0; c < 3; c++) acc[c] += lab[c];
+      count++;
+    }
+  }
+  const ref = acc.map((v) => v / count);
+  const ok = (x: number, y: number) => x >= 0 && y >= 0 && x < img.width && y < img.height && inside(x, y);
+  const isWall = (x: number, y: number) => ok(x, y) && labDistance(pixelLab(img, x, y), ref) <= tolerance;
+  const centreAt = (x: number, yPred: number): number | null => {
+    const yp = Math.round(yPred);
+    let best: number | null = null;
+    let bestD = Infinity;
+    for (let y = yp - WALL_REACH_PX; y <= yp + WALL_REACH_PX; y++) {
+      if (!isWall(x, y)) continue;
+      let start = y;
+      while (start > yp - 3 * WALL_REACH_PX && isWall(x, start - 1)) start--;
+      let end = y;
+      while (end < yp + 3 * WALL_REACH_PX && isWall(x, end + 1)) end++;
+      const centre = (start + end) / 2;
+      if (Math.abs(centre - yPred) < bestD) {
+        bestD = Math.abs(centre - yPred);
+        best = centre;
+      }
+      y = end;
+    }
+    return best;
+  };
+  const y0 = centreAt(sx, sy);
+  if (y0 === null) throw new Error(`wall seed (${sx}, ${sy}) is not on the stroke`);
+  const start: Point = [sx, y0];
+  const walk = (dir: number): Point[] => {
+    const pts: Point[] = [];
+    let y = y0;
+    let slope = 0;
+    let lastX = sx;
+    for (let x = sx + dir * WALL_STEP_PX; Math.abs(x - lastX) <= WALL_MAX_GAP_PX; x += dir * WALL_STEP_PX) {
+      const predict = (xx: number) => y + slope * (xx - lastX);
+      if (!ok(x, Math.round(predict(x)))) {
+        // Close the line on the map edge.
+        let ex = lastX;
+        while (ok(ex + dir, Math.round(predict(ex + dir)))) ex += dir;
+        if (ex !== lastX) pts.push([ex, predict(ex)]);
+        break;
+      }
+      const c = centreAt(x, predict(x));
+      if (c === null) continue;
+      pts.push([x, c]);
+      slope = fittedSlope([start, ...pts].slice(-WALL_FIT_POINTS));
+      y = c;
+      lastX = x;
+    }
+    return pts;
+  };
+  return [...walk(-1).reverse(), start, ...walk(1)];
+}
+
+/** Marks downsampled pixels within `halfWidth` full-resolution pixels of the polylines. */
+function rasterBand(lines: Point[][], w: number, h: number, scale: number, halfWidth: number): Uint8Array {
+  const band = new Uint8Array(w * h);
+  const r = halfWidth / scale;
+  for (const line of lines) {
+    for (let i = 0; i + 1 < line.length; i++) {
+      const a: Point = [line[i][0] / scale, line[i][1] / scale];
+      const b: Point = [line[i + 1][0] / scale, line[i + 1][1] / scale];
+      const xa = Math.max(0, Math.floor(Math.min(a[0], b[0]) - r));
+      const xb = Math.min(w - 1, Math.ceil(Math.max(a[0], b[0]) + r));
+      const ya = Math.max(0, Math.floor(Math.min(a[1], b[1]) - r));
+      const yb = Math.min(h - 1, Math.ceil(Math.max(a[1], b[1]) + r));
+      for (let y = ya; y <= yb; y++) {
+        for (let x = xa; x <= xb; x++) if (segmentDistance([x + 0.5, y + 0.5], a, b) <= r) band[y * w + x] = 1;
+      }
+    }
+  }
+  return band;
+}
+
+const DEFAULT_EXTRACT: Required<ExtractOptions> = {
+  scale: 1,
+  inside: () => true,
+  blurRadius: 3,
+  waterCloseRadius: 2,
+  fillNeutralSteps: 6,
+  fillLandSteps: 20,
+  relax: 2.5,
+  openRadius: 2,
+  holeMaxPx: 4000,
+  simplifyDeg: 0.1,
+  edgeSnapDeg: 0.5,
+  wallHalfWidthPx: 14,
+};
+
+/** Runs the whole extraction on an in-memory image; features come out in seed order. */
+export function extractFeatures(
+  img: RgbaImage,
+  seeds: SeedEntry[],
+  toLonLat: PixelToLonLat,
+  options: ExtractOptions = {},
+): ExtractResult {
+  const o: Required<ExtractOptions> = { ...DEFAULT_EXTRACT, ...options };
+  const walls = seeds.filter((s) => s.kind === "wall");
+  const areas = seeds.filter((s) => s.kind !== "wall");
+  const wallLines = new Map<string, Point[][]>(
+    walls.map((wall) => [wall.id, wall.seeds.map((seed) => traceWall(img, seed, wall.tolerance, o.inside))]),
+  );
+  const w = Math.floor(img.width / o.scale);
+  const h = Math.floor(img.height / o.scale);
+  const band = walls.length > 0 ? rasterBand([...wallLines.values()].flat(), w, h, o.scale, o.wallHalfWidthPx) : null;
+  const seg = segment(img, o, band);
+  const { labels: grown, seedPixels } = growRegions(seg, areas, o.relax);
+  fillRegions(seg, grown, o);
+  const labels = openRegions(grown, w, h, o.openRadius);
+  keepSeedComponents(labels, w, seedPixels);
+  fillHoles(labels, w, h, o.holeMaxPx);
+
+  const pixels = new Array<number>(areas.length).fill(0);
+  for (const k of labels) if (k >= 0) pixels[k]++;
+  const features: ExtractedFeature[] = [];
+  const stats: FeatureStats[] = [];
+  for (const entry of seeds) {
+    const warnings: string[] = [];
+    let geometry: ExtractedFeature["geometry"] | null;
+    let size: number;
+    if (entry.kind === "wall") {
+      const lines = (wallLines.get(entry.id) ?? [])
+        .map((line) => simplifyLine(toLonLatPath(line, toLonLat, o.edgeSnapDeg), o.simplifyDeg))
+        .filter((line) => line.length >= 2);
+      size = lines.reduce((s, l) => s + l.length, 0);
+      geometry =
+        lines.length === 0
+          ? null
+          : lines.length === 1
+            ? { type: "LineString", coordinates: lines[0] }
+            : { type: "MultiLineString", coordinates: lines };
+    } else {
+      const k = areas.indexOf(entry);
+      size = pixels[k];
+      geometry = regionGeometry(labels, seg, k, toLonLat, o);
+    }
+    if (!geometry) throw new Error(`${entry.id}: no geometry could be traced (${size} px)`);
+    const parts = geometry.type === "MultiPolygon" || geometry.type === "MultiLineString" ? geometry.coordinates.length : 1;
+    if (entry.kind !== "wall" && parts > entry.seeds.length) {
+      warnings.push(`${parts} parts from ${entry.seeds.length} seed(s)`);
+    }
+    if (entry.kind !== "wall" && size * o.scale * o.scale < SMALL_REGION_PX) {
+      warnings.push(`small: ${size * o.scale * o.scale} px at full resolution`);
+    }
+    features.push({ type: "Feature", id: entry.id, properties: { kind: entry.kind }, geometry });
+    stats.push({ id: entry.id, kind: entry.kind, size, parts, warnings });
+  }
+  return { collection: { type: "FeatureCollection", features }, stats, labels, width: w, height: h };
+}
+
+// --- reference wiring -------------------------------------------------------
+
+/**
+ * Reference pixel -> lon/lat that never leaves the oval: rows clamp to the visible rows, and points
+ * beyond or within `snapPx` of the row's outline land exactly on lon +-180.
+ */
+export function ovalPixelToLonLat(cal: Calibration, snapPx: number): PixelToLonLat {
+  const o = cal.outline;
+  const halfWidth = sampledHalfWidth(o.top, o.halfWidth);
+  return ([x, y]) => {
+    const yy = Math.max(o.top + 1e-6, Math.min(o.bottom - 1e-6, y));
+    const hw = halfWidth(yy);
+    const dx = x - o.cx;
+    if (Math.abs(dx) >= hw - snapPx) {
+      const ll = pixelToLonLat(cal, [o.cx + Math.sign(dx) * hw * (1 - 1e-9), yy]);
+      return ll ? [Math.sign(dx) * 180, ll[1]] : null;
+    }
+    return pixelToLonLat(cal, [x, yy]);
+  };
+}
+
+/** Inside test for the calibrated oval, `marginPx` inside the outline. */
+export function ovalInside(cal: Calibration, marginPx: number): (x: number, y: number) => boolean {
+  const o = cal.outline;
+  return (x, y) => {
+    const row = Math.round(y) - o.top;
+    if (row < 0 || row >= o.halfWidth.length) return false;
+    return Math.abs(x - o.cx) <= o.halfWidth[row] - marginPx;
+  };
+}
+
+export function loadRgba(path = REFERENCE_PATH): RgbaImage {
+  const img = decode(readFileSync(path), { useTArray: true, maxMemoryUsageInMB: 2048 });
+  return { width: img.width, height: img.height, data: img.data };
+}
+
+// ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
 
@@ -1364,12 +2365,12 @@ function printReport(cal: CalibrationFile): void {
   );
 }
 
-function main(argv: string[]): number {
-  const [command, ...rest] = argv;
-  if (command !== "calibrate") {
-    console.error("usage: npm run trace -- calibrate [--max-residual <px>]");
-    return 2;
-  }
+const USAGE = [
+  "usage: npm run trace -- calibrate [--max-residual <px>]",
+  "       npm run trace -- extract <id|--all> [--out <path>]",
+].join("\n");
+
+function runCalibrate(rest: string[]): number {
   const flag = rest.indexOf("--max-residual");
   const maxResidual = flag >= 0 ? Number(rest[flag + 1]) : DEFAULT_MAX_RESIDUAL_PX;
   if (!Number.isFinite(maxResidual) || maxResidual <= 0) {
@@ -1385,6 +2386,75 @@ function main(argv: string[]): number {
     return 1;
   }
   return 0;
+}
+
+/** Pixels inside the oval outline that segmentation ignores (the drawn outline itself). */
+const OVAL_MARGIN_PX = 3;
+/** Points this close to the outline map exactly onto lon +-180. */
+const EDGE_SNAP_PX = 8;
+
+/** Writes inside the repository are refused under public/ and src/ (the draft is not app data). */
+function checkOutPath(path: string): string | null {
+  const rel = relative(REPO_ROOT, resolve(path)).replace(/\\/g, "/");
+  return /^(public|src)(\/|$)/.test(rel) ? `refusing to write a draft into ${rel}; write it outside public/ and src/` : null;
+}
+
+function runExtract(rest: string[]): number {
+  const outFlag = rest.indexOf("--out");
+  const out = outFlag >= 0 ? rest[outFlag + 1] : undefined;
+  if (outFlag >= 0 && !out) {
+    console.error("--out needs a path");
+    return 2;
+  }
+  const positional = rest.filter((a, i) => !a.startsWith("--") && !(outFlag >= 0 && i === outFlag + 1));
+  const all = rest.includes("--all");
+  if (all === positional.length > 0 || positional.length > 1) {
+    console.error(USAGE);
+    return 2;
+  }
+  if (out) {
+    const refusal = checkOutPath(out);
+    if (refusal) {
+      console.error(refusal);
+      return 2;
+    }
+  }
+  const seeds = readSeeds();
+  const wanted = all ? null : positional[0];
+  if (wanted && !seeds.features.some((f) => f.id === wanted)) {
+    console.error(`unknown id ${wanted}; seeds.json has: ${seeds.features.map((f) => f.id).join(", ")}`);
+    return 2;
+  }
+  const cal = readCalibration();
+  const result = extractFeatures(loadRgba(), seeds.features, ovalPixelToLonLat(cal, EDGE_SNAP_PX), {
+    scale: seeds.scale,
+    inside: ovalInside(cal, OVAL_MARGIN_PX),
+  });
+  // Every region competes for pixels, so all seeds always run; a single id only filters the output.
+  const features = result.collection.features.filter((f) => !wanted || f.id === wanted);
+  const json = `${JSON.stringify({ type: "FeatureCollection", features })}\n`;
+  if (out) writeFileSync(out, json);
+  else process.stdout.write(json);
+
+  const stats = result.stats.filter((s) => !wanted || s.id === wanted);
+  const counts = new Map<FeatureKind, number>();
+  for (const s of stats) counts.set(s.kind, (counts.get(s.kind) ?? 0) + 1);
+  const summary = [...counts].map(([kind, n]) => `${n} ${kind}`).join(", ");
+  console.error(`extracted ${stats.length} features (${summary})${out ? ` -> ${out}` : ""}`);
+  for (const s of stats) {
+    const unit = s.kind === "wall" ? "vertices" : `px at 1/${seeds.scale}`;
+    const note = s.warnings.length > 0 ? `  CHECK: ${s.warnings.join("; ")}` : "";
+    console.error(`  ${s.id.padEnd(22)} ${s.kind.padEnd(9)} ${String(s.size).padStart(7)} ${unit}, ${s.parts} part(s)${note}`);
+  }
+  return 0;
+}
+
+function main(argv: string[]): number {
+  const [command, ...rest] = argv;
+  if (command === "calibrate") return runCalibrate(rest);
+  if (command === "extract") return runExtract(rest);
+  console.error(USAGE);
+  return 2;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
