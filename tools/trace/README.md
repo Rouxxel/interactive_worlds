@@ -19,12 +19,16 @@ The tool reads `documentation/references/battleworld.jpeg`. That file is third-p
 ## Authoring workflow
 
 1. **Calibrate:** `npm run trace -- calibrate [--max-residual <px>]`
-   - Finds the oval outline and the light lat/lon graticule in the reference. Titles and legend panels are ignored.
-   - Tracks every parallel and meridian, and intersects them. Each intersection gets a (lon, lat) from its grid index: the lines are counted from the oval's centre and edges.
-   - For `geoRobinson`, `geoMollweide` and `geoNaturalEarth1`, runs a least-squares fit of scale (x and y separately) and translate. It scans the degrees-per-parallel step, because the projection's y is non-linear in latitude.
-   - Prints a table with one row per projection: residual RMS and max in px, the RMS with a single isotropic scale, and the RMS with the lat step counted from the visible oval.
-   - Writes the best fit to `calibration.json`, together with every intersection it used (pixel + lon/lat), so the fit can be reproduced.
-   - Exits `1` and records `"withinTolerance": false` when the best RMS is above the tolerance (default 4 px).
+   - **Detect the grid:** finds the oval outline and the light lat/lon grid in the reference, ignoring titles and legend panels.
+   - **Find crossings:** follows every parallel and meridian and intersects them.
+     - It re-measures each crossing locally. It then "snaps" crossings the line tracker missed: the expected position is predicted from the mesh and confirmed by a meridian segment both above and below the parallel.
+     - White domain-number labels are masked out, so they cannot pull a crossing sideways.
+   - **Build the correction mesh:** the mesh nodes are the crossings plus the oval edge on each parallel. Nodes with no detected crossing are interpolated, and the pole rows are the oval's visible top and bottom rows (see the convention below).
+   - **Check the mesh:**
+     - leave-one-out: each crossing is predicted from the mesh rebuilt without it, and the RMS must be ≤ 4 px;
+     - round trip: pixel → lon/lat → pixel on 1000 random in-oval points must stay within 0.5 px, with none left unmapped.
+   - **Diagnostics only:** fits `geoRobinson`, `geoMollweide` and `geoNaturalEarth1` (least-squares scale and translate), and prints their residuals.
+   - **Output:** writes `calibration.json` and exits `0` if both mesh checks pass. Otherwise it exits `1` and sets `"withinTolerance": false`.
 2. **Seeds:** in `seeds.json`, record one seed pixel `(x, y)` and a colour tolerance for each domain id from `public/data/battleworld/domains.json`.
 3. **Extract:** flood-fill each seed into a colour mask, trace the mask's contours, and convert the pixels with `pixelToLonLat` from `trace.ts` (using `calibration.json`). The result is a draft FeatureCollection.
 4. **Hand-check in [geojson.io](https://geojson.io):**
@@ -34,20 +38,55 @@ The tool reads `documentation/references/battleworld.jpeg`. That file is third-p
    - geojson.io writes RFC 7946 winding. The app rewinds it on load, because d3-geo's spherical winding is the opposite one.
 5. **Commit the GeoJSON only:** save the corrected file as `public/data/battleworld/map.geojson` and commit it, along with `seeds.json` and `calibration.json` if they changed. Draft outputs and the reference image stay uncommitted.
 
+## Coordinate convention
+
+Battleworld's geography is fictional, so **the map's own grid defines lat/lon**. No standard projection matches the drawing: every candidate is off by about 20 px RMS. The calibration therefore uses the following convention:
+
+- **Parallels:**
+  - evenly spaced in latitude, 9° apart (20 parallels), and half-offset from the equator: they sit at ±4.5°, ±13.5°, …, ±85.5°;
+  - the oval's top and bottom visible rows are lat +90 and −90.
+- **Meridians:**
+  - on every row, the oval's left edge is lon −180 and its right edge lon +180;
+  - the 26 meridians are labelled from their spacing along the equator, half-offset from the central meridian: lon = index × `lonStepDeg` (about 13.68°) for index ±0.5, ±1.5, …, ±12.5, with the edges at ±180.
+  - At high latitudes near the oval's edge (most visibly bottom-left), some drawn meridians reach the outline before the outer parallels do. There the mesh narrows those columns towards the ±180 edge.
+- **Mapping:**
+  - the mapping works in (t, y), where t = (x − cx) / halfWidth(y) is the position across the oval's row. The outline is exactly t = ±1, so the outermost partial cells follow the curved edge;
+  - inside each quad cell, the mapping is bilinear in (t, y);
+  - `pixelToLonLat` inverts it exactly (Newton's method per cell) and returns `null` outside the oval;
+  - `lonLatToPixel` returns `null` outside [−180, 180] × [−90, 90].
+- **Missing crossings:** the mesh fills them from a smooth polynomial surface (degree 3 in lon, 4 in lat) fitted through the known nodes, plus the residual interpolated along the parallel and the meridian.
+
+The convention text is also stored in `calibration.json` (`convention`).
+
+## calibration.json
+
+| Field | Content |
+| --- | --- |
+| `convention`, `latStepDeg`, `lonStepDeg` | The labelling above |
+| `withinTolerance`, `tolerance`, `leaveOneOut`, `roundTrip` | The mesh acceptance checks |
+| `grid` | Detected spacing, the oval's centre and size, and crossing counts (tracked / re-measured / snapped / interpolated nodes) |
+| `projectionFits` | Diagnostic standard-projection fits; not used for mapping |
+| `crossings` | Every crossing used: pixel, lon/lat and source (`tracked` or `snapped`) |
+| `nodeKinds` | One letter per mesh node, by row: `C` crossing, `S` snapped, `E` edge, `P` pole, `F` interpolated |
+| `outline` | Oval centre column and the half-width of every visible row |
+| `mesh` | `lats` (north to south), `lons` (west to east) and `nodes[row][col]` = pixel `[x, y]` |
+
+Use it through `readCalibration()`, `pixelToLonLat(cal, [x, y])` and `lonLatToPixel(cal, [lon, lat])`, all exported from `trace.ts`.
+
 ## Files
 
 | File | Purpose |
 | --- | --- |
 | `trace.ts` | CLI entry. Also exports `lonLatToPixel` / `pixelToLonLat` / `readCalibration` |
-| `calibration.json` | Output of `calibrate`: projection, scale, translate, residuals, intersections |
+| `calibration.json` | Output of `calibrate`: the correction mesh, its checks, the crossings, and diagnostic projection fits |
 | `d3-geo-projection.d.ts` | Minimal local typings for the functions used from `d3-geo-projection`, which ships no types |
 | `README.md` | This workflow |
 
 ## Calibration findings (reference as of M2-01)
 
-- **Grid:** 20 straight parallels, evenly spaced every 85 px, and 26 meridians, 119.6 px apart at the equator. Both sets are offset half a cell from the centre: no line runs along the equator or the central meridian.
-- **Hidden oval ends:** the oval's top and bottom are hidden behind the titles.
+- **Grid:** 20 straight parallels every 85 px, and 26 meridians every 119.6 px at the equator. Both sets are half-offset from the centre: no line runs along the equator or the central meridian. The oval's top and bottom are hidden behind the titles.
 - **Hand-drawn distortion:**
-  - Parallels bow and tilt by up to about 20 px across the oval.
-  - Meridians converge more strongly towards the top than towards the bottom.
-- **Fit result:** none of the three candidate projections fits better than about 17 px RMS (about 70 px max). This holds even with a free lat step and a full affine transform. A cubic polynomial correction on top still leaves about 12 px RMS.
+  - parallels bow and tilt by up to about 20 px across the oval;
+  - meridians converge more strongly towards the top than towards the bottom.
+- **Projection fits:** the best standard projection fit is about 20 px RMS (about 100 px max). That is why the mesh is the calibration.
+- **Mesh:** 420 crossings (348 tracked, 72 snapped). Leave-one-out 2.31 px RMS (17.6 px max, at sparse high-latitude and edge-adjacent crossings). The round-trip error is at the 1e-12 px level.
