@@ -4,7 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlanetDataContext } from "../App.tsx";
 import type { Domain, PlanetData } from "../data/schema.ts";
 import { createStore, type AppStore } from "../state/store.ts";
-import Inspector, { formatReadout, SLIDE_MS } from "./Inspector.tsx";
+import Inspector, {
+  dragFraction,
+  formatReadout,
+  SHEET_CLOSE_BELOW,
+  SHEET_COLLAPSED,
+  SHEET_EXPANDED,
+  SLIDE_MS,
+  snapSheet,
+} from "./Inspector.tsx";
 
 // React only enables act() warnings-free rendering when this flag is set.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -61,6 +69,33 @@ describe("formatReadout", () => {
   });
 });
 
+describe("snapSheet", () => {
+  it("closes below 30 %", () => {
+    expect(snapSheet(0)).toBe("closed");
+    expect(snapSheet(SHEET_CLOSE_BELOW - 0.001)).toBe("closed");
+    expect(snapSheet(SHEET_CLOSE_BELOW)).toBe("collapsed");
+  });
+
+  it("snaps to the nearer of 60 % and 90 %, the 75 % midpoint going to 90 %", () => {
+    expect(snapSheet(0.45)).toBe("collapsed");
+    expect(snapSheet(SHEET_COLLAPSED)).toBe("collapsed");
+    expect(snapSheet(0.749)).toBe("collapsed");
+    expect(snapSheet(0.75)).toBe("expanded");
+    expect(snapSheet(SHEET_EXPANDED)).toBe("expanded");
+    expect(snapSheet(1)).toBe("expanded");
+  });
+});
+
+describe("dragFraction", () => {
+  it("grows when the finger moves up and shrinks when it moves down, clamped to [0, 1]", () => {
+    expect(dragFraction(0.6, 500, 400, 1000)).toBeCloseTo(0.7);
+    expect(dragFraction(0.6, 500, 700, 1000)).toBeCloseTo(0.4);
+    expect(dragFraction(0.6, 500, -2000, 1000)).toBe(1);
+    expect(dragFraction(0.6, 500, 3000, 1000)).toBe(0);
+    expect(dragFraction(0.6, 500, 0, 0)).toBe(0.6);
+  });
+});
+
 describe("Inspector", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -68,6 +103,7 @@ describe("Inspector", () => {
 
   const panel = () => container.querySelector<HTMLElement>('[role="complementary"]');
   const title = () => panel()?.querySelector("h2") ?? null;
+  const handle = () => container.querySelector<HTMLButtonElement>('button[aria-label="Resize panel"]');
   const closeButton = () => container.querySelector<HTMLButtonElement>('button[aria-label="Close inspector"]');
   const rowLabels = () => [...container.querySelectorAll("dt")].map((dt) => dt.textContent);
   const rowValue = (label: string) =>
@@ -245,5 +281,150 @@ describe("Inspector", () => {
     act(() => store.select(null));
     act(() => vi.runAllTimers());
     expect(panel()).toBeNull();
+  });
+  describe("sheet handle", () => {
+    const VIEWPORT_HEIGHT = 1000;
+
+    /** Opens doomstadt in a 375 × 1000 viewport whose sheet reports `fraction` of the viewport as its height. */
+    function openSheet(fraction = SHEET_COLLAPSED): void {
+      mockViewport(375, true);
+      vi.stubGlobal("innerHeight", VIEWPORT_HEIGHT);
+      render();
+      act(() => store.select("doomstadt"));
+      const aside = panel();
+      if (aside === null) throw new Error("sheet did not open");
+      aside.getBoundingClientRect = () => ({ height: fraction * VIEWPORT_HEIGHT }) as DOMRect;
+    }
+
+    /** jsdom has no PointerEvent constructor; React reads the same fields from a MouseEvent. */
+    function pointer(type: string, clientY: number): void {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY, button: 0 });
+      Object.defineProperty(event, "pointerId", { value: 1 });
+      act(() => {
+        handle()?.dispatchEvent(event);
+      });
+    }
+
+    function drag(fromY: number, toY: number): void {
+      pointer("pointerdown", fromY);
+      pointer("pointermove", (fromY + toY) / 2);
+      pointer("pointermove", toY);
+      pointer("pointerup", toY);
+      // Browsers fire a click after the pointerup; it must not toggle.
+      act(() => handle()?.click());
+    }
+
+    function key(name: string): KeyboardEvent {
+      const event = new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true });
+      act(() => {
+        handle()?.dispatchEvent(event);
+      });
+      return event;
+    }
+
+    it("is a 44 px tall full-width button, rendered only for the sheet", () => {
+      openSheet();
+      expect(handle()?.className).toContain("h-11");
+      expect(handle()?.className).toContain("w-full");
+      expect(handle()?.className).toContain("touch-none");
+      expect(handle()?.getAttribute("aria-expanded")).toBe("false");
+
+      act(() => root.unmount());
+      root = createRoot(container);
+      mockViewport(1024, true);
+      render();
+      act(() => store.select("doomstadt"));
+      expect(handle()).toBeNull();
+    });
+
+    it("toggles 60 % and 90 % with Enter and Space, suppressing the browser click", () => {
+      openSheet();
+      expect(panel()?.className).toContain("h-[60dvh]");
+
+      const enter = key("Enter");
+      expect(enter.defaultPrevented).toBe(true);
+      expect(panel()?.className).toContain("h-[90dvh]");
+      expect(panel()?.getAttribute("data-size")).toBe("expanded");
+      expect(handle()?.getAttribute("aria-expanded")).toBe("true");
+
+      const space = key(" ");
+      expect(space.defaultPrevented).toBe(true);
+      expect(panel()?.className).toContain("h-[60dvh]");
+      expect(handle()?.getAttribute("aria-expanded")).toBe("false");
+
+      key("a");
+      expect(panel()?.className).toContain("h-[60dvh]");
+    });
+
+    it("toggles on a plain click too (pointer tap, assistive tech)", () => {
+      openSheet();
+      act(() => handle()?.click());
+      expect(panel()?.getAttribute("data-size")).toBe("expanded");
+      act(() => handle()?.click());
+      expect(panel()?.getAttribute("data-size")).toBe("collapsed");
+    });
+
+    it("follows the finger while dragging, without the height transition", () => {
+      openSheet();
+      pointer("pointerdown", 400);
+      pointer("pointermove", 300);
+      expect(panel()?.getAttribute("data-size")).toBe("dragging");
+      expect(panel()?.style.height).toBe("70dvh");
+      expect(panel()?.className).not.toContain("height");
+      pointer("pointerup", 300);
+      expect(panel()?.style.height).toBe("");
+      expect(panel()?.className).toContain("transition-[translate,opacity,height]");
+    });
+
+    it("snaps a release at 80 % to 90 % and a release at 70 % back to 60 %", () => {
+      openSheet();
+      drag(400, 200);
+      expect(panel()?.getAttribute("data-size")).toBe("expanded");
+      expect(panel()?.className).toContain("h-[90dvh]");
+
+      panel()!.getBoundingClientRect = () => ({ height: SHEET_EXPANDED * VIEWPORT_HEIGHT }) as DOMRect;
+      drag(100, 300);
+      expect(panel()?.getAttribute("data-size")).toBe("collapsed");
+      expect(panel()?.className).toContain("h-[60dvh]");
+      expect(store.getSnapshot().selectedId).toBe("doomstadt");
+    });
+
+    it("ignores presses that barely move", () => {
+      openSheet();
+      pointer("pointerdown", 400);
+      pointer("pointermove", 402);
+      expect(panel()?.getAttribute("data-size")).toBe("collapsed");
+      pointer("pointerup", 402);
+      act(() => handle()?.click());
+      expect(panel()?.getAttribute("data-size")).toBe("expanded");
+    });
+
+    it("closes when released below 30 %, and the next open starts at 60 %", () => {
+      openSheet();
+      drag(400, 750);
+      expect(store.getSnapshot().selectedId).toBeNull();
+      act(() => vi.runAllTimers());
+      expect(panel()).toBeNull();
+
+      act(() => store.select("doomstadt"));
+      expect(panel()?.getAttribute("data-size")).toBe("collapsed");
+      expect(panel()?.style.height).toBe("");
+    });
+
+    it("stays open when released just above 30 %", () => {
+      openSheet();
+      drag(400, 690);
+      expect(store.getSnapshot().selectedId).toBe("doomstadt");
+      expect(panel()?.getAttribute("data-size")).toBe("collapsed");
+    });
+
+    it("drops the drag on pointercancel", () => {
+      openSheet();
+      pointer("pointerdown", 400);
+      pointer("pointermove", 300);
+      pointer("pointercancel", 300);
+      expect(panel()?.getAttribute("data-size")).toBe("collapsed");
+      expect(panel()?.style.height).toBe("");
+    });
   });
 });
