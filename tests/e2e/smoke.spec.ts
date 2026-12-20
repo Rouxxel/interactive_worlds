@@ -64,6 +64,96 @@ test("globe renders the data pack: 9 sampled points give at least 3 distinct col
     .toBeGreaterThanOrEqual(3);
 });
 
+/** Slack (per 0–255 channel) for antialiasing, scanlines and PNG rounding in the background check. */
+const COLOUR_TOLERANCE = 6;
+
+/**
+ * Waits until the globe canvas is live: the boot overlay is gone, the planet has been drawn
+ * (so react-three-fiber has created its renderer and connected its pointer events, which
+ * happens after the view mounts and the overlay leaves) and two consecutive frames sample the
+ * same (so the camera focus and any other motion have settled). Clicking before that can land
+ * on a canvas that does not listen yet — the CI flake on PR #62.
+ */
+async function waitForSettledGlobe(page: Page): Promise<void> {
+  await expect(page.locator("main canvas")).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('main [role="status"]')).toHaveCount(0, { timeout: 30_000 });
+  let previous = "";
+  await expect
+    .poll(
+      async () => {
+        const colours = await sampleGlobeColours(page);
+        const current = colours.join(" ");
+        const settled = new Set(colours).size >= 3 && current === previous;
+        previous = current;
+        return settled;
+      },
+      { timeout: 45_000, intervals: [800, 800, 1000, 2000] },
+    )
+    .toBe(true);
+}
+
+/**
+ * Picks a point (page CSS px) on empty space beside the globe: outside the globe disc, where a
+ * click hits no mesh and the canvas fires `onPointerMissed`. Each candidate must be the canvas
+ * itself under `document.elementFromPoint` (no panel, marker, header or inspector over it) and
+ * its pixel in a fresh screenshot must match the page background (`bg` fading to black, no
+ * planet, line or label drawn there). Candidates near the corners come first.
+ */
+async function findEmptySpacePoint(page: Page): Promise<{ x: number; y: number }> {
+  const canvas = page.locator("main canvas");
+  const box = await canvas.boundingBox();
+  if (box === null) throw new Error("globe canvas has no bounding box");
+  const png = (await canvas.screenshot()).toString("base64");
+  const point = await page.evaluate(
+    async ({ data, box, radiusFraction, tolerance }) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const scratch = document.createElement("canvas");
+      scratch.width = image.width;
+      scratch.height = image.height;
+      const ctx = scratch.getContext("2d");
+      if (ctx === null) throw new Error("2D context unavailable");
+      ctx.drawImage(image, 0, 0);
+      const target = document.querySelector("main canvas");
+      const bg = getComputedStyle(document.documentElement).getPropertyValue("--color-bg").trim();
+      const bgMax = Number.parseInt(bg.slice(1, 3), 16);
+      const scale = image.width / box.width;
+      const cx = box.width / 2;
+      const cy = box.height / 2;
+      // A generous margin around the disc keeps the antialiased limb and The Shield out.
+      const minDistance = (box.height / 2) * radiusFraction * 1.25;
+      // The vignette runs from `bg` to black, so background pixels are a neutral grey no brighter than `bg`.
+      // Water (#050505) passes this test too, so the disc is excluded by geometry above, not by colour.
+      const isBackground = (x: number, y: number) => {
+        const px = Math.round(x * scale);
+        const py = Math.round(y * scale);
+        for (const [dx, dy] of [[0, 0], [-4, 0], [4, 0], [0, -4], [0, 4]]) {
+          const [r, g, b] = ctx.getImageData(px + dx, py + dy, 1, 1).data;
+          if (Math.max(r, g, b) > bgMax + tolerance || Math.max(r, g, b) - Math.min(r, g, b) > tolerance) return false;
+        }
+        return true;
+      };
+      const candidates: { x: number; y: number }[] = [];
+      for (let y = box.height - 40; y >= 40; y -= 40) {
+        for (const x of [40, box.width - 40, 80, box.width - 80, 120, box.width - 120]) candidates.push({ x, y });
+      }
+      for (const local of candidates) {
+        if (Math.hypot(local.x - cx, local.y - cy) < minDistance) continue;
+        const pageX = box.x + local.x;
+        const pageY = box.y + local.y;
+        if (document.elementFromPoint(pageX, pageY) !== target) continue;
+        if (!isBackground(local.x, local.y)) continue;
+        return { x: pageX, y: pageY };
+      }
+      return null;
+    },
+    { data: png, box, radiusFraction: GLOBE_RADIUS_FRACTION, tolerance: COLOUR_TOLERANCE },
+  );
+  if (point === null) throw new Error("no verified empty space beside the globe");
+  return point;
+}
+
 test("clicking the projected screen position of doomstadt.center selects it; clicking space clears", async ({ page }) => {
   // SwiftShader WebGL in CI is slow. Reduced motion makes the camera focus instant and stops auto-rotate.
   test.setTimeout(120_000);
@@ -72,20 +162,22 @@ test("clicking the projected screen position of doomstadt.center selects it; cli
   // The deep link selects doomstadt, so the camera focuses it: its centre projects to the middle of the canvas.
   await page.goto("/?domain=doomstadt");
   const canvas = page.locator("main canvas");
-  await expect(canvas).toBeVisible({ timeout: 30_000 });
-  await expect(page.locator('main [role="status"]')).toHaveCount(0, { timeout: 30_000 });
   const inspector = page.getByRole("complementary");
   await expect(inspector.getByRole("heading", { level: 2 })).toHaveText(/doomstadt/i, { timeout: 30_000 });
+  await waitForSettledGlobe(page);
 
-  const box = await canvas.boundingBox();
-  if (box === null) throw new Error("globe canvas has no bounding box");
-
-  // Empty space in the bottom-left corner, well outside the globe disc: clears the selection.
-  await page.mouse.click(box.x + 40, box.y + box.height - 40);
+  // Verified empty space beside the globe clears the selection.
+  const empty = await findEmptySpacePoint(page);
+  await page.mouse.click(empty.x, empty.y);
   await expect(page).not.toHaveURL(/domain=/, { timeout: 30_000 });
   await expect(inspector).toHaveCount(0, { timeout: 30_000 });
 
-  // The camera still looks at doomstadt.center, which projects to the canvas centre.
+  // Assumption: the camera still looks straight down at doomstadt.center (the focus targets the
+  // canvas centre, and clearing the selection does not move the camera), so it projects to the
+  // middle of the canvas. If the focus is ever offset (e.g. to clear an open drawer), this point
+  // must follow that offset. The box is read now, after the inspector closed.
+  const box = await canvas.boundingBox();
+  if (box === null) throw new Error("globe canvas has no bounding box");
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await expect(page).toHaveURL(/[?&]domain=doomstadt(&|$)/, { timeout: 30_000 });
   await expect(page.getByRole("complementary").getByRole("heading", { level: 2 })).toHaveText(/doomstadt/i, {
