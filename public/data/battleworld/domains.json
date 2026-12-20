@@ -1,0 +1,253 @@
+{
+  "planet": "battleworld",
+  "version": 1,
+  "domains": [
+    {
+      "id": "greenland",
+      "legendNumber": 1,
+      "name": "Greenland",
+      "kind": "region",
+      "summary": "A vast frozen domain stretching across the northern crown of Battleworld. Its jagged coastline is broken by fjords and scattered islets, and its interior is a hostile expanse of ice, rock and strange green-tinged wilderness. Travellers describe it as a place where raw strength matters more than law, and where the inhabitants are as rugged as the landscape. Its isolation from the southern domains keeps it largely out of the affairs of the central realms.",
+      "tags": [
+        "Polar",
+        "Northern Rim"
+      ],
+      "color": "#2b2b2b",
+      "center": {
+        "lat": 76,
+        "lon": 0
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "dystopia",
+      "legendNumber": 2,
+      "name": "Dystopia",
+      "kind": "region",
+      "summary": "A small, shadowed realm wedged into the northern ice beside Greenland. Its name hints at the bleak social order said to prevail behind its borders, where obedience is prized and dissent is quietly removed. Little reliable information escapes the region, and outsiders who visit tend to report grey settlements, watchful patrols and a population that avoids speaking to strangers. It remains one of the least understood corners of the patchwork world.",
+      "tags": [
+        "Polar",
+        "Northern Rim"
+      ],
+      "color": "#4a4a4a",
+      "center": {
+        "lat": 66.13,
+        "lon": 31.6
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "domain-of-apocalypse",
+      "legendNumber": 3,
+      "name": "Domain of Apocalypse",
+      "kind": "region",
+      "ruler": "Apocalypse",
+      "sourceUniverse": "Earth-295",
+      "summary": "A sprawling territory that wraps around both the western and eastern edges of the map, giving it the longest frontier of any domain. It is shaped by a harsh creed of survival in which only the strongest are thought fit to endure. Mutant powers define rank and status here, and its armies are feared by neighbours on every side. The split geography makes it a constant presence at the margins of every journey across Battleworld.",
+      "tags": [
+        "Edge-split",
+        "Mutant"
+      ],
+      "color": "#6b6b6b",
+      "center": {
+        "lat": 0.49,
+        "lon": -159.55
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "egyptia",
+      "legendNumber": 4,
+      "name": "Egyptia",
+      "kind": "region",
+      "summary": "A compact domain in the north-west whose cities echo the architecture of an ancient river civilisation: monumental stone, carved columns and sun-bleached temples. Its people hold old gods and older rituals in high regard, and its rulers present themselves as divinely appointed. Sandy plains give way to fertile strips along its waterways. Though modest in size, it guards its traditions fiercely and treats foreign influence with suspicion.",
+      "tags": [
+        "Desert",
+        "Ancient"
+      ],
+      "color": "#353535",
+      "center": {
+        "lat": 39.13,
+        "lon": -136.05
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "technopolis",
+      "legendNumber": 5,
+      "name": "Technopolis",
+      "kind": "region",
+      "ruler": "Baron Tony Stark",
+      "summary": "A gleaming industrial state on the western coast where advanced engineering is woven into every part of daily life. Armoured suits are common, and the right to wear the best technology separates the powerful from everyone else. Its skyline is a dense mass of factories, towers and research works that never fully go dark. The domain trades its machines widely, which gives it influence far beyond its narrow borders.",
+      "tags": [
+        "Technology",
+        "Industrial"
+      ],
+      "color": "#555555",
+      "center": {
+        "lat": -2.48,
+        "lon": -129
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "valley-of-doom",
+      "legendNumber": 6,
+      "name": "Valley of Doom",
+      "kind": "region",
+      "summary": "A rugged inland valley in the western half of the world, hemmed in by ridges and cut by deep ravines. Its ominous name reflects both its dangerous terrain and the grim stories travellers tell about it. Settlements cling to defensible high ground, and the passes that cross it are watched closely. It acts as a natural barrier between the coastal domains and the larger realms further east, making it strategically valuable to anyone who can hold it.",
+      "tags": [
+        "Valley",
+        "Western Interior"
+      ],
+      "color": "#767676",
+      "center": {
+        "lat": 21.61,
+        "lon": -123.38
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "spider-island",
+      "legendNumber": 7,
+      "name": "Spider-Island",
+      "kind": "region",
+      "ruler": "Spider-Queen",
+      "summary": "A tiny island set off the north-western shore, easy to overlook on the map yet notorious among sailors. Its population is said to have been transformed by a contagion that grants spider-like abilities, leaving few ordinary inhabitants. Webs drape across its buildings and cliffs, and visitors rarely linger. Its small size belies the unease it causes in nearby domains, which keep careful watch on anything that leaves its harbours.",
+      "tags": [
+        "Island",
+        "Tiny"
+      ],
+      "color": "#404040",
+      "center": {
+        "lat": 37.84,
+        "lon": -108.54
+      },
+      "tiny": true,
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "the-regency",
+      "legendNumber": 8,
+      "name": "The Regency",
+      "kind": "region",
+      "ruler": "The Regent",
+      "summary": "A tightly governed domain in the western interior whose ruler has gathered remarkable powers by absorbing those of others. Order is maintained through constant surveillance and the swift capture of anyone with unusual abilities who refuses to submit. Its cities are clean and quiet, but the calm is enforced rather than freely chosen. Rumours persist of a hidden resistance working in the shadows to protect families from the authorities.",
+      "tags": [
+        "Authoritarian",
+        "Western Interior"
+      ],
+      "color": "#606060",
+      "center": {
+        "lat": 5.22,
+        "lon": -105.56
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "king-james-england",
+      "legendNumber": 9,
+      "name": "King James' England",
+      "kind": "region",
+      "ruler": "King James",
+      "sourceUniverse": "Earth-311",
+      "summary": "A kingdom styled after Renaissance England, complete with royal courts, guilds and ships of sail. Its monarch reigns over a society where gifted individuals are regarded as a threat to the crown and are hunted by sworn agents. Market towns, timber-framed streets and stone castles give the realm an old-world character. Beneath its pageantry lies a tense struggle between royal authority and those with talents the throne cannot control.",
+      "tags": [
+        "Monarchy",
+        "Renaissance"
+      ],
+      "color": "#2b2b2b",
+      "center": {
+        "lat": 23.44,
+        "lon": -86.58
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "weirdworld",
+      "legendNumber": 10,
+      "name": "Weirdworld",
+      "kind": "region",
+      "summary": "A wild, ever-shifting land of sword and sorcery in the south-west, crossed by a vivid red band of territory. Its terrain seems to rearrange itself, so maps of the region quickly become useless. Monsters, wandering warriors and stray magic make every road a gamble. Those who become lost in it sometimes spend years trying to find their way out. It is a place of wonder and danger in equal measure, with no single master.",
+      "tags": [
+        "Fantasy",
+        "Wilderness"
+      ],
+      "color": "#4a4a4a",
+      "center": {
+        "lat": -18,
+        "lon": -64.15
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "kun-lun",
+      "legendNumber": 11,
+      "name": "K'un Lun",
+      "kind": "region",
+      "ruler": "Emperor Zheng Zu",
+      "summary": "A mountain-ringed domain at the heart of the western realms, devoted to the study and mastery of martial arts. Rival schools train students in disciplined techniques, and contests between them decide honour, rank and sometimes the fate of the realm. Ornate temples and training halls dot the slopes. Its ruler enforces a strict hierarchy, and those who challenge it are expected to prove themselves through combat rather than words.",
+      "tags": [
+        "Martial Arts",
+        "Mystic"
+      ],
+      "color": "#6b6b6b",
+      "center": {
+        "lat": 5.06,
+        "lon": -88.27
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "utopolis",
+      "legendNumber": 12,
+      "name": "Utopolis",
+      "kind": "region",
+      "summary": "A large domain in the north-centre that presents itself as an ideal society of safety and prosperity. Polished boulevards and grand civic buildings support that image, and its leaders speak constantly of harmony. Critics claim the perfection is carefully curated, with uncomfortable truths kept out of public view. It is one of the more powerful realms on the map, and its wide borders touch many of the domains around it.",
+      "tags": [
+        "City-state",
+        "Central North"
+      ],
+      "color": "#353535",
+      "center": {
+        "lat": 17.81,
+        "lon": -55.25
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "new-mars",
+      "legendNumber": 13,
+      "name": "New Mars",
+      "kind": "region",
+      "summary": "A domain in the central band whose landscape and inhabitants feel distinctly otherworldly, as if a piece of another planet had been set down among the earthly realms. Its rust-red plains and strange settlements set it apart from its neighbours. Visitors report unfamiliar customs and a population wary of outsiders. Its position near several larger domains has made it a frequent crossroads, and its border relations are often tense.",
+      "tags": [
+        "Alien",
+        "Central"
+      ],
+      "color": "#555555",
+      "center": {
+        "lat": -21.51,
+        "lon": -29.06
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "doomgard",
+      "legendNumber": 14,
+      "name": "Doomgard",
+      "kind": "region",
+      "summary": "A fortified coastal domain in the north whose stern walls overlook the inner sea. Its name suggests a guardian role, and its garrisons are known for discipline and vigilance. Watchtowers line its shores and banners fly over every gate. Many travellers treat it as a gateway between the northern waters and the interior, and its patrols keep a close eye on both.",
+      "tags": [
+        "Fortress",
+        "Northern Coast"
+      ],
+      "color": "#767676",
+      "center": {
+        "lat": 26.91,
+        "lon": -31.75
+      },
+      "loreStatus": "unverified"
+    }
+  ]
+}

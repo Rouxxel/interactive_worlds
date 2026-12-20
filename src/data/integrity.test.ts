@@ -1,0 +1,212 @@
+// Integrity of the real Battleworld data pack (public/data/battleworld/) against the
+// ARCHITECTURE.md §3 "Geometry invariants". Files are read as raw text (Vite `?raw`) so this
+// stays inside the app tsconfig without Node types.
+import { geoArea, geoContains, geoDistance } from "d3-geo";
+import type { Feature, FeatureCollection, Geometry, Position } from "geojson";
+import { describe, expect, it } from "vitest";
+import domainsRaw from "../../public/data/battleworld/domains.json?raw";
+import mapRaw from "../../public/data/battleworld/map.geojson?raw";
+import { rewindForD3 } from "../geo/winding";
+import { DomainsFileSchema, PlanetFeatureCollectionSchema } from "./schema";
+import type { Domain } from "./schema";
+
+const HEMISPHERE = 2 * Math.PI;
+const GRID_STEP_DEG = 0.5;
+const MAX_OVERLAP_FRACTION = 0.0001; // 0.01 % of the smaller polygon
+const WALL_CENTER_TOLERANCE_DEG = 1;
+const OVERLAP_TEST_TIMEOUT_MS = 60_000; // grid sampling grows with the pack (about 5 s for 14 domains)
+const SUMMARY_WORDS = { min: 40, max: 120 };
+const DEG = Math.PI / 180;
+
+/** PRD §2 legend slugs, indexed by `legendNumber - 1`. */
+const PRD_SLUGS = [
+  "greenland", "dystopia", "domain-of-apocalypse", "egyptia", "technopolis", "valley-of-doom", "spider-island",
+  "the-regency", "king-james-england", "weirdworld", "kun-lun", "utopolis", "new-mars", "doomgard",
+  "higher-avalon", "arachnia", "marville", "the-eye-of-agamotto", "doomstadt", "manhattan", "the-city",
+  "the-warzone", "new-quack-city", "the-far-east", "valley-of-flame", "the-hydra-empire", "2099", "hala-field",
+  "the-monarchy-of-m", "sentinel-territories", "the-wastelands", "mutopia", "westchester", "killville", "arcadia",
+  "bar-sinister", "limbo", "the-deadlands", "perfection", "new-xandar", "the-shield",
+];
+
+const domainsParse = DomainsFileSchema.safeParse(JSON.parse(domainsRaw));
+const mapParse = PlanetFeatureCollectionSchema.safeParse(JSON.parse(mapRaw));
+if (!domainsParse.success || !mapParse.success) {
+  throw new Error("The data pack does not match the zod contract; see the schema tests below.");
+}
+const domains: Domain[] = domainsParse.data.domains;
+const features: Feature[] = rewindForD3(mapParse.data as FeatureCollection).features;
+const claimed = features.filter((f) => f.properties?.kind !== "unclaimed");
+const areaFeatures = features.filter((f) => f.properties?.kind !== "wall");
+
+type PolygonRings = Position[][];
+
+function polygonsOf(geometry: Geometry): PolygonRings[] {
+  if (geometry.type === "Polygon") return [geometry.coordinates];
+  if (geometry.type === "MultiPolygon") return geometry.coordinates;
+  return [];
+}
+
+function linesOf(geometry: Geometry): Position[][] {
+  if (geometry.type === "LineString") return [geometry.coordinates];
+  if (geometry.type === "MultiLineString") return geometry.coordinates;
+  return [];
+}
+
+/** Minimum great-circle distance (degrees) from `p` to a polyline, sampling segments every ≤ 0.1°. */
+function distanceToLinesDeg(p: Position, lines: Position[][]): number {
+  let best = Infinity;
+  for (const line of lines) {
+    for (let i = 0; i < line.length - 1; i++) {
+      const [a, b] = [line[i], line[i + 1]];
+      const steps = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.1));
+      for (let k = 0; k <= steps; k++) {
+        const q: [number, number] = [a[0] + ((b[0] - a[0]) * k) / steps, a[1] + ((b[1] - a[1]) * k) / steps];
+        best = Math.min(best, geoDistance(p as [number, number], q) / DEG);
+      }
+    }
+  }
+  return best;
+}
+
+/** Solid angle (steradians) of a grid cell centred at `lat`. */
+function cellArea(lat: number): number {
+  const half = GRID_STEP_DEG / 2;
+  return GRID_STEP_DEG * DEG * (Math.sin((lat + half) * DEG) - Math.sin((lat - half) * DEG));
+}
+
+/**
+ * Grid samples (cell centres on the global 0.5° grid) inside each polygon part. Only cells
+ * inside the part's lon/lat bounding box are tested; edge-split domains are MultiPolygons, so
+ * no single part crosses the antimeridian.
+ */
+function sampleCells(feature: Feature): Set<number> {
+  const cells = new Set<number>();
+  const cols = 360 / GRID_STEP_DEG;
+  for (const rings of polygonsOf(feature.geometry)) {
+    const polygon = { type: "Polygon" as const, coordinates: rings };
+    let [minLon, minLat, maxLon, maxLat] = [180, 90, -180, -90];
+    for (const [lon, lat] of rings[0]) {
+      minLon = Math.min(minLon, lon);
+      maxLon = Math.max(maxLon, lon);
+      minLat = Math.min(minLat, lat);
+      maxLat = Math.max(maxLat, lat);
+    }
+    const col0 = Math.max(0, Math.floor((minLon + 180) / GRID_STEP_DEG));
+    const col1 = Math.min(cols - 1, Math.floor((maxLon + 180) / GRID_STEP_DEG));
+    const row0 = Math.max(0, Math.floor((minLat + 90) / GRID_STEP_DEG));
+    const row1 = Math.min(180 / GRID_STEP_DEG - 1, Math.floor((maxLat + 90) / GRID_STEP_DEG));
+    for (let row = row0; row <= row1; row++) {
+      const lat = -90 + (row + 0.5) * GRID_STEP_DEG;
+      for (let col = col0; col <= col1; col++) {
+        const lon = -180 + (col + 0.5) * GRID_STEP_DEG;
+        if (geoContains(polygon, [lon, lat])) cells.add(row * cols + col);
+      }
+    }
+  }
+  return cells;
+}
+
+function cellLat(cell: number): number {
+  return -90 + (Math.floor(cell / (360 / GRID_STEP_DEG)) + 0.5) * GRID_STEP_DEG;
+}
+
+function featureId(feature: Feature): string {
+  return String(feature.id);
+}
+
+describe("Battleworld data pack: contract", () => {
+  it("domains.json matches DomainsFileSchema", () => {
+    expect(domainsParse.success).toBe(true);
+  });
+
+  it("map.geojson matches PlanetFeatureCollectionSchema", () => {
+    expect(mapParse.success).toBe(true);
+  });
+
+  it("has no duplicate domain ids, feature ids or legend numbers", () => {
+    const domainIds = domains.map((d) => d.id);
+    const featureIds = features.map(featureId);
+    const legend = domains.map((d) => d.legendNumber);
+    expect(new Set(domainIds).size).toBe(domainIds.length);
+    expect(new Set(featureIds).size).toBe(featureIds.length);
+    expect(new Set(legend).size).toBe(legend.length);
+  });
+
+  it("uses the PRD §2 slug for every legend number, and legend numbers run 1..n without gaps", () => {
+    for (const domain of domains) expect(domain.id).toBe(PRD_SLUGS[domain.legendNumber - 1]);
+    const legend = domains.map((d) => d.legendNumber).sort((a, b) => a - b);
+    expect(legend).toEqual(legend.map((_, i) => i + 1));
+  });
+
+  it("pairs every claimed feature with exactly one domain of the same kind, and vice versa", () => {
+    const claimedIds = claimed.map(featureId).sort();
+    expect(domains.map((d) => d.id).sort()).toEqual(claimedIds);
+    for (const feature of claimed) {
+      const domain = domains.find((d) => d.id === featureId(feature));
+      expect(domain?.kind, featureId(feature)).toBe(feature.properties?.kind);
+    }
+  });
+});
+
+describe("Battleworld data pack: geometry invariants", () => {
+  it("every polygon has a d3 geoArea below 2π after rewinding", () => {
+    for (const feature of areaFeatures) {
+      for (const rings of polygonsOf(feature.geometry)) {
+        const area = geoArea({ type: "Polygon", coordinates: rings });
+        expect(area, featureId(feature)).toBeGreaterThan(0);
+        expect(area, featureId(feature)).toBeLessThan(HEMISPHERE);
+      }
+    }
+  });
+
+  it("every center lies inside its geometry (walls: within 1° of the line)", () => {
+    const byId = new Map(features.map((f) => [featureId(f), f]));
+    for (const domain of domains) {
+      const feature = byId.get(domain.id);
+      expect(feature, domain.id).toBeDefined();
+      if (!feature) continue;
+      const point: [number, number] = [domain.center.lon, domain.center.lat];
+      if (domain.kind === "wall") {
+        expect(distanceToLinesDeg(point, linesOf(feature.geometry)), domain.id).toBeLessThanOrEqual(
+          WALL_CENTER_TOLERANCE_DEG,
+        );
+      } else {
+        expect(geoContains(feature, point), domain.id).toBe(true);
+      }
+    }
+  });
+
+  it("no two land polygons overlap by more than 0.01 % of the smaller one (0.5° grid)", () => {
+    const sampled = areaFeatures.map((f) => ({
+      id: featureId(f),
+      area: polygonsOf(f.geometry).reduce((sum, rings) => sum + geoArea({ type: "Polygon", coordinates: rings }), 0),
+      cells: sampleCells(f),
+    }));
+    const overlaps: string[] = [];
+    for (let i = 0; i < sampled.length; i++) {
+      for (let j = i + 1; j < sampled.length; j++) {
+        const [a, b] = [sampled[i], sampled[j]];
+        let shared = 0;
+        for (const cell of a.cells) if (b.cells.has(cell)) shared += cellArea(cellLat(cell));
+        if (shared > MAX_OVERLAP_FRACTION * Math.min(a.area, b.area)) overlaps.push(`${a.id} / ${b.id}`);
+      }
+    }
+    expect(overlaps).toEqual([]);
+  }, OVERLAP_TEST_TIMEOUT_MS);
+});
+
+describe("Battleworld data pack: lore fields", () => {
+  it("every summary is 40–120 words", () => {
+    for (const domain of domains) {
+      const words = domain.summary.trim().split(/\s+/).length;
+      expect(words, domain.id).toBeGreaterThanOrEqual(SUMMARY_WORDS.min);
+      expect(words, domain.id).toBeLessThanOrEqual(SUMMARY_WORDS.max);
+    }
+  });
+
+  it("every domain carries a loreStatus", () => {
+    for (const domain of domains) {
+      expect(["unverified", "verified"], domain.id).toContain(domain.loreStatus);
+    }
+  });
+});
