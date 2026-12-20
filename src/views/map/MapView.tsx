@@ -28,7 +28,7 @@ const GRATICULE_STEP_DEG = 15;
 export const LABEL_ZOOM = 2;
 /** Spacing of the unclaimed-land hatch lines, in px at 1×. */
 const HATCH_PX = 6;
-/** Starting radius of the selection pulse ring in screen px; `.selection-pulse` scales it 6×. */
+/** Starting radius of the selection pulse ring in screen px; `.selection-pulse` scales it 8×. */
 export const PULSE_RADIUS_PX = 6;
 
 type PointerPosition = { x: number; y: number } | null;

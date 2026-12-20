@@ -27,10 +27,10 @@ const GRATICULE_STEP_DEG = 15;
 const GRATICULE_SAMPLE_DEG = 2;
 /** Just above the planet (1) and below the borders (1.002) and The Shield (1.003). */
 export const GRATICULE_RADIUS = 1.0015;
-/** Starting radius of the selection pulse ring in CSS px; `.selection-pulse` scales it 6×. */
+/** Starting radius of the selection pulse ring in CSS px; `.selection-pulse` scales it 8×. */
 const PULSE_RADIUS_PX = 6;
-/** Side of the pulse's SVG box (the ring overflows it visibly as it grows). */
-const PULSE_BOX_PX = 80;
+/** Side of the pulse's SVG box: fits the ring at 8× (96 px) plus its stroke. */
+const PULSE_BOX_PX = 104;
 
 type PointerPosition = { x: number; y: number } | null;
 
