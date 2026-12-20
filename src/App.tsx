@@ -5,6 +5,7 @@ import { appStore } from "./state/store.ts";
 import { startUrlSync } from "./state/urlSync.ts";
 import ErrorState from "./ui/ErrorState.tsx";
 import Header from "./ui/Header.tsx";
+import Inspector from "./ui/Inspector.tsx";
 import LoadingState from "./ui/LoadingState.tsx";
 
 // three.js is ~250 KB gzip: keep the globe in its own lazily loaded chunk.
@@ -94,6 +95,12 @@ export default function App() {
       <div className="absolute inset-x-0 top-0 z-10">
         <Header />
       </div>
+      {/* Outside the view's Suspense boundary (it never waits for three.js), but only once the boot overlay is gone. */}
+      {data !== null && viewReady && (
+        <PlanetDataContext value={data}>
+          <Inspector />
+        </PlanetDataContext>
+      )}
     </div>
   );
 }

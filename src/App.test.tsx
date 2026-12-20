@@ -25,7 +25,19 @@ vi.mock("./views/globe/GlobeView.tsx", () => ({
 const mockedLoad = vi.mocked(loadPlanet);
 
 function fakePlanet(ids: string[]): PlanetData {
-  const domains = ids.map((id) => ({ id, name: id }) as unknown as Domain);
+  const domains = ids.map(
+    (id, index): Domain => ({
+      id,
+      legendNumber: index + 1,
+      name: id,
+      kind: "region",
+      summary: `${id} summary`,
+      tags: [],
+      color: "#555555",
+      center: { lat: 0, lon: 0 },
+      loreStatus: "verified",
+    }),
+  );
   return {
     domains,
     byId: new Map(domains.map((domain) => [domain.id, domain])),
@@ -155,6 +167,17 @@ describe("App", () => {
 
     act(() => appStore.select("utopolis"));
     expect(window.location.search).toBe("?domain=utopolis");
+  });
+
+  it("opens the inspector for a deep-linked domain outside the main landmark", async () => {
+    window.history.replaceState(null, "", "/?domain=doomstadt");
+    mockedLoad.mockResolvedValue(fakePlanet(["doomstadt", "utopolis"]));
+    act(() => root.render(<App />));
+    await flush();
+    const inspector = container.querySelector('[role="complementary"]');
+    expect(inspector?.querySelector("h2")?.textContent).toBe("doomstadt");
+    expect(container.querySelector("main")?.contains(inspector ?? null)).toBe(false);
+    expect(container.querySelectorAll("main")).toHaveLength(1);
   });
 
   it("loads once and syncs the URL once under StrictMode, and stops syncing on unmount", async () => {
