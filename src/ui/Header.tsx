@@ -1,4 +1,7 @@
+import { useContext } from "react";
 import type { ReactNode } from "react";
+import { PlanetDataContext } from "../App.tsx";
+import SearchBox from "./SearchBox.tsx";
 import ViewToggle from "./ViewToggle.tsx";
 
 /** 8 px L-shaped corner strokes framing a panel (AESTHETICS §4). Decorative only. */
@@ -19,8 +22,13 @@ export interface HeaderProps {
   actions?: ReactNode;
 }
 
-/** Top bar: 48 px on `surface` with a `border` bottom edge, title left, actions and the view toggle right. */
+/**
+ * Top bar: 48 px on `surface` with a `border` bottom edge, title left; actions, the search box
+ * and the view toggle right. The search box mounts once the planet is loaded: it reads the
+ * domains from `PlanetDataContext` and renders nothing while that is still null.
+ */
 export default function Header({ actions }: HeaderProps) {
+  const data = useContext(PlanetDataContext);
   return (
     <header className="relative flex h-header w-full items-center justify-between gap-space-4 border-b border-border bg-surface px-space-4">
       <CornerBrackets />
@@ -30,6 +38,7 @@ export default function Header({ actions }: HeaderProps) {
       </h1>
       <div data-slot="header-actions" className="flex shrink-0 items-center gap-space-2">
         {actions}
+        {data !== null && <SearchBox domains={data.domains} />}
         <ViewToggle />
       </div>
     </header>

@@ -148,7 +148,9 @@ export default function App() {
         {load.status === "error" && <ErrorState kind={load.kind} onRetry={retry} />}
       </main>
       <div className="absolute inset-x-0 top-0 z-10">
-        <Header />
+        <PlanetDataContext value={data}>
+          <Header />
+        </PlanetDataContext>
       </div>
       {/* Outside the view's Suspense boundary (it never waits for three.js), but only once the boot overlay is gone. */}
       {data !== null && viewReady && (
