@@ -148,3 +148,74 @@ test("?view=map opens the map directly on first load", async ({ page }) => {
   await expect(page.getByRole("radio", { name: "MAP" })).toHaveAttribute("aria-checked", "true");
   await expect(page.locator("main canvas")).toHaveCount(0);
 });
+
+test("375 × 812: the deep-linked domain opens a 60 % sheet, every visible button is ≥ 44 × 44, the handle resizes and closes it", async ({
+  page,
+}) => {
+  // SwiftShader WebGL in CI is slow; reduced motion makes the slide and snaps instant.
+  test.setTimeout(120_000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/?domain=doomstadt");
+  await expect(page.locator("main canvas")).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('main [role="status"]')).toHaveCount(0, { timeout: 30_000 });
+
+  const sheet = page.getByRole("complementary");
+  await expect(sheet.getByRole("heading", { level: 2 })).toHaveText(/doomstadt/i, { timeout: 30_000 });
+  await expect(sheet).toHaveAttribute("data-variant", "sheet");
+  const viewportHeight = 812;
+  const sheetFraction = async () => ((await sheet.boundingBox())?.height ?? 0) / viewportHeight;
+  await expect.poll(sheetFraction, { timeout: 10_000 }).toBeGreaterThanOrEqual(0.55);
+  expect(await sheetFraction()).toBeLessThanOrEqual(0.65);
+
+  // §8: every visible interactive element is at least 44 × 44 CSS px at 375 px.
+  const small: string[] = [];
+  let checked = 0;
+  for (const button of await page.locator("button").all()) {
+    if (!(await button.isVisible())) continue;
+    const box = await button.boundingBox();
+    if (box === null) continue;
+    checked += 1;
+    if (box.width < 44 - 0.5 || box.height < 44 - 0.5) {
+      const name = (await button.getAttribute("aria-label")) ?? (await button.textContent()) ?? "?";
+      small.push(`${name.trim()} ${box.width.toFixed(1)}×${box.height.toFixed(1)}`);
+    }
+  }
+  expect(small).toEqual([]);
+  // At least the handle, the close button and both view-toggle radios were measured.
+  expect(checked).toBeGreaterThanOrEqual(4);
+
+  // The view surface, not the page, takes touch gestures.
+  await expect(page.locator("main canvas")).toHaveCSS("touch-action", "none");
+
+  // Enter on the handle expands to 90 %; Space collapses back to 60 %.
+  const handle = sheet.getByRole("button", { name: "Resize panel" });
+  await handle.focus();
+  await page.keyboard.press("Enter");
+  await expect(handle).toHaveAttribute("aria-expanded", "true");
+  await expect.poll(sheetFraction, { timeout: 10_000 }).toBeGreaterThan(0.85);
+  await page.keyboard.press(" ");
+  await expect(handle).toHaveAttribute("aria-expanded", "false");
+  await expect.poll(sheetFraction, { timeout: 10_000 }).toBeLessThan(0.65);
+
+  // Dragging the handle up past 75 % snaps to 90 %.
+  let box = await handle.boundingBox();
+  if (box === null) throw new Error("handle has no bounding box");
+  const x = box.x + box.width / 2;
+  await page.mouse.move(x, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x, box.y + box.height / 2 - 200, { steps: 8 });
+  await page.mouse.up();
+  await expect(handle).toHaveAttribute("aria-expanded", "true");
+  await expect.poll(sheetFraction, { timeout: 10_000 }).toBeGreaterThan(0.85);
+
+  // Dragging it down below 30 % closes the sheet and clears the selection.
+  box = await handle.boundingBox();
+  if (box === null) throw new Error("handle has no bounding box");
+  await page.mouse.move(x, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x, viewportHeight - 100, { steps: 8 });
+  await page.mouse.up();
+  await expect(page).not.toHaveURL(/domain=/, { timeout: 30_000 });
+  await expect(sheet).toHaveCount(0, { timeout: 30_000 });
+});
