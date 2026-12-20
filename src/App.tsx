@@ -4,6 +4,7 @@ import type { PlanetData } from "./data/schema.ts";
 import { appStore, useAppState } from "./state/store.ts";
 import type { AppState, View } from "./state/store.ts";
 import { startUrlSync } from "./state/urlSync.ts";
+import DomainList from "./ui/DomainList.tsx";
 import ErrorState from "./ui/ErrorState.tsx";
 import Header from "./ui/Header.tsx";
 import Inspector from "./ui/Inspector.tsx";
@@ -153,6 +154,15 @@ export default function App() {
         </PlanetDataContext>
       </div>
       {/* Outside the view's Suspense boundary (it never waits for three.js), but only once the boot overlay is gone. */}
+      {/* Left panel under the header, below the header's z-10 (its narrow search results drop over it)
+          and the inspector's z-20; mounted with the inspector once the boot overlay is gone. */}
+      {data !== null && viewReady && (
+        <div className="absolute top-header left-0 z-[5]">
+          <PlanetDataContext value={data}>
+            <DomainList />
+          </PlanetDataContext>
+        </div>
+      )}
       {data !== null && viewReady && (
         <PlanetDataContext value={data}>
           <Inspector />
