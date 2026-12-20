@@ -157,6 +157,16 @@ function isDrawerViewport(width: number): boolean {
   return width >= 768;
 }
 
+/**
+ * Moves the camera to `position`, looking at the origin, and refreshes its world matrix so a
+ * click before the next frame already raycasts from there (module-level: it mutates the camera).
+ */
+function placeCamera(camera: Camera, position: { x: number; y: number; z: number }): void {
+  camera.position.set(position.x, position.y, position.z);
+  camera.lookAt(0, 0, 0);
+  camera.updateMatrixWorld();
+}
+
 function cameraFov(camera: Camera): number {
   return camera instanceof PerspectiveCamera ? camera.fov : DEFAULT_FOV_DEG;
 }
@@ -207,6 +217,14 @@ function useCameraFocus(): void {
       const end = focus.sample(Number.POSITIVE_INFINITY)?.position;
       lastFocusRef.current = end === undefined ? null : { center: domain.center, end: new Vector3(end.x, end.y, end.z) };
     }
+    // An instant move (reduced motion) lands now, not on the next frame: a click right after
+    // the selection changes must already hit what the user sees.
+    const now = focus.sample(performance.now());
+    if (now?.done === true) {
+      placeCamera(camera, now.position);
+      focusRef.current = null;
+      return;
+    }
     focusRef.current = focus;
     return () => focus.cancel();
   }, [selectedId, data, camera, getState]);
@@ -232,8 +250,7 @@ function useCameraFocus(): void {
       focusRef.current = null;
       return;
     }
-    camera.position.set(sample.position.x, sample.position.y, sample.position.z);
-    camera.lookAt(0, 0, 0);
+    placeCamera(camera, sample.position);
     if (sample.done) focusRef.current = null;
   });
 }
