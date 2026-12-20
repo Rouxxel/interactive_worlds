@@ -1,0 +1,260 @@
+// @vitest-environment jsdom
+// The 2D map against the real Battleworld pack (read with Vite `?raw`, as integrity.test.ts does).
+import type { Feature, FeatureCollection } from "geojson";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import domainsRaw from "../../../public/data/battleworld/domains.json?raw";
+import mapRaw from "../../../public/data/battleworld/map.geojson?raw";
+import { PlanetDataContext } from "../../App.tsx";
+import { DomainsFileSchema, PlanetFeatureCollectionSchema } from "../../data/schema.ts";
+import type { PlanetData } from "../../data/schema.ts";
+import { pickDomain } from "../../geo/pick.ts";
+import { rewindForD3 } from "../../geo/winding.ts";
+import { createStore, type AppStore } from "../../state/store.ts";
+import { SHIELD_TOLERANCE_PX } from "./DomainPaths.tsx";
+import MapView, { FALLBACK_SIZE } from "./MapView.tsx";
+import { createMapProjection, cubicBezier, FOCUS_MIN_ZOOM } from "./mapTransform.ts";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const domainsFile = DomainsFileSchema.parse(JSON.parse(domainsRaw));
+const PLANET: PlanetData = {
+  domains: domainsFile.domains,
+  byId: new Map(domainsFile.domains.map((domain) => [domain.id, domain])),
+  features: rewindForD3(PlanetFeatureCollectionSchema.parse(JSON.parse(mapRaw)) as FeatureCollection),
+};
+const TINY_IDS = ["spider-island", "marville", "the-eye-of-agamotto", "manhattan", "hala-field"];
+const PARITY_SAMPLES = 20;
+
+/** Stubs matchMedia so every `prefers-reduced-motion: reduce` query matches (pan-to becomes instant). */
+function stubReducedMotion(): void {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      matches: query.includes("reduce"),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })),
+  );
+}
+
+/** Seeded PRNG (mulberry32), so the "random" parity points are the same on every run. */
+function mulberry32(seed: number): () => number {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+type Ring = Array<[number, number]>;
+
+/** Parses the absolute `M`/`L`/`Z` path data d3-geo emits for polygons into rings. */
+function ringsOf(d: string): Ring[] {
+  const rings: Ring[] = [];
+  for (const [, command, args] of d.matchAll(/([MLZ])([^MLZ]*)/g)) {
+    const numbers = args.split(/[ ,]+/).filter((s) => s !== "").map(Number);
+    if (command === "M") rings.push([]);
+    for (let i = 0; i + 1 < numbers.length; i += 2) rings[rings.length - 1].push([numbers[i], numbers[i + 1]]);
+  }
+  return rings;
+}
+
+/** Even-odd point-in-path over all rings: what the browser's fill hit-test does for these paths. */
+function pathContains(rings: Ring[], [x, y]: [number, number]): boolean {
+  let inside = false;
+  for (const ring of rings) {
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i];
+      const [xj, yj] = ring[j];
+      if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+  }
+  return inside;
+}
+
+describe("cubicBezier", () => {
+  it("matches the endpoints and eases out", () => {
+    const ease = cubicBezier(0.22, 1, 0.36, 1);
+    expect(ease(0)).toBe(0);
+    expect(ease(1)).toBe(1);
+    expect(ease(0.5)).toBeGreaterThan(0.85);
+    let previous = 0;
+    for (let t = 0.05; t <= 1; t += 0.05) {
+      expect(ease(t)).toBeGreaterThanOrEqual(previous);
+      previous = ease(t);
+    }
+  });
+
+  it("is the identity for the linear curve", () => {
+    const linear = cubicBezier(0.25, 0.25, 0.75, 0.75);
+    expect(linear(0.3)).toBeCloseTo(0.3, 5);
+  });
+});
+
+describe("MapView (real pack)", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let store: AppStore;
+
+  const regionPaths = () => [...container.querySelectorAll<SVGPathElement>("path[data-domain-id]")];
+  const pathFor = (id: string) => container.querySelector<SVGPathElement>(`path[data-domain-id="${id}"]`);
+  const click = (element: Element) =>
+    act(() => {
+      element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+  beforeEach(() => {
+    stubReducedMotion();
+    store = createStore();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root.render(
+        <PlanetDataContext value={PLANET}>
+          <MapView store={store} />
+        </PlanetDataContext>,
+      );
+    });
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders 40 region paths plus 1 wall path, and hatched unclaimed land", () => {
+    const paths = regionPaths();
+    const kinds = paths.map((path) => PLANET.byId.get(path.dataset.domainId ?? "")?.kind);
+    expect(kinds.filter((kind) => kind === "region")).toHaveLength(40);
+    expect(kinds.filter((kind) => kind === "wall")).toHaveLength(1);
+    expect(paths).toHaveLength(41);
+    for (const path of paths) expect(path.getAttribute("d")).toMatch(/^M/);
+
+    const unclaimed = container.querySelectorAll<SVGPathElement>("path[data-unclaimed-id]");
+    expect(unclaimed).toHaveLength(1);
+    expect(unclaimed[0].getAttribute("fill")).toMatch(/^url\(#map-hatch-/);
+  });
+
+  it("draws The Shield as a 2 px accent line under a 12 px-tolerance hit stroke", () => {
+    const hit = pathFor("the-shield");
+    expect(hit?.getAttribute("stroke-width")).toBe(String(SHIELD_TOLERANCE_PX * 2));
+    expect(hit?.getAttribute("pointer-events")).toBe("stroke");
+    const line = container.querySelector('path[data-wall-line="the-shield"]');
+    expect(line?.getAttribute("stroke-width")).toBe("2");
+    expect(line?.getAttribute("class")).toContain("stroke-accent");
+    expect(line?.getAttribute("vector-effect")).toBe("non-scaling-stroke");
+  });
+
+  it("selects a domain when its path is clicked, and shows its label on an accent plate", () => {
+    click(pathFor("doomstadt")!);
+    expect(store.getSnapshot().selectedId).toBe("doomstadt");
+    expect(container.querySelector('[data-highlight="selected"]')).not.toBeNull();
+    expect(container.querySelector('g[data-label="doomstadt"] rect')?.getAttribute("class")).toContain("fill-accent");
+
+    click(pathFor("the-shield")!);
+    expect(store.getSnapshot().selectedId).toBe("the-shield");
+    expect(container.querySelector('path[data-wall-line="the-shield"]')?.getAttribute("stroke-width")).toBe("4");
+  });
+
+  it("ignores clicks on unclaimed land, and clears the selection on water", () => {
+    act(() => store.select("doomstadt"));
+    click(container.querySelector("path[data-unclaimed-id]")!);
+    expect(store.getSnapshot().selectedId).toBe("doomstadt");
+
+    click(container.querySelector("path[data-water]")!);
+    expect(store.getSnapshot().selectedId).toBeNull();
+  });
+
+  it("renders the 5 tiny-domain markers as labelled buttons that select", () => {
+    const markers = [...container.querySelectorAll<HTMLButtonElement>("button[data-marker]")];
+    expect(markers.map((marker) => marker.dataset.marker).sort()).toEqual([...TINY_IDS].sort());
+    for (const marker of markers) {
+      expect(marker.getAttribute("aria-label")).toBe(PLANET.byId.get(marker.dataset.marker ?? "")?.name);
+      // 44×44 CSS px hit target (h-11/w-11 at the 4 px spacing unit), outside the zoomed layer.
+      expect(marker.className).toMatch(/\bh-11\b/);
+      expect(marker.className).toMatch(/\bw-11\b/);
+    }
+    click(markers.find((marker) => marker.dataset.marker === "manhattan")!);
+    expect(store.getSnapshot().selectedId).toBe("manhattan");
+    expect(markers.find((marker) => marker.dataset.marker === "manhattan")?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("hovers the domain under the pointer and shows its name in the tooltip", () => {
+    act(() => {
+      pathFor("doomstadt")!.dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", clientX: 10, clientY: 10 }),
+      );
+    });
+    expect(store.getSnapshot().hoveredId).toBe("doomstadt");
+    expect(container.querySelector('[data-testid="tooltip"]')?.textContent).toBe("Doomstadt");
+    expect(container.querySelector('[data-highlight="hover"]')).not.toBeNull();
+  });
+
+  it("pans to the selected domain (instantly under reduced motion), centring it at ≥ 2×", () => {
+    act(() => store.select("doomstadt"));
+    const transform = container.querySelector('[data-testid="map-view"] svg > g')?.getAttribute("transform") ?? "";
+    const match = /translate\(([-\d.e]+),([-\d.e]+)\) scale\(([-\d.e]+)\)/.exec(transform);
+    expect(match).not.toBeNull();
+    const [x, y, k] = match!.slice(1).map(Number);
+    expect(k).toBe(FOCUS_MIN_ZOOM);
+    const { center } = PLANET.byId.get("doomstadt")!;
+    const [px, py] = createMapProjection(FALLBACK_SIZE)([center.lon, center.lat])!;
+    expect(x + k * px).toBeCloseTo(FALLBACK_SIZE.width / 2, 0);
+    expect(y + k * py).toBeCloseTo(FALLBACK_SIZE.height / 2, 0);
+  });
+
+  /*
+   * Parity (ARCHITECTURE.md §2): the map hit-tests SVG paths, everything else uses pickDomain.
+   * jsdom cannot hit-test SVG, so this reproduces the browser's test from the rendered DOM:
+   * parse each rendered region path's `d` and find the topmost path whose fill contains the
+   * screen point (the path a click there would land on). That id must equal
+   * pickDomain(projection.invert(point)) for 20 seeded random land points. Points within the
+   * Shield's tolerance are skipped, since there the wall's hit stroke (not a fill) takes the click.
+   */
+  it("agrees with pickDomain for 20 random land points", () => {
+    const projection = createMapProjection(FALLBACK_SIZE);
+    const pxPerDeg = (projection.scale() * Math.PI) / 180;
+    const wallToleranceDeg = SHIELD_TOLERANCE_PX / pxPerDeg;
+    const regions = regionPaths()
+      .filter((path) => PLANET.byId.get(path.dataset.domainId ?? "")?.kind === "region")
+      .map((path) => ({ id: path.dataset.domainId!, rings: ringsOf(path.getAttribute("d") ?? "") }));
+    const random = mulberry32(41);
+
+    let checked = 0;
+    for (let attempt = 0; attempt < 5000 && checked < PARITY_SAMPLES; attempt++) {
+      const point: [number, number] = [random() * FALLBACK_SIZE.width, random() * FALLBACK_SIZE.height];
+      const lonLat = projection.invert?.(point);
+      if (lonLat === null || lonLat === undefined) continue;
+      // invert() extrapolates past the oval: keep only points that round-trip (inside the sphere).
+      const back = projection(lonLat);
+      if (Math.abs(lonLat[1]) > 90 || back === null || Math.hypot(back[0] - point[0], back[1] - point[1]) > 0.01) continue;
+      const lonLatPoint = { lon: lonLat[0], lat: lonLat[1] };
+      const expected = pickDomain(lonLatPoint, PLANET, 0);
+      if (expected === null) continue; // water or unclaimed land
+      if (pickDomain(lonLatPoint, PLANET, 2 * wallToleranceDeg) !== expected) continue; // near the Shield
+
+      const hits = regions.filter((region) => pathContains(region.rings, point));
+      expect(hits.at(-1)?.id, `screen point ${point.join(",")}`).toBe(expected);
+      checked++;
+    }
+    expect(checked).toBe(PARITY_SAMPLES);
+  });
+
+  it("gives The Shield to points on its line, within the 12 px tolerance", () => {
+    const projection = createMapProjection(FALLBACK_SIZE);
+    const wallToleranceDeg = SHIELD_TOLERANCE_PX / ((projection.scale() * Math.PI) / 180);
+    const wall = PLANET.features.features.find((feature: Feature) => feature.properties?.kind === "wall")!;
+    if (wall.geometry.type !== "LineString") throw new Error("expected a LineString wall");
+    const vertex = wall.geometry.coordinates[Math.floor(wall.geometry.coordinates.length / 2)];
+    const [x, y] = projection([vertex[0], vertex[1]])!;
+    const lonLat = projection.invert!([x, y + SHIELD_TOLERANCE_PX / 2])!;
+    expect(pickDomain({ lon: lonLat[0], lat: lonLat[1] }, PLANET, wallToleranceDeg)).toBe("the-shield");
+  });
+});
