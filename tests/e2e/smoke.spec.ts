@@ -5,3 +5,8 @@ test("home page responds 200 and renders the main landmark", async ({ page }) =>
   expect(response?.status()).toBe(200);
   await expect(page.locator("main")).toBeVisible();
 });
+
+test("globe view renders a visible canvas inside main", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("main canvas")).toBeVisible();
+});
