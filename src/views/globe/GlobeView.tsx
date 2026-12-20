@@ -7,6 +7,7 @@ import { appStore, useAppState } from "../../state/store.ts";
 import type { AppState } from "../../state/store.ts";
 import Tooltip from "../../ui/Tooltip.tsx";
 import { BorderLines } from "./BorderLines.tsx";
+import { MarkerLayer, MarkerProjector, MarkerRegistry } from "./Markers3D.tsx";
 import { startCameraFocus } from "./cameraFocus.ts";
 import type { CameraFocus } from "./cameraFocus.ts";
 import { PlanetMesh } from "./PlanetMesh.tsx";
@@ -132,6 +133,8 @@ function GlobeTooltip({ position }: { position: PointerPosition }) {
 /** The 3D globe view: a transparent canvas, so `bg` and the vignette show through. */
 export default function GlobeView() {
   const [pointer, setPointer] = useState<PointerPosition>(null);
+  // Shared between the projector inside the canvas and the DOM marker layer above it.
+  const [markers] = useState(() => new MarkerRegistry());
 
   // The canvas never re-renders for pointer moves; only the tooltip does.
   const canvas = useMemo(
@@ -143,14 +146,17 @@ export default function GlobeView() {
         onPointerMissed={() => appStore.select(null)}
       >
         <Globe onPointer={setPointer} />
+        {/* After Globe, so its frame callback sees the camera after controls and focus moved it. */}
+        <MarkerProjector registry={markers} />
       </Canvas>
     ),
-    [],
+    [markers],
   );
 
   return (
     <>
       {canvas}
+      <MarkerLayer registry={markers} />
       <GlobeTooltip position={pointer} />
     </>
   );
