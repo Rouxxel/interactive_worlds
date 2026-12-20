@@ -1,10 +1,11 @@
-import { useThree } from "@react-three/fiber";
+import { useFrame, useThree } from "@react-three/fiber";
 import type { ThreeEvent } from "@react-three/fiber";
 import { geoPath } from "d3-geo";
 import type { GeoContext } from "d3-geo";
 import type { Feature } from "geojson";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CanvasTexture, PerspectiveCamera, SRGBColorSpace } from "three";
+import type { MeshBasicMaterial } from "three";
 import { usePlanetData } from "../../App.tsx";
 import type { PlanetData } from "../../data/schema.ts";
 import { uvToLonLat } from "../../geo/coords.ts";
@@ -13,7 +14,8 @@ import type { FillPalette } from "../../geo/fillTexture.ts";
 import { pickDomain } from "../../geo/pick.ts";
 import { appStore, useAppState } from "../../state/store.ts";
 import type { AppState } from "../../state/store.ts";
-import { screenPxToSurfaceDeg } from "./cameraFocus.ts";
+import { applyFadeOpacity, HOVER_FADE_MS, OpacityFade, screenPxToSurfaceDeg } from "./cameraFocus.ts";
+import { getReducedMotionQuery } from "./useOrbitControls.ts";
 
 /** Preferred fill-texture size (equirectangular 2:1), and the fallback for small GPUs. */
 const TEXTURE_SIZE = { width: 4096, height: 2048 } as const;
@@ -66,7 +68,8 @@ interface PlanetMeshProps {
   onPointer?: (position: { x: number; y: number } | null) => void;
 }
 
-const selectHighlight = (state: AppState) => `${state.selectedId ?? ""}\u0000${state.hoveredId ?? ""}`;
+const selectSelectedId = (state: AppState) => state.selectedId;
+const selectHoveredId = (state: AppState) => state.hoveredId;
 
 function featureId(feature: Feature): string | null {
   return feature.id === undefined ? null : String(feature.id);
@@ -149,8 +152,24 @@ function paintDomain(
   }
 }
 
-/** Repaints the transparent overlay: the hovered domain one tone lighter, the selected one in red. */
-function paintOverlay(
+/** Repaints the selection overlay: the selected domain in red (instant). */
+function paintSelection(ctx: OverlayContext, data: PlanetData, selectedId: string | null, colors: HighlightPalette): void {
+  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  if (selectedId === null) return;
+  paintDomain(ctx, data, selectedId, {
+    fill: colors.accentDim,
+    fillAlpha: 1,
+    stroke: colors.accent,
+    borderWidth: SELECTED_BORDER_TEXELS,
+    wallWidth: SELECTED_WALL_TEXELS,
+  });
+}
+
+/**
+ * Repaints the hover overlay, drawn under the selection overlay: the hovered domain one tone
+ * lighter with a `text` border. Hovering the selection only lightens it under the red wash.
+ */
+function paintHover(
   ctx: OverlayContext,
   data: PlanetData,
   selectedId: string | null,
@@ -158,45 +177,36 @@ function paintOverlay(
   colors: HighlightPalette,
 ): void {
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-  if (hoveredId !== null && hoveredId !== selectedId) {
-    paintDomain(ctx, data, hoveredId, {
-      fill: colors.text,
-      fillAlpha: HOVER_LIGHTEN_ALPHA,
-      stroke: colors.text,
-      borderWidth: HOVER_BORDER_TEXELS,
-      wallWidth: HOVER_WALL_TEXELS,
-    });
-  }
-  if (selectedId !== null) {
-    if (hoveredId === selectedId) {
-      // Hovering the selection still lightens it under the red wash.
-      paintDomain(ctx, data, selectedId, {
-        fill: colors.text,
-        fillAlpha: HOVER_LIGHTEN_ALPHA,
-        stroke: colors.accent,
-        borderWidth: 0,
-        wallWidth: 0,
-      });
-    }
-    paintDomain(ctx, data, selectedId, {
-      fill: colors.accentDim,
-      fillAlpha: 1,
-      stroke: colors.accent,
-      borderWidth: SELECTED_BORDER_TEXELS,
-      wallWidth: SELECTED_WALL_TEXELS,
-    });
-  }
+  if (hoveredId === null) return;
+  const selected = hoveredId === selectedId;
+  paintDomain(ctx, data, hoveredId, {
+    fill: colors.text,
+    fillAlpha: HOVER_LIGHTEN_ALPHA,
+    stroke: colors.text,
+    borderWidth: selected ? 0 : HOVER_BORDER_TEXELS,
+    wallWidth: selected ? 0 : HOVER_WALL_TEXELS,
+  });
 }
 
-/** Paints the overlay canvas and flags its texture for re-upload. */
-function repaintOverlay(
-  overlay: { ctx: OverlayContext; map: CanvasTexture },
-  data: PlanetData,
-  selectedId: string | null,
-  hoveredId: string | null,
-  colors: HighlightPalette,
-): void {
-  paintOverlay(overlay.ctx, data, selectedId, hoveredId, colors);
+interface Overlay {
+  ctx: OverlayContext;
+  map: CanvasTexture;
+}
+
+function createOverlay(maxAnisotropy: number, label: string): Overlay {
+  const canvas = document.createElement("canvas");
+  canvas.width = OVERLAY_SIZE.width;
+  canvas.height = OVERLAY_SIZE.height;
+  const ctx = canvas.getContext("2d");
+  if (ctx === null) throw new Error(`2D canvas context unavailable for the ${label} overlay`);
+  const map = new CanvasTexture(canvas);
+  map.colorSpace = SRGBColorSpace;
+  map.anisotropy = maxAnisotropy;
+  return { ctx, map };
+}
+
+/** Flags an overlay texture for re-upload after a repaint (module-level: it mutates the texture). */
+function markDirty(overlay: Overlay): void {
   overlay.map.needsUpdate = true;
 }
 
@@ -205,16 +215,18 @@ function setCursor(element: HTMLElement, cursor: string): void {
 }
 
 /**
- * The unit sphere wearing the planet's fill texture (ARCHITECTURE.md §2), plus a transparent
- * highlight sphere just above it. The base texture is painted once; hover and selection only
- * repaint the small overlay. Pointer input raycasts the base sphere: UV → lon/lat → `pickDomain`.
+ * The unit sphere wearing the planet's fill texture (ARCHITECTURE.md §2), plus two transparent
+ * highlight spheres just above it (hover, fading over 120 ms, under selection). The base
+ * texture is painted once; hover and selection only repaint their overlay. Pointer input
+ * raycasts the base sphere: UV → lon/lat → `pickDomain`.
  */
 export function PlanetMesh({ palette, highlight, onPointer }: PlanetMeshProps) {
   const data = usePlanetData();
   const gl = useThree((state) => state.gl);
   const camera = useThree((state) => state.camera);
   const viewportHeight = useThree((state) => state.size.height);
-  const highlightKey = useAppState(selectHighlight);
+  const selectedId = useAppState(selectSelectedId);
+  const hoveredId = useAppState(selectHoveredId);
 
   const texture = useMemo(() => {
     const size = gl.capabilities.maxTextureSize >= TEXTURE_SIZE.width ? TEXTURE_SIZE : FALLBACK_TEXTURE_SIZE;
@@ -231,31 +243,48 @@ export function PlanetMesh({ palette, highlight, onPointer }: PlanetMeshProps) {
     return map;
   }, [data, gl, palette]);
 
-  const overlay = useMemo(() => {
-    const canvas = document.createElement("canvas");
-    canvas.width = OVERLAY_SIZE.width;
-    canvas.height = OVERLAY_SIZE.height;
-    const ctx = canvas.getContext("2d");
-    if (ctx === null) throw new Error("2D canvas context unavailable for the highlight overlay");
-    const map = new CanvasTexture(canvas);
-    map.colorSpace = SRGBColorSpace;
-    map.anisotropy = gl.capabilities.getMaxAnisotropy();
-    return { ctx, map };
-  }, [gl]);
+  const selectionOverlay = useMemo(() => createOverlay(gl.capabilities.getMaxAnisotropy(), "selection"), [gl]);
+  const hoverOverlay = useMemo(() => createOverlay(gl.capabilities.getMaxAnisotropy(), "hover"), [gl]);
+  const [hoverFade] = useState(() => new OpacityFade(HOVER_FADE_MS));
+  const hoverMaterialRef = useRef<MeshBasicMaterial>(null);
+  /** The domain the hover overlay currently shows (it keeps the last one while fading out). */
+  const paintedHoverRef = useRef<string | null>(null);
 
   useEffect(() => () => texture.dispose(), [texture]);
-  useEffect(() => () => overlay.map.dispose(), [overlay]);
+  useEffect(() => () => selectionOverlay.map.dispose(), [selectionOverlay]);
+  useEffect(() => () => hoverOverlay.map.dispose(), [hoverOverlay]);
 
-  // Repaint the overlay, and only the overlay, whenever hover or selection changes.
+  // Selection changes repaint the selection overlay instantly.
   useEffect(() => {
-    const { selectedId, hoveredId } = appStore.getSnapshot();
-    repaintOverlay(overlay, data, selectedId, hoveredId, highlight);
-  }, [overlay, data, highlight, highlightKey]);
+    paintSelection(selectionOverlay.ctx, data, selectedId, highlight);
+    markDirty(selectionOverlay);
+  }, [selectionOverlay, data, highlight, selectedId]);
+
+  // Hover changes fade the hover overlay over 120 ms ease-out (AESTHETICS.md §6): a new domain
+  // fades in from 0, leaving fades the last one out; instant under reduced motion.
+  useEffect(() => {
+    const now = performance.now();
+    const reducedMotion = getReducedMotionQuery()?.matches ?? false;
+    if (hoveredId === null) {
+      hoverFade.to(0, now, reducedMotion);
+      return;
+    }
+    // A different domain starts from 0; the same one (back after a quick exit) resumes from where it is.
+    hoverFade.to(1, now, reducedMotion, hoveredId === paintedHoverRef.current ? undefined : 0);
+    paintedHoverRef.current = hoveredId;
+    paintHover(hoverOverlay.ctx, data, selectedId, hoveredId, highlight);
+    markDirty(hoverOverlay);
+  }, [hoverOverlay, hoverFade, data, highlight, selectedId, hoveredId]);
+
+  useFrame(() => {
+    const material = hoverMaterialRef.current;
+    if (material !== null) applyFadeOpacity(material, hoverFade, performance.now());
+  });
 
   // A pointer cursor over anything clickable.
   useEffect(() => {
-    setCursor(gl.domElement, appStore.getSnapshot().hoveredId === null ? "" : "pointer");
-  }, [gl, highlightKey]);
+    setCursor(gl.domElement, hoveredId === null ? "" : "pointer");
+  }, [gl, hoveredId]);
 
   // Leaving the view (unmount) must not leave a stale hover behind.
   useEffect(
@@ -302,9 +331,20 @@ export function PlanetMesh({ palette, highlight, onPointer }: PlanetMeshProps) {
         {/* Unlit and not tone-mapped, so the texture shows the exact token and domain colours. */}
         <meshBasicMaterial map={texture} toneMapped={false} />
       </mesh>
-      <mesh raycast={() => null}>
+      {/* Hover under selection: the red wash covers the lightened selected domain. */}
+      <mesh raycast={() => null} renderOrder={1}>
         <sphereGeometry args={[OVERLAY_RADIUS, WIDTH_SEGMENTS, HEIGHT_SEGMENTS]} />
-        <meshBasicMaterial map={overlay.map} transparent depthWrite={false} toneMapped={false} />
+        <meshBasicMaterial
+          ref={hoverMaterialRef}
+          map={hoverOverlay.map}
+          transparent
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </mesh>
+      <mesh raycast={() => null} renderOrder={2}>
+        <sphereGeometry args={[OVERLAY_RADIUS, WIDTH_SEGMENTS, HEIGHT_SEGMENTS]} />
+        <meshBasicMaterial map={selectionOverlay.map} transparent depthWrite={false} toneMapped={false} />
       </mesh>
     </>
   );

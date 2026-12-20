@@ -168,4 +168,80 @@ describe("bindAutoRotate", () => {
     expect(controls.autoRotate).toBe(true);
     expect(media.listeners.size).toBe(0);
   });
+  describe("hold (any selection)", () => {
+    it("keeps auto-rotate off after an outside select until the selection is cleared and 30 s pass", () => {
+      const binding = bindAutoRotate(controls, target, mockMediaQuery(false).query);
+      expect(controls.autoRotate).toBe(true);
+
+      binding.hold(true); // select(id) from the list, search, inspector or a deep link
+      expect(controls.autoRotate).toBe(false);
+      vi.advanceTimersByTime(AUTO_ROTATE_RESUME_MS * 4);
+      expect(controls.autoRotate).toBe(false);
+
+      binding.hold(false); // select(null)
+      vi.advanceTimersByTime(AUTO_ROTATE_RESUME_MS - 1);
+      expect(controls.autoRotate).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(controls.autoRotate).toBe(true);
+    });
+
+    it("cancels a pending resume when a selection arrives (a click on a domain)", () => {
+      const binding = bindAutoRotate(controls, target, null);
+      target.dispatchEvent(new Event("pointerdown"));
+      binding.hold(true);
+      vi.advanceTimersByTime(AUTO_ROTATE_RESUME_MS * 2);
+      expect(controls.autoRotate).toBe(false);
+    });
+
+    it("releases on user interaction, which restarts the 30 s idle window", () => {
+      const binding = bindAutoRotate(controls, target, null);
+      binding.hold(true);
+      target.dispatchEvent(new Event("wheel"));
+      vi.advanceTimersByTime(AUTO_ROTATE_RESUME_MS - 1);
+      expect(controls.autoRotate).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(controls.autoRotate).toBe(true);
+      // Clearing after the release changes nothing: the hold is already gone.
+      binding.hold(false);
+      expect(controls.autoRotate).toBe(true);
+    });
+
+    it("repeating the current hold state changes nothing", () => {
+      const binding = bindAutoRotate(controls, target, null);
+      binding.hold(false);
+      expect(controls.autoRotate).toBe(true);
+      binding.hold(true);
+      binding.hold(true);
+      vi.advanceTimersByTime(AUTO_ROTATE_RESUME_MS);
+      expect(controls.autoRotate).toBe(false);
+    });
+
+    it("stays off when reduced motion turns off while held", () => {
+      const media = mockMediaQuery(true);
+      const binding = bindAutoRotate(controls, target, media.query);
+      binding.hold(true);
+      media.set(false);
+      expect(controls.autoRotate).toBe(false);
+      binding.hold(false);
+      vi.advanceTimersByTime(AUTO_ROTATE_RESUME_MS);
+      expect(controls.autoRotate).toBe(true);
+    });
+
+    it("never resumes under reduced motion, held or not", () => {
+      const binding = bindAutoRotate(controls, target, mockMediaQuery(true).query);
+      binding.hold(true);
+      binding.hold(false);
+      vi.advanceTimersByTime(AUTO_ROTATE_RESUME_MS * 2);
+      expect(controls.autoRotate).toBe(false);
+    });
+
+    it("leaves no timer behind after cleanup", () => {
+      const binding = bindAutoRotate(controls, target, null);
+      binding.hold(true);
+      binding.hold(false);
+      binding();
+      vi.advanceTimersByTime(AUTO_ROTATE_RESUME_MS);
+      expect(controls.autoRotate).toBe(false);
+    });
+  });
 });
