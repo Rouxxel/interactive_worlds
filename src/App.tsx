@@ -1,15 +1,22 @@
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { loadPlanet, PlanetLoadError, type PlanetLoadErrorKind } from "./data/loadPlanet.ts";
 import type { PlanetData } from "./data/schema.ts";
-import { appStore } from "./state/store.ts";
+import { appStore, useAppState } from "./state/store.ts";
+import type { AppState, View } from "./state/store.ts";
 import { startUrlSync } from "./state/urlSync.ts";
 import ErrorState from "./ui/ErrorState.tsx";
 import Header from "./ui/Header.tsx";
 import Inspector from "./ui/Inspector.tsx";
 import LoadingState from "./ui/LoadingState.tsx";
 
-// three.js is ~250 KB gzip: keep the globe in its own lazily loaded chunk.
+// three.js is ~250 KB gzip: keep the globe in its own lazily loaded chunk. The map is its own
+// chunk too, so a visitor only downloads the renderer they look at.
 const GlobeView = lazy(() => import("./views/globe/GlobeView.tsx"));
+const MapView = lazy(() => import("./views/map/MapView.tsx"));
+const VIEW_COMPONENTS: Record<View, typeof GlobeView | typeof MapView> = { globe: GlobeView, map: MapView };
+
+/** AESTHETICS §6: the view toggle crossfades over 250 ms (the `duration-250` class below). */
+export const VIEW_CROSSFADE_MS = 250;
 
 /**
  * The loaded planet. Provided by `App` only once loading succeeded, so every view
@@ -33,6 +40,57 @@ type LoadState =
 function OnMounted({ onMounted }: { onMounted: () => void }) {
   useEffect(onMounted, [onMounted]);
   return null;
+}
+
+const selectView = (state: AppState) => state.view;
+
+function prefersReducedMotion(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/**
+ * Mounts only the active view. On a switch the outgoing view stays mounted (inert) while it
+ * fades out and the incoming one fades in, then it unmounts; under reduced motion the swap is
+ * instant. Each layer has its own Suspense boundary, so the incoming chunk loading never hides
+ * the outgoing view. Both views focus the persisted selection when they mount.
+ */
+function ViewStage({ onMounted }: { onMounted: () => void }) {
+  const view = useAppState(selectView);
+  const [shownView, setShownView] = useState(view);
+  const [leaving, setLeaving] = useState<View | null>(null);
+
+  // Adjust state during render (not in an effect) so the incoming view mounts in the same commit.
+  if (view !== shownView) {
+    setShownView(view);
+    setLeaving(prefersReducedMotion() ? null : shownView);
+  }
+
+  useEffect(() => {
+    if (leaving === null) return;
+    const timer = setTimeout(() => setLeaving(null), VIEW_CROSSFADE_MS);
+    return () => clearTimeout(timer);
+  }, [leaving]);
+
+  const layers: View[] = leaving === null || leaving === view ? [view] : [leaving, view];
+  return layers.map((layerView) => {
+    const Component = VIEW_COMPONENTS[layerView];
+    const outgoing = layerView !== view;
+    return (
+      <div
+        key={layerView}
+        data-view-layer={layerView}
+        inert={outgoing}
+        className={`absolute inset-0 transition-opacity duration-250 ease-out motion-reduce:transition-none ${
+          outgoing ? "pointer-events-none opacity-0" : "opacity-100 starting:opacity-0"
+        }`}
+      >
+        <Suspense fallback={null}>
+          <Component />
+          <OnMounted onMounted={onMounted} />
+        </Suspense>
+      </div>
+    );
+  });
 }
 
 /** Layout shell: loads the planet, then the view fills the viewport on `bg`; the chrome floats over it. */
@@ -82,10 +140,7 @@ export default function App() {
       <main className="absolute inset-0" aria-label="Battleworld view">
         {data !== null && (
           <PlanetDataContext value={data}>
-            <Suspense fallback={null}>
-              <GlobeView />
-              <OnMounted onMounted={markViewReady} />
-            </Suspense>
+            <ViewStage onMounted={markViewReady} />
           </PlanetDataContext>
         )}
         {/* One boot overlay across both waits (data, then the view chunk), so the typing never restarts. */}
