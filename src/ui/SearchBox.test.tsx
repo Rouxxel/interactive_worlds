@@ -152,7 +152,8 @@ describe("SearchBox", () => {
     typeInto(input(), "wakanda");
     expect(options()).toHaveLength(0);
     expect(input().getAttribute("aria-expanded")).toBe("false");
-    const status = container.querySelector('[role="status"]');
+    const status = container.querySelector('[data-slot="search-status"]');
+    expect(status?.getAttribute("aria-live")).toBe("polite");
     expect(status?.textContent).toBe(NO_RESULTS_TEXT);
     press(input(), "Enter");
     expect(store.getSnapshot().selectedId).toBeNull();
@@ -164,7 +165,7 @@ describe("SearchBox", () => {
     typeInto(input(), "");
     expect(options()).toHaveLength(0);
     expect(input().getAttribute("aria-expanded")).toBe("false");
-    expect(container.querySelector('[role="status"]')?.textContent).toBe("");
+    expect(container.querySelector('[data-slot="search-status"]')?.textContent).toBe("");
   });
 
   it("focuses the field on / from the page, but not while typing in another field", () => {

@@ -234,9 +234,12 @@ export default function SearchBox({ domains, store = appStore }: SearchBoxProps)
             );
           })}
         </ul>
-        {/* Live region: the empty state is visible; a result count is announced to screen readers only. */}
+        {/* Polite live region: the empty state is visible; a result count is announced to screen readers only.
+            A bare aria-live (not role="status") keeps the boot overlay the page's only status landmark. */}
         <div
-          role="status"
+          data-slot="search-status"
+          aria-live="polite"
+          aria-atomic="true"
           className={
             showEmpty
               ? "absolute inset-x-0 top-full border border-border bg-surface px-space-3 py-space-2 font-mono text-mono text-text-muted md:right-0 md:left-auto md:mt-space-1 md:w-80"
