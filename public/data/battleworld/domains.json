@@ -498,6 +498,234 @@
       },
       "tiny": true,
       "loreStatus": "unverified"
+    },
+    {
+      "id": "the-monarchy-of-m",
+      "legendNumber": 29,
+      "name": "The Monarchy of M",
+      "kind": "region",
+      "ruler": "Magneto",
+      "sourceUniverse": "Earth-58163",
+      "summary": "A gilded kingdom on the western shore of the eastern continent, where mutants sit at the top of society and ordinary humans live as a tolerated minority. Its royal house governs through pageantry, loyalty oaths and a court that prizes powerful bloodlines above all else. Beneath the polished banners runs a current of unease, as old rivalries inside the ruling family and resentment among the unpowered keep the throne watchful of every neighbour.",
+      "tags": [
+        "Mutant",
+        "Monarchy"
+      ],
+      "color": "#404040",
+      "center": {
+        "lat": 14.96,
+        "lon": 46.42
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "sentinel-territories",
+      "legendNumber": 30,
+      "name": "Sentinel Territories",
+      "kind": "region",
+      "sourceUniverse": "Earth-811",
+      "summary": "A bleak northern domain patrolled by towering mutant-hunting robots that long ago outgrew the purpose they were built for. Cities lie half-empty under constant surveillance, and the survivors move through ruined streets in small cells, hiding any trace of unusual ability. The machines enforce a cold, mechanical order that answers to no living authority, making the territory one of the most feared stretches of land on the planet.",
+      "tags": [
+        "Dystopian",
+        "Machine"
+      ],
+      "color": "#606060",
+      "center": {
+        "lat": 31.36,
+        "lon": 89.21
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "the-wastelands",
+      "legendNumber": 31,
+      "name": "The Wastelands",
+      "kind": "region",
+      "sourceUniverse": "Earth-807128",
+      "summary": "The largest domain of the eastern continent: a sun-scorched expanse of cracked highways, abandoned towns and lawless frontier where the age of heroes ended badly. Gangs and petty warlords carve up what little water and fuel remain, and travellers cross it only when they must. Scattered homesteads cling to survival in the dust, and old legends of the costumed fighters who once lived here are told more as warnings than as hope.",
+      "tags": [
+        "Wasteland",
+        "Eastern Interior"
+      ],
+      "color": "#767676",
+      "center": {
+        "lat": -9.45,
+        "lon": 124.54
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "mutopia",
+      "legendNumber": 32,
+      "name": "Mutopia",
+      "kind": "region",
+      "summary": "A northern coastal domain presented to outsiders as a haven where mutants can live openly and build a society of their own design. Its settlements are ambitious and strange, shaped by the abilities of the people who raised them. Visitors report a community proud of its independence yet wary of the larger powers on its borders, and quick to close ranks whenever the surrounding domains show too much interest in its affairs.",
+      "tags": [
+        "Mutant",
+        "Northern Coast"
+      ],
+      "color": "#2b2b2b",
+      "center": {
+        "lat": 28.83,
+        "lon": 119.4
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "westchester",
+      "legendNumber": 33,
+      "name": "Westchester",
+      "kind": "region",
+      "summary": "A small, sheltered domain tucked against the eastern rim between larger neighbours. It is known for an atmosphere that feels oddly familiar to anyone who remembers a brighter era of heroics: bold colours, clear loyalties and a close-knit team of mutant defenders who treat its people as their charge. Its size makes it vulnerable, so its guardians rely on vigilance, training and alliances to keep the domain safe.",
+      "tags": [
+        "Mutant",
+        "Small Domain"
+      ],
+      "color": "#353535",
+      "center": {
+        "lat": 21.13,
+        "lon": 145.64
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "killville",
+      "legendNumber": 34,
+      "name": "Killville",
+      "kind": "region",
+      "summary": "A rough domain in the north of the eastern continent whose very name warns travellers away. Its towns are run by whoever is strongest that week, and disputes are settled quickly and brutally. Mercenaries and bounty hunters treat it as both a recruiting ground and a hiding place, and the few honest settlers who remain keep their doors barred and their heads down while the bloodshed rolls past them.",
+      "tags": [
+        "Violent",
+        "Northern Interior"
+      ],
+      "color": "#6b6b6b",
+      "center": {
+        "lat": 29.53,
+        "lon": 57.78
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "arcadia",
+      "legendNumber": 35,
+      "name": "Arcadia",
+      "kind": "region",
+      "ruler": "She-Hulk",
+      "summary": "A bright island domain in the southern seas, ringed by a narrow channel and widely regarded as one of the most peaceful places on Battleworld. It is protected by a celebrated guard of heroic women who answer to its baroness and take pride in keeping its shores safe. Its people enjoy a rare sense of security, though the domain's defenders know that calm on Battleworld never lasts long.",
+      "tags": [
+        "Heroes",
+        "Southern Coast"
+      ],
+      "color": "#404040",
+      "center": {
+        "lat": -56.44,
+        "lon": 95.88
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "bar-sinister",
+      "legendNumber": 36,
+      "name": "Bar Sinister",
+      "kind": "region",
+      "ruler": "Mister Sinister",
+      "summary": "A domain shaped by one man's obsession with genetics, where almost every inhabitant is a variation on the same engineered template. Its baron treats the land as a laboratory and its population as experiments, rewarding obedience and quietly eliminating flaws. Behind the uniform faces and orderly streets lies a court full of scheming copies, each wondering whether its creator still needs it or has already designed a replacement.",
+      "tags": [
+        "Genetic Experiments",
+        "Eastern Interior"
+      ],
+      "color": "#4a4a4a",
+      "center": {
+        "lat": -31.77,
+        "lon": 87.05
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "limbo",
+      "legendNumber": 37,
+      "name": "Limbo",
+      "kind": "region",
+      "summary": "A hellish domain split across both edges of the map, stretching along the southern band just north of the great wall. Its blood-red lands are overrun by demons, and the boundary between ordinary terrain and something far stranger feels thin everywhere within it. Sorcerers and the desperate seek it out for power, but most who enter find that the realm is far easier to cross into than to leave.",
+      "tags": [
+        "Edge-split",
+        "Demonic"
+      ],
+      "color": "#555555",
+      "center": {
+        "lat": -53.92,
+        "lon": 140.94
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "the-deadlands",
+      "legendNumber": 38,
+      "name": "The Deadlands",
+      "kind": "region",
+      "summary": "A desolate domain at the far southern edge of Battleworld, split across both edges of the map and walled off from the rest of the world by the Shield. Its hordes of ravenous undead have consumed nearly everything that once lived there. Exile beyond the wall into these lands is among the harshest punishments the God Emperor's rule can impose, and few of those sent south are ever heard from again.",
+      "tags": [
+        "Edge-split",
+        "Undead",
+        "Beyond the Shield"
+      ],
+      "color": "#606060",
+      "center": {
+        "lat": -79,
+        "lon": 127.38
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "perfection",
+      "legendNumber": 39,
+      "name": "Perfection",
+      "kind": "region",
+      "summary": "A forbidding domain south of the Shield whose ironic name hints at a land shaped by an unforgiving vision of how things should be. Little reliable information escapes from it, and the guards on the wall treat anything that emerges from its direction with suspicion. Rumours speak of strange cities and a population changed beyond recognition, but the wall keeps such stories distant for those who live further north.",
+      "tags": [
+        "Beyond the Shield",
+        "Southern Rim"
+      ],
+      "color": "#6b6b6b",
+      "center": {
+        "lat": -78.25,
+        "lon": -83.67
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "new-xandar",
+      "legendNumber": 40,
+      "name": "New Xandar",
+      "kind": "region",
+      "summary": "A broad domain beyond the Shield in the far south, said to be settled by survivors and descendants of a distant spacefaring civilisation. Its people retain fragments of advanced technology and a proud memory of a homeworld among the stars. Cut off from the northern domains by the wall and pressed by the dangers around them, they hold on to their identity while searching for a place in Battleworld's rigid order.",
+      "tags": [
+        "Alien",
+        "Beyond the Shield"
+      ],
+      "color": "#767676",
+      "center": {
+        "lat": -73.5,
+        "lon": 12.61
+      },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "the-shield",
+      "legendNumber": 41,
+      "name": "The Shield",
+      "kind": "wall",
+      "summary": "An immense wall that runs the full width of Battleworld across its southern lands, separating the ordered domains of the north from the horrors beyond. Its garrisons stand constant watch against undead hordes, killer machines and stranger threats pressing from the other side. Service on the wall is grim, exhausting work, and it is also where the God Emperor sends those he wants out of sight but still useful.",
+      "tags": [
+        "Wall",
+        "Southern Frontier"
+      ],
+      "color": "#e10600",
+      "center": {
+        "lat": -61.94,
+        "lon": 3.03
+      },
+      "loreStatus": "unverified"
     }
   ]
 }
