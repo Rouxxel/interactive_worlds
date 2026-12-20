@@ -29,8 +29,18 @@ The tool reads `documentation/references/battleworld.jpeg`. That file is third-p
      - round trip: pixel → lon/lat → pixel on 1000 random in-oval points must stay within 0.5 px, with none left unmapped.
    - **Diagnostics only:** fits `geoRobinson`, `geoMollweide` and `geoNaturalEarth1` (least-squares scale and translate), and prints their residuals.
    - **Output:** writes `calibration.json` and exits `0` if both mesh checks pass. Otherwise it exits `1` and sets `"withinTolerance": false`.
-2. **Seeds:** in `seeds.json`, record one seed pixel `(x, y)` and a colour tolerance for each domain id from `public/data/battleworld/domains.json`.
-3. **Extract:** flood-fill each seed into a colour mask, trace the mask's contours, and convert the pixels with `pixelToLonLat` from `trace.ts` (using `calibration.json`). The result is a draft FeatureCollection.
+2. **Seeds:** `seeds.json` has one entry per domain id (the PRD legend slugs) and per unlabelled land area (`unclaimed-<n>`):
+   - `seeds`: reference pixels `[x, y]` inside the area. Edge-split domains (`domain-of-apocalypse`, `limbo`, `the-deadlands`) get one seed per map edge; a domain with differently coloured patches (Weirdworld's red stripe) gets one seed per patch.
+   - `tolerance`: CIE76 delta E from the region's mean colour (raise it for areas washed out by the white beam, e.g. `higher-avalon`, `manhattan`).
+   - `kind`: `region`, `unclaimed`, or `wall`. A wall seed sits on the stroke (`the-shield`); its tolerance is the delta E from the stroke colour.
+   - `scale`: the downsampling factor for the masks (2 = half resolution).
+3. **Extract:** `npm run trace -- extract <id|--all> [--out <path>]` writes a draft RFC 7946 FeatureCollection (`Feature.id` = seed id, `properties.kind`) to stdout or `--out`, and a per-feature summary to stderr. Write drafts outside the repo (e.g. your temp folder); the tool refuses `public/` and `src/`. Every seed runs even for a single id, because the regions compete for pixels. When piping stdout, use `npm run -s trace -- extract ...` so npm's banner stays out of the JSON.
+   - **Wall:** followed column by column along the stroke colour from its seed to the map edges; a `LineString`.
+   - **Classify:** the image is box-downsampled, then each pixel is water (saturated cyan-blue, opened so the thin cyan grid lines on land drop out and closed so grid lines over water join it), grid (light grey lines, labels, thin bright ridges), barrier (dark borders, the wall band) or land.
+   - **Grow:** colours are blurred over land pixels only, in CIE Lab, so grid pixels take the colour of the land around them. All seeds grow at once, cheapest pixel first. Pixels within `tolerance` refine a seed's mean colour; growth continues up to 2.5 x `tolerance` so texture and shading go to the most similar neighbour. Water and barriers stop it.
+   - **Fill and clean:** leftover borders and shaded pixels go to the nearest region (crossing at most 6 grid or barrier pixels in a row); each region is opened (5 x 5) to drop thin leaks, only components holding a seed survive, and holes a single region encloses are filled.
+   - **Outline:** `d3-contour` traces each mask; pixels map through `pixelToLonLat` (points within 8 px of the oval outline snap to lon ±180); rings are simplified to 0.1° and wound counter-clockwise (holes clockwise). Several parts give a `MultiPolygon`, so edge-split domains come out as one part per edge.
+   - **Summary flags:** `CHECK` marks regions with more parts than seeds or under 4000 full-resolution pixels.
 4. **Hand-check in [geojson.io](https://geojson.io):**
    - Load the draft and fix the borders by eye against the reference.
    - Split antimeridian and edge-cut domains into MultiPolygons.
@@ -77,8 +87,11 @@ Use it through `readCalibration()`, `pixelToLonLat(cal, [x, y])` and `lonLatToPi
 
 | File | Purpose |
 | --- | --- |
-| `trace.ts` | CLI entry. Also exports `lonLatToPixel` / `pixelToLonLat` / `readCalibration` |
+| `trace.ts` | CLI entry (`calibrate`, `extract`). Also exports `lonLatToPixel` / `pixelToLonLat` / `readCalibration` and the extraction core (`extractFeatures`, `traceWall`) |
 | `calibration.json` | Output of `calibrate`: the correction mesh, its checks, the crossings, and diagnostic projection fits |
+| `seeds.json` | Seed pixels, colour tolerance and kind for every domain, unclaimed area and the wall (input of `extract`) |
+| `trace.test.ts` | Unit tests for the extraction core on small synthetic images (never the reference) |
+| `image-data.d.ts` | Declares the DOM `ImageData` subset that `@types/d3-array` (pulled in by `@types/d3-contour`) names, since `tsconfig.node.json` has no DOM lib |
 | `d3-geo-projection.d.ts` | Minimal local typings for the functions used from `d3-geo-projection`, which ships no types |
 | `README.md` | This workflow |
 
@@ -90,3 +103,12 @@ Use it through `readCalibration()`, `pixelToLonLat(cal, [x, y])` and `lonLatToPi
   - meridians converge more strongly towards the top than towards the bottom.
 - **Projection fits:** the best standard projection fit is about 20 px RMS (about 100 px max). That is why the mesh is the calibration.
 - **Mesh:** 420 crossings (348 tracked, 72 snapped). Leave-one-out 2.31 px RMS (17.6 px max, at sparse high-latitude and edge-adjacent crossings). The round-trip error is at the 1e-12 px level.
+
+## Extraction findings (seeds as of M2-02)
+
+`extract --all` emits 42 features: 40 regions (three of them edge-split MultiPolygons), the wall and `unclaimed-1`. Check these by hand first:
+
+- **`unclaimed-1` (unlabelled land west of the compass):** its border with `domain-of-apocalypse` lies under the white beam from the Manhattan inset, where no border is drawn. The beam-lit salmon strip between it and western `limbo` also goes to `unclaimed-1`, but it is probably Limbo.
+- **Beam-washed areas:** `higher-avalon`, `manhattan`, and the western edges of `domain-of-apocalypse` and `limbo` are lightened by the beam. Their outlines there are the weakest.
+- **Tiny domains** (`spider-island`, `marville`, `the-eye-of-agamotto`, `manhattan`, `hala-field`) and the small `westchester`: the outlines are only a few vertices at 0.1°, and the label arrows are not part of them.
+- **`the-shield`:** a LineString along the stroke centre, from the west edge to the east edge (lon ±180).
