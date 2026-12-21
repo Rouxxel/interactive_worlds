@@ -7,6 +7,7 @@ import { usePlanetData } from "../../App.tsx";
 import { appStore, useAppState } from "../../state/store.ts";
 import type { AppState, AppStore } from "../../state/store.ts";
 import { useSelectionPulse } from "../../ui/selectionPulse.ts";
+import { LIST_OPEN_QUERY } from "../../ui/DomainList.tsx";
 import { DRAWER_QUERY, SHEET_COLLAPSED } from "../../ui/Inspector.tsx";
 import Tooltip from "../../ui/Tooltip.tsx";
 import { DomainHighlights, DomainLabels, DomainPaths, WallPaths } from "./DomainPaths.tsx";
@@ -15,6 +16,7 @@ import {
   applyLayerTransform,
   bindZoom,
   createMapProjection,
+  mapInsets,
   placeAnchors,
   prefersReducedMotion,
   visibleArea,
@@ -61,6 +63,11 @@ function inspectorLayout(): "drawer" | "sheet" {
   return typeof window.matchMedia === "function" && window.matchMedia(DRAWER_QUERY).matches ? "drawer" : "sheet";
 }
 
+/** The domain list starts open at ≥ 1024 px (jsdom: closed), so the map needs room to pan clear of it. */
+function listOpensByDefault(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia(LIST_OPEN_QUERY).matches;
+}
+
 /** The domain id under an event target: a region path, the Shield's hit stroke or a tiny marker. */
 function domainIdOf(target: EventTarget | null): string | null {
   if (!(target instanceof Element)) return null;
@@ -98,7 +105,10 @@ export default function MapView({ store = appStore }: MapViewProps) {
   const [zoomedIn, setZoomedIn] = useState(false);
   const pulse = useSelectionPulse(selectedId);
 
-  const projection = useMemo(() => createMapProjection(size), [size]);
+  // The header floats over the map's top and the list over its left: fit below the one, pan clear of both.
+  // Re-read on every resize, since crossing 1024 px changes whether the list opens by default.
+  const insets = useMemo(() => (size.width > 0 ? mapInsets(listOpensByDefault()) : mapInsets(false)), [size]);
+  const projection = useMemo(() => createMapProjection(size, insets.top), [size, insets]);
   const geometry = useMemo(() => {
     const path = geoPath(projection).digits(2);
     const shapes: MapShape[] = [];
@@ -136,13 +146,13 @@ export default function MapView({ store = appStore }: MapViewProps) {
   useEffect(() => {
     const container = containerRef.current;
     if (container === null) return;
-    const controller = bindZoom(container, size, applyTransform);
+    const controller = bindZoom(container, size, applyTransform, insets);
     zoomRef.current = controller;
     return () => {
       controller.destroy();
       zoomRef.current = null;
     };
-  }, [size, applyTransform]);
+  }, [size, insets, applyTransform]);
 
   // Pan to the selection (AESTHETICS §6: 600 ms, instant under reduced motion), including a deep link at mount.
   // A selection opens the inspector, so the map is seen through the part it leaves visible and the
