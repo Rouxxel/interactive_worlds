@@ -75,6 +75,13 @@ No Battleworld-specific values: the shared spec §4 applies as written (its hard
 ## 5. Component Style
 No Battleworld-specific values beyond the tokens above: the shared spec §5 applies (title bars and the active view-toggle segment are filled red `accent`; the `Capital` tag uses a red `accent` border). **Imagery:** no Marvel art, no photos; the map recreation is the only visual.
 
+**Overlay panel** (planned: S-05; Battleworld values for the shared spec §5 component, first used by the Manhattan district map):
+- backdrop: `bg` `#0a0a0a` at 70 % opacity (`#0a0a0ab3`), flat, no blur and no vignette;
+- breadcrumb: `BATTLEWORLD › MANHATTAN` in Rajdhani display-sm uppercase, `BATTLEWORLD` in `text-muted`, `MANHATTAN` in `text`;
+- district title bar: filled red `accent` with white `text-on-accent`, exactly like the domain infobox; the active SURFACE / BELOW segment is filled red like the active view-toggle segment;
+- corner brackets: 8 px `text-muted` L-strokes, as on the other panels;
+- district fills come from the §2 domain palette neighbouring districts within a layer differ, and none is in the red band (checked by the sub-map integrity suite, planned: S-02); the ghosted surface outline on the BELOW layer is dashed `text-muted` (`#9a9a9a`) at 40 % opacity.
+
 ## 6. Motion & Interaction
 The shared spec §6 applies. Battleworld's boot sequence types `ACQUIRING BATTLEWORLD…` and `DOMAINS: 41` (today hard-coded in `src/ui/LoadingState.tsx`; (planned: F-15) the first line comes from `world.json` `bootLine`, the count from the data).
 

@@ -25,7 +25,7 @@ It is for comics fans and curious visitors who want to understand Battleworld's 
 - **Loading state:** A skeleton or spinner shows until data and the first frame are ready. A failed data load shows an inline error with a retry button.
 - **v1 domain set — all 41 legend domains** *(suggested; ids are kebab-case slugs)*:
   1 `greenland`, 2 `dystopia`, 3 `domain-of-apocalypse`, 4 `egyptia`, 5 `technopolis`, 6 `valley-of-doom`, 7 `spider-island`, 8 `the-regency`, 9 `king-james-england`, 10 `weirdworld`, 11 `kun-lun`, 12 `utopolis`, 13 `new-mars`, 14 `doomgard`, 15 `higher-avalon`, 16 `arachnia`, 17 `marville`, 18 `the-eye-of-agamotto`, 19 `doomstadt`, 20 `manhattan`, 21 `the-city`, 22 `the-warzone`, 23 `new-quack-city`, 24 `the-far-east`, 25 `valley-of-flame`, 26 `the-hydra-empire`, 27 `2099`, 28 `hala-field`, 29 `the-monarchy-of-m`, 30 `sentinel-territories`, 31 `the-wastelands`, 32 `mutopia`, 33 `westchester`, 34 `killville`, 35 `arcadia`, 36 `bar-sinister`, 37 `limbo`, 38 `the-deadlands`, 39 `perfection`, 40 `new-xandar`, 41 `the-shield`.
-  Manhattan's inset sub-locations (Attilan, Manhattan Earth-616, Manhattan Earth-1610, Monster Metropolis) are `notableLocations` of `manhattan`, not separate domains.
+  Manhattan's inset sub-locations (Attilan, Manhattan Earth-616, Manhattan Earth-1610, Monster Metropolis) are `notableLocations` of `manhattan`, not separate domains. Since the "Delta: Sub-maps" (below) they are also the four districts of Manhattan's sub-map (planned: S-04), which still keeps them out of the domain set.
 - **Lore content:** Summaries are original prose, 40–120 words each. No text is copied from Marvel publications or wikis. Every entry carries `loreStatus: "unverified"` until the user reviews it and flips it to `"verified"`.
 
 ## 3. Explicit Non-Goals (Out of Scope)
@@ -39,6 +39,7 @@ It is for comics fans and curious visitors who want to understand Battleworld's 
 - **Future direction (not v1, recorded so v1 doesn't block it):**
   - Additional fictional worlds (e.g. Strangereal, Azeroth, Toril) as new world packs under `public/data/<slug>/`. The groundwork is the "Delta: Multi-world readiness" below: adding a world is data + one registry line + an optional theme, and the world switcher (hidden while only one world is registered) appears automatically with the second world.
   - **Per-universe UI themes:** each world's UI takes on the character of its universe. Battleworld's war-room tactical display is the first such theme. Every visual value is a CSS custom property; per the delta below each world gets `src/themes/<theme>.css` scoped by `[data-world="<slug>"]` and a theme spec `documentation/specs/worlds/<slug>/AESTHETICS.md`, so a new theme is a token swap.
+  - **More sub-maps:** the "Delta: Sub-maps" (below) builds the generic district-map capability and ships only Manhattan, the one domain the reference subdivides. The user's lore notes list further sub-regions that are candidate sub-maps: Utopolis (12A Supremia Province, 12B Shadow Province, 12C Europix), Doomstadt (19A The Killiseum, 19B Norseheim, below ground), The City (21A Forest Hills, 21B Holy Wood, 21C Mondo City, 21D Yinsen City) and The Warzone (22A The Iron, 22B The Blue, 22C The Divide). Each needs a reference image of its own before it can be traced, and is then added through data only.
   - An optional relief/texture layer toggle.
   - Read-only community lore links, and in the far future moderated community annotations.
 
@@ -105,3 +106,62 @@ It must **never** change views, UI components, the store, the loader, the schema
 - No runtime world discovery: a world exists only if it is listed in `src/worlds/registry.ts`.
 - Reference images stay local-only in `documentation/references/` and are never committed or shipped, for every world; lore stays original prose with `loreStatus: "unverified"` until reviewed.
 - The Global Success Criteria (§4) apply per world; Battleworld's 41 domains and the app-wide bundle budgets are unchanged.
+
+## Delta: Sub-maps
+
+> Status: **APPROVED by the user (2026-12-21)** (source plan `.factory/PRD-submaps.md`). Specified by S-01; built by S-02…S-07 (GitHub #108–#114). Items not built yet are marked "(planned: S-0x)". Contracts: ARCHITECTURE §6 "Sub-maps"; visuals: the "Overlay panel" component in AESTHETICS §5.
+
+### Goal
+Some domains are subdivided. Manhattan (#20) is made of four districts in the reference's inset. A domain with a sub-map gets an **"OPEN DISTRICT MAP"** action. It opens a flat 2D map of only that domain, with its districts selectable and described. The capability is **generic and data-driven**: any world, any domain, added through data only, with no change to views, UI components, the store, the loader, the schema or the tests.
+
+### User decisions (2026-12-21)
+- **Presentation:** an **overlay panel** over the current view, which is dimmed behind it. Closing returns to the same view, camera and selection. On phones it is a full-screen sheet.
+- **Below-ground districts:** **layers** with a SURFACE / BELOW toggle. For Manhattan:
+  - SURFACE = New Attilan, Manhattan Earth-616, Manhattan Earth-1610;
+  - BELOW = Monster Metropolis, drawn under the Earth-616 footprint with the surface outline ghosted.
+- **District entries:** each district gets its **own entry**: name, source universe, an original 40–120-word summary and `loreStatus: "unverified"`. No text is copied from Marvel publications or wikis.
+- **Scope:** build the generic capability now. The reference subdivides only Manhattan, so Manhattan is the only sub-map shipped (planned: S-04). Others are added later through data, following the guide (planned: S-07).
+
+### Data (planned: S-02)
+- `domains.json`: an optional `submap: true` on a domain. It is set exactly when the domain's sub-map folder exists.
+- `public/data/<world>/submaps/<domain-id>/submap.json`: the domain id, the sub-map name, its **layers** (`id`, `name`; the first layer is the default) and its **districts** (`id`, `name`, `layer`, optional `universe`, `summary`, optional `tags`, `color`, `loreStatus`, optional `tiny`).
+- `public/data/<world>/submaps/<domain-id>/map.geojson`: **planar** geometry, not lat/lon: unitless x/y in a 0–1000 box with y pointing down. One feature per district (id = district id), plus an optional `outline` feature per layer. Rendered with d3 `geoIdentity().reflectY(false)` fitted to the panel.
+- Loaded lazily the first time a sub-map opens (`loadSubmap(world, domainId)`), validated with `zod/mini` schemas.
+- Integrity, for every world and every sub-map: district ids are unique and match the features; every district's layer exists; districts don't overlap within a layer; neighbouring districts within a layer have different colours; colours follow the world's theme palette with red (the `accent` band) reserved; the domain has `submap: true` exactly when the folder exists; a `tiny` district is under 2 % of its layer's area.
+
+### Authoring (planned: S-03)
+- `npm run trace -- extract --world <slug> --submap <domain-id>` uses a crop rectangle, layers and seeds from `tools/trace/worlds/<slug>/submaps/<domain-id>.json`. It works in planar pixel coordinates scaled to 0–1000, so no calibration is needed, and writes a draft `map.geojson` for hand correction.
+- For Manhattan the crop is the reference's bottom-left inset; the BELOW layer comes from the hanging cavern (d). The reference JPEG is still never committed or shipped.
+
+### Flows (planned: S-05)
+- **Open:** select a domain that has a sub-map (Manhattan) by click, search, list or deep link. The inspector shows an **"OPEN DISTRICT MAP"** button under its title bar: at least 44×44 CSS px, keyboard reachable, and also reachable when the domain was selected through its tiny-domain marker. Activating it opens the overlay.
+- **Overlay (`SubmapOverlay`, a lazy chunk reusing d3-geo):**
+  - desktop: a framed panel of about 80 vw × 80 vh with corner brackets over a dimmed backdrop; phones: a full-screen sheet;
+  - header: a breadcrumb `<WORLD> › <DOMAIN>` (Manhattan: `BATTLEWORLD › MANHATTAN`), a SURFACE / BELOW segmented toggle (only when the sub-map has more than one layer) and a close button;
+  - districts are filled with their colours; hovering shows the name; clicking selects (red outline; red is only for selection);
+  - tiny districts (New Attilan) get the same 44×44 label-marker treatment as tiny domains;
+  - a side info pane (at the bottom on phones): district name bar, universe, summary and the "unverified" notice;
+  - a district list for keyboard and screen-reader users;
+  - zoom `+` / `−` buttons at the bottom right reuse `ZoomControls`.
+- **Close:** Esc or the close button closes the overlay and returns focus to the button that opened it. The view, camera and domain selection behind it are unchanged. While open, focus is trapped in the overlay (`role="dialog"`, `aria-modal="true"`).
+- **Reduced motion:** no open/close animation.
+
+### URL (planned: S-06)
+- `?domain=manhattan&submap=1` opens the overlay.
+- `&district=<id>` selects a district (and implies `submap=1`); `&layer=<id>` picks a layer (e.g. `&layer=below`); the default layer is omitted.
+- Closing removes `submap`, `district` and `layer`. Updates use `history.replaceState` only, as elsewhere; an unknown district or layer is dropped silently, and so is `submap` on a domain without a sub-map.
+
+### Acceptance
+- Selecting Manhattan → OPEN DISTRICT MAP → the overlay shows the 3 surface districts. BELOW shows Monster Metropolis under a ghosted Earth-616 outline.
+- Every district is reachable by click, by the list and by keyboard, and its entry shows.
+- Deep links restore the overlay, the layer and the district. Esc closes the overlay and restores focus.
+- Works at 1440×900, 1024×441 and 375×812.
+- Lighthouse Accessibility stays ≥ 0.95 with the overlay open. Budgets: the overlay chunk is ≤ 15 KB gzip, and the app shell grows by ≤ 2 KB.
+- The adding-a-world guide gains an "Adding a sub-map" section, dry-run tested with a fixture sub-map (planned: S-07).
+
+### Non-goals
+- 3D sub-maps. A sub-map is always 2D, because it is a portion of the planet, not a globe.
+- Sub-maps nested inside sub-maps.
+- District borders on the main globe or map: the main views keep showing Manhattan as one tiny domain.
+- Districts as domains: they never appear in `domains.json`, the domain list, search or `?domain=`, and Battleworld's legend stays 41 domains.
+- Sub-maps other than Manhattan in this delta (see "Future direction" in §3).

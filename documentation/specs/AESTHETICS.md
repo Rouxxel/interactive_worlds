@@ -85,6 +85,19 @@ Three type roles; each theme names the families in its spec §3 (self-hosted onl
 - **Unverified lore badge:** a mono chip `UNVERIFIED INTEL` in `text-muted` with a dashed border.
 - **View toggle:** a 2-segment control `[ GLOBE | MAP ]`; the active segment is filled `accent` with `text-on-accent`.
 - **World switcher** (planned: F-19): renders nothing while only one world is registered. With 2+ worlds it is a compact menu button in the header showing the current world `name`, styled like the other chrome buttons, keyboard-operable (menu-button pattern) with ≥ 44 px targets.
+- **Overlay panel** (planned: S-05; the sub-map district map, PRD "Delta: Sub-maps", ARCHITECTURE §6.6): a modal panel over the current view, which stays mounted and unchanged behind it.
+  - **Dialog:** `role="dialog"`, `aria-modal="true"`, labelled by the breadcrumb. Focus moves into the panel on open and is trapped there while it is open; Esc and the close button close it and return focus to the button that opened it (the inspector's "OPEN DISTRICT MAP" after a deep link).
+  - **Backdrop:** a full-viewport dim over the view and the chrome, `bg` at the theme's backdrop opacity (theme spec §5; default 70 %). Flat colour only: no blur, no gradient.
+  - **Frame (≥ 768 px):** a `surface` panel of about 80 vw × 80 vh, centred, 1 px `border`, radius `0`, with the §4 corner brackets. No shadow.
+  - **Phone sheet (< 768 px):** the panel becomes a full-screen sheet (100 vw × 100 dvh), still with its header and close button; no brackets needed at the screen edge.
+  - **Header bar:** one row, 48 px, `surface` with a 1 px `border` rule below:
+    - left: the **breadcrumb** `<WORLD> › <DOMAIN>` (e.g. `BATTLEWORLD › MANHATTAN`) in display-sm uppercase, the world part `text-muted`, the domain part `text`; the `›` separator is `aria-hidden`;
+    - centre or right: the **layer toggle**, a segmented control like the view toggle (`[ SURFACE | BELOW ]`), only when the sub-map has more than one layer; the active segment is filled `accent` with `text-on-accent`; it uses the same ARIA pattern as the view toggle, with ≥ 44 px targets;
+    - far right: the **close button**, an icon button (Lucide `x`) with `aria-label="Close district map"`, ≥ 44×44.
+  - **Map area:** the planar map on a `water` background, with no graticule (a sub-map has no lat/lon). Districts use the §2 map states (fill from `District.color`, 1 px `domain-border`, hover wash with a name tooltip, selected `accent-dim` + 2 px `accent` border); red stays for selection only. Tiny districts get the 44×44 label marker. Zoom `+` / `−` (the shared zoom controls) sit at the bottom right of the map area.
+  - **Ghosted lower-layer outline:** on a non-default layer (e.g. BELOW), the default layer's footprint is drawn underneath as a 1 px dashed `text-muted` line at 40 % opacity, with no fill and no pointer events, so it reads as context, never as a selectable district.
+  - **District pane:** a right-hand pane, 320 px, inside the frame (≥ 768 px); a bottom pane, up to 45 % of the sheet height and scrollable, on phones. It reuses the infobox style: a title bar (`accent` background, `text-on-accent`, uppercase district name), a label/value row for Source universe, tags as chips when present, the summary as body prose (65 ch max) and the `UNVERIFIED INTEL` badge while `loreStatus` is `"unverified"`. With nothing selected it shows the mono line `SELECT A DISTRICT`.
+  - **District list:** a compact list (label rows, like the domain list) of the active layer's districts inside the pane, keyboard-operable, which selects exactly like a click; every district is reachable without the SVG.
 - **Icons:** Lucide-style line icons, 1.5 px stroke, 16 px *(suggested; inline SVG, no icon font)*.
 - **Imagery:** none. No franchise art, no photos; the map recreation is the only visual.
 
@@ -100,6 +113,8 @@ Allowed effects, each with a purpose. Everything else is static.
 | Hover highlight | 120 ms `ease-out` tone/border change |
 | Panel open/close (drawer/sheet) | 200 ms `ease-out` slide plus fade |
 | View toggle crossfade | 250 ms opacity crossfade between globe and map |
+| Overlay panel open/close (planned: S-05) | 200 ms `ease-out`: the backdrop fades in, the panel fades in and scales from 0.98 to 1 (the phone sheet slides up instead); reversed on close |
+| Sub-map layer switch (planned: S-05) | 150 ms opacity crossfade between layers |
 | Boot sequence (loading state) | mono status lines typed in (the world's boot line, e.g. `ACQUIRING BATTLEWORLD…`, then `DOMAINS: <n>`), ≤ 1.2 s, skipped as soon as data is ready. (planned: F-15) The boot line comes from `world.json` `bootLine`; before the manifest is known it is the generic `ACQUIRING WORLD…` |
 | Scanline overlay | static 2 px horizontal lines at 3 % opacity over the canvas only; does not animate |
 | Graticule | static 15° lat/lon grid on globe and map in `graticule` |
@@ -110,6 +125,7 @@ Allowed effects, each with a purpose. Everything else is static.
   - no toasts in v1.
 - **`prefers-reduced-motion: reduce`:**
   - no auto-rotate, no pulse, no boot typing, no crossfade;
+  - the overlay panel opens and closes with no animation, and layer switches are instant;
   - camera and pan moves become instant;
   - hover changes stay.
 
@@ -120,6 +136,7 @@ Allowed effects, each with a purpose. Everything else is static.
   - ≥ 768 px: right drawer, 400 px wide, full height under the header;
   - < 768 px: bottom sheet, 60 % viewport height, draggable to 90 %.
 - **Domain list:** a left collapsible panel, 280 px, closed by default on < 1024 px.
+- **Overlay panel** (planned: S-05): sits above the view, the header, the inspector and the domain list. About 80 vw × 80 vh centred at ≥ 768 px; a full-screen sheet below 768 px. Its district pane is on the right at ≥ 768 px and at the bottom below. It must work at 1440×900, 1024×441 (short landscape: the pane scrolls, the map keeps at least half the panel height) and 375×812.
 - **Breakpoints that matter:** 768 px (drawer vs sheet) and 1024 px (list open by default). Test widths are 375, 768 and 1440.
 - Lore column max width is 65 ch inside the inspector. Text is left-aligned, never centered, except the boot sequence.
 
