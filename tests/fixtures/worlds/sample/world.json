@@ -1,0 +1,11 @@
+{
+  "slug": "sample",
+  "name": "Sample World",
+  "title": "INTERACTIVE WORLDS // SAMPLE WORLD",
+  "bootLine": "ACQUIRING SAMPLE WORLD…",
+  "universe": "Test fixture (original, synthetic)",
+  "legendSize": 4,
+  "defaultView": "map",
+  "theme": "battleworld",
+  "credits": "Synthetic test fixture. Every name and shape in this pack is original and exists only to exercise the world data layer in tests."
+}
