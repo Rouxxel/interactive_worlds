@@ -1,0 +1,29 @@
+{
+  "note": "Manhattan inset in documentation/references/battleworld.jpeg. Crop, seeds and masks are reference-image pixels. SURFACE: c = Manhattan Earth-1610 (yellow), b = Manhattan Earth-616 (red), a = New Attilan (pale islet). BELOW: d = Monster Metropolis.",
+  "domainId": "manhattan",
+  "crop": { "x": 14, "y": 1574, "width": 647, "height": 497 },
+  "layers": [
+    {
+      "id": "surface",
+      "seeds": {
+        "manhattan-1610": { "x": 228, "y": 1670, "tolerance": 20 },
+        "manhattan-616": { "x": 458, "y": 1705, "tolerance": 20 },
+        "new-attilan": { "x": 394, "y": 1763, "tolerance": 16 }
+      }
+    },
+    {
+      "id": "below",
+      "seeds": {
+        "monster-metropolis": { "x": 413, "y": 1920, "tolerance": 6 }
+      }
+    }
+  ],
+  "masks": [
+    { "note": "label c over Manhattan Earth-1610", "polygon": [[263, 1661], [293, 1661], [293, 1692], [263, 1692]] },
+    { "note": "label b over Manhattan Earth-616", "polygon": [[412, 1701], [443, 1701], [443, 1733], [412, 1733]] },
+    { "note": "arrowhead a pointing at New Attilan", "polygon": [[428, 1763], [449, 1753], [449, 1773]] },
+    { "note": "interior arrow shaft a", "polygon": [[447, 1759], [545, 1759], [545, 1768], [447, 1768]] },
+    { "note": "label a", "polygon": [[583, 1767], [617, 1767], [617, 1780], [583, 1780]] },
+    { "note": "label d pointing at Monster Metropolis", "polygon": [[538, 1971], [565, 1963], [575, 1999], [545, 2003]] }
+  ]
+}

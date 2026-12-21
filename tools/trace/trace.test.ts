@@ -4,11 +4,16 @@ import { crc32, deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_WORLD,
+  cropImage,
   decodePng,
   extractFeatures,
+  extractSubmapFeatures,
   findReference,
+  parseExtractArgs,
   parseSeeds,
+  parseSubmapConfig,
   parseWorldArgs,
+  planarPixelMapping,
   ringArea,
   simplifyLine,
   traceWall,
@@ -18,6 +23,7 @@ import {
   type Point,
   type RgbaImage,
   type SeedEntry,
+  type SubmapConfig,
 } from "./trace.ts";
 
 type Rgb = [number, number, number];
@@ -66,6 +72,29 @@ function labelsIn(result: ReturnType<typeof extractFeatures>, x0: number, x1: nu
   const out: number[] = [];
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) out.push(labelAt(result, x, y));
   return out;
+}
+
+/** Every [x, y] position nested in a Polygon or MultiPolygon coordinates array. */
+function positionTuples(value: unknown): Point[] {
+  if (!Array.isArray(value)) return [];
+  if (value.length === 2 && typeof value[0] === "number" && typeof value[1] === "number") return [value as Point];
+  return value.flatMap((entry) => positionTuples(entry));
+}
+
+function ringContains([px, py]: Point, ring: number[][]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** Point-in-polygon test for one planar Polygon coordinate array, holes excluded. */
+function polygonContains(point: Point, polygon: number[][][]): boolean {
+  if (!ringContains(point, polygon[0])) return false;
+  return !polygon.slice(1).some((hole) => ringContains(point, hole));
 }
 
 describe("extractFeatures", () => {
@@ -310,10 +339,11 @@ describe("worldPaths / findReference", () => {
   const root = resolve("/repo");
   const paths = worldPaths("new-world", root);
 
-  it("puts calibration and seeds in tools/trace/worlds/<slug>/", () => {
+  it("puts calibration, seeds and sub-map configs in tools/trace/worlds/<slug>/", () => {
     expect(paths.dir).toBe(resolve(root, "tools/trace/worlds/new-world"));
     expect(paths.calibration).toBe(resolve(root, "tools/trace/worlds/new-world/calibration.json"));
     expect(paths.seeds).toBe(resolve(root, "tools/trace/worlds/new-world/seeds.json"));
+    expect(paths.submaps).toBe(resolve(root, "tools/trace/worlds/new-world/submaps"));
   });
 
   it("looks for the reference as jpeg, then jpg, then png", () => {
@@ -328,6 +358,218 @@ describe("worldPaths / findReference", () => {
     expect(findReference(paths, (p) => p === png)).toBe(png);
     expect(findReference(paths, (p) => p === jpeg || p === png)).toBe(jpeg);
     expect(findReference(paths, () => false)).toBeNull();
+  });
+});
+
+describe("parseExtractArgs", () => {
+  it("parses a sub-map extraction with --out", () => {
+    expect(parseExtractArgs(["--submap", "manhattan", "--out", "draft.geojson"])).toEqual({
+      all: false,
+      id: undefined,
+      submap: "manhattan",
+      out: "draft.geojson",
+    });
+    expect(parseExtractArgs(["--submap=manhattan", "--out=draft.geojson"])).toMatchObject({
+      submap: "manhattan",
+      out: "draft.geojson",
+    });
+  });
+
+  it("still parses a single id and --all", () => {
+    expect(parseExtractArgs(["doomstadt"])).toMatchObject({ all: false, id: "doomstadt" });
+    expect(parseExtractArgs(["--all"])).toMatchObject({ all: true });
+  });
+
+  it.each([
+    ["a missing sub-map id", ["--submap"], /needs a domain id/],
+    ["an invalid sub-map id", ["--submap", "../manhattan"], /invalid slug/],
+    ["conflicting modes", ["--all", "--submap", "manhattan"], /exactly one/],
+    ["two positional ids", ["doomstadt", "manhattan"], /exactly one/],
+    ["a missing output path", ["--all", "--out"], /needs a path/],
+    ["an unknown option", ["--all", "--wat"], /unknown extract option/],
+  ])("rejects %s", (_, argv, message) => {
+    const result = parseExtractArgs(argv);
+    expect("error" in result && result.error).toMatch(message);
+  });
+});
+
+describe("sub-map config, crop and planar mapping", () => {
+  const validConfig: SubmapConfig = {
+    domainId: "manhattan",
+    crop: { x: 10, y: 20, width: 200, height: 100 },
+    layers: [
+      {
+        id: "surface",
+        seeds: {
+          west: { x: 30, y: 40, tolerance: 10 },
+          east: { x: 150, y: 40, tolerance: 10 },
+        },
+      },
+      { id: "below", seeds: { cave: { x: 80, y: 90, tolerance: 8 } } },
+    ],
+    masks: [{ note: "test arrow", polygon: [[10, 20], [30, 20], [30, 30]] }],
+  };
+
+  it("accepts the ARCHITECTURE §6.8 config shape", () => {
+    const parsed = parseSubmapConfig(validConfig);
+    expect(parsed.domainId).toBe("manhattan");
+    expect(parsed.layers.map((layer) => layer.id)).toEqual(["surface", "below"]);
+  });
+
+  it.each([
+    ["a bad crop", { ...validConfig, crop: { x: -1, y: 20, width: 200, height: 100 } }, /crop x\/y/],
+    ["no layers", { ...validConfig, layers: [] }, /layers/],
+    ["a duplicate district", {
+      ...validConfig,
+      layers: [validConfig.layers[0], { id: "below", seeds: { west: { x: 80, y: 90, tolerance: 8 } } }],
+    }, /duplicate district/],
+    ["a bad tolerance", {
+      ...validConfig,
+      layers: [{ id: "surface", seeds: { west: { x: 30, y: 40, tolerance: 0 } } }],
+    }, /tolerance/],
+    ["a malformed mask", { ...validConfig, masks: [{ polygon: [[10, 20], [30, 20]] }] }, /masks\[0\]/],
+  ])("rejects %s", (_, value, message) => {
+    expect(() => parseSubmapConfig(value)).toThrow(message);
+  });
+
+  it("copies exactly the configured crop rectangle", () => {
+    const img = paint(4, 3, (x, y) => [x * 40, y * 80, 10]);
+    const cropped = cropImage(img, { x: 1, y: 1, width: 2, height: 2 });
+    expect([cropped.width, cropped.height]).toEqual([2, 2]);
+    expect(Array.from({ length: 8 }, (_, i) => cropped.data[i])).toEqual([40, 80, 10, 255, 80, 80, 10, 255]);
+    expect(() => cropImage(img, { x: 3, y: 1, width: 2, height: 1 })).toThrow(/outside the reference/);
+  });
+
+  it("scales the longer crop side to 1000 and keeps y pointing down", () => {
+    const wide = planarPixelMapping({ x: 10, y: 20, width: 200, height: 100 });
+    expect(wide([0, 0])).toEqual([0, 0]);
+    expect(wide([200, 100])).toEqual([1000, 500]);
+    expect(wide([20, 40])).toEqual([100, 200]);
+
+    const tall = planarPixelMapping({ x: 0, y: 0, width: 200, height: 400 });
+    expect(tall([200, 400])).toEqual([500, 1000]);
+  });
+});
+
+describe("extractSubmapFeatures", () => {
+  const crop = { x: 50, y: 40, width: 200, height: 100 };
+  const img = paint(300, 200, (x, y) => {
+    const xx = x - crop.x;
+    const yy = y - crop.y;
+    if (xx >= 20 && xx < 95 && yy >= 20 && yy < 80) {
+      if (xx >= 30 && xx < 80 && yy >= 45 && yy < 50) return GREY; // label/arrow art across the west district
+      return RED;
+    }
+    if (xx >= 95 && xx < 105 && yy >= 20 && yy < 80) return BLACK;
+    if (xx >= 105 && xx < 180 && yy >= 20 && yy < 80) return GREEN;
+    return WATER;
+  });
+  const config: SubmapConfig = {
+    domainId: "test-domain",
+    crop,
+    layers: [
+      {
+        id: "surface",
+        seeds: {
+          west: { x: crop.x + 50, y: crop.y + 50, tolerance: 14 },
+          east: { x: crop.x + 150, y: crop.y + 50, tolerance: 14 },
+        },
+      },
+    ],
+    masks: [
+      {
+        note: "grey arrow in reference pixels",
+        polygon: [
+          [crop.x + 25, crop.y + 40],
+          [crop.x + 85, crop.y + 40],
+          [crop.x + 85, crop.y + 55],
+          [crop.x + 25, crop.y + 55],
+        ],
+      },
+    ],
+  };
+
+  it("writes district features and a layer outline in planar crop coordinates", () => {
+    const { collection } = extractSubmapFeatures(img, config);
+    expect(collection.features.map((feature) => [feature.id, feature.properties.kind, feature.properties.layer])).toEqual([
+      ["west", "district", "surface"],
+      ["east", "district", "surface"],
+      ["outline-surface", "outline", "surface"],
+    ]);
+    const outline = collection.features[2];
+    expect(outline.geometry.type).toBe("Polygon");
+    expect(outline.geometry.coordinates).toHaveLength(1); // the internal black border is not a hole or split
+    const west = collection.features[0];
+    const westPoints = positionTuples(west.geometry.coordinates);
+    const xs = westPoints.map(([x]) => x);
+    const ys = westPoints.map(([, y]) => y);
+    // The crop is 200x100 px, so planar units are 5 per pixel: x spans 0-1000, y only 0-500.
+    expect(Math.min(...xs)).toBeGreaterThan(80);
+    expect(Math.min(...xs)).toBeLessThan(120);
+    expect(Math.max(...xs)).toBeGreaterThan(430);
+    expect(Math.max(...xs)).toBeLessThan(530);
+    expect(Math.min(...ys)).toBeGreaterThan(80);
+    expect(Math.max(...ys)).toBeLessThan(410);
+    for (const feature of collection.features) {
+      for (const [x, y] of positionTuples(feature.geometry.coordinates)) {
+        expect(x).toBeGreaterThanOrEqual(0);
+        expect(x).toBeLessThanOrEqual(1000);
+        expect(y).toBeGreaterThanOrEqual(0);
+        expect(y).toBeLessThanOrEqual(500);
+      }
+    }
+  });
+
+  it("inpaints a masked arrow inside a district while leaving its exterior in water", () => {
+    const crossed = paint(100, 60, (x, y) => {
+      if (x >= 10 && x < 60 && y >= 10 && y < 50) {
+        if (x >= 40 && y >= 28 && y < 33) return y === 30 ? GREY : BLACK;
+        return RED;
+      }
+      if (x >= 60 && x < 90 && y >= 28 && y < 33) return y === 30 ? GREY : BLACK;
+      return WATER;
+    });
+    const crossedConfig: SubmapConfig = {
+      domainId: "test-domain",
+      crop: { x: 0, y: 0, width: 100, height: 60 },
+      layers: [{ id: "surface", seeds: { west: { x: 20, y: 30, tolerance: 14 } } }],
+      masks: [{ note: "crossing arrow", polygon: [[40, 27], [90, 27], [90, 33], [40, 33]] }],
+    };
+    const { collection } = extractSubmapFeatures(crossed, crossedConfig);
+    const [west] = collection.features;
+    if (west.geometry.type !== "Polygon") throw new Error("west should be one Polygon");
+    // This crop scales planar units by 10: x/y 55/30 inside the district is [550, 300].
+    expect(polygonContains([550, 300], west.geometry.coordinates)).toBe(true);
+    expect(polygonContains([750, 300], west.geometry.coordinates)).toBe(false);
+    expect(Math.max(...positionTuples(west.geometry.coordinates).map(([x]) => x))).toBeLessThan(650);
+  });
+
+  it("does not claim unseeded scenic land beyond a district's outline", () => {
+    const scenery = paint(100, 60, (x, y) => {
+      if (y < 10 || y >= 50) return WATER;
+      if (x >= 10 && x < 40) return RED;
+      if (x >= 40 && x < 45) return BLACK;
+      if (x >= 45 && x < 90) return GREEN; // visible artwork belonging to no district
+      return WATER;
+    });
+    const scenicConfig: SubmapConfig = {
+      domainId: "test-domain",
+      crop: { x: 0, y: 0, width: 100, height: 60 },
+      layers: [{ id: "surface", seeds: { west: { x: 25, y: 30, tolerance: 14 } } }],
+    };
+    const { collection } = extractSubmapFeatures(scenery, scenicConfig);
+    const [west] = collection.features;
+    const xs = positionTuples(west.geometry.coordinates).map(([x]) => x);
+    // This crop scales x by 10; claiming the green scenery would reach x ~= 900.
+    expect(Math.max(...xs)).toBeLessThan(500);
+  });
+
+  it("rejects a seed outside the crop", () => {
+    const bad: SubmapConfig = {
+      ...config,
+      layers: [{ id: "surface", seeds: { lost: { x: 10, y: 10, tolerance: 10 } } }],
+    };
+    expect(() => extractSubmapFeatures(img, bad)).toThrow(/outside the configured crop/);
   });
 });
 
