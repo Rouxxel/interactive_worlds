@@ -54,6 +54,7 @@ Black, grey, white and red only. No other hues anywhere in the UI or the map.
 - **Body / lore prose:** `system-ui, -apple-system, "Segoe UI", Roboto, sans-serif` 400. Wiki-style reading text.
 - **Scale (px / weight / line-height):**
   - display-lg 28/700/1.1: header title, inspector domain name;
+    - below 768 px the header title (BATTLEWORLD only) steps down fluidly, `clamp(16px, 14.5vw - 30px, 28px)`: about 16 px at 320 px, 22 px at 360 px, 24 px at 375 px, back to 28 px from about 400 px, so it fits next to the search button and the view toggle instead of truncating;
   - display-sm 14/600/1.2: section headings, buttons;
   - body 15/400/1.6: lore;
   - label 12/500/1.3: infobox keys, list rows;

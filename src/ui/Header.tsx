@@ -17,6 +17,15 @@ function CornerBrackets() {
   );
 }
 
+/**
+ * Header title classes. display-lg (28 px) from md up; below md the size steps down fluidly
+ * (about 16 px at 320 px, 22 px at 360 px, 24 px at 375 px, 28 px from about 400 px) so
+ * BATTLEWORLD fits beside the 44 px search button and the GLOBE/MAP toggle. The 0.08em
+ * tracking scales with it. `truncate` is only a last-resort safety net (AESTHETICS §3).
+ */
+export const TITLE_CLASS =
+  "min-w-0 truncate font-display text-display-lg text-text uppercase max-md:text-[length:clamp(16px,calc(14.5vw_-_30px),28px)]";
+
 export interface HeaderProps {
   /** Extra right-hand controls (e.g. the search box), rendered before the view toggle. */
   actions?: ReactNode;
@@ -30,10 +39,10 @@ export interface HeaderProps {
 export default function Header({ actions }: HeaderProps) {
   const data = useContext(PlanetDataContext);
   return (
-    <header className="relative flex h-header w-full items-center justify-between gap-space-4 border-b border-border bg-surface px-space-4">
+    <header className="relative flex h-header w-full items-center justify-between gap-space-2 border-b border-border bg-surface px-space-3 md:gap-space-4 md:px-space-4">
       <CornerBrackets />
       {/* Below md only BATTLEWORLD shows; the full title stays in textContent and the accessible name. */}
-      <h1 className="min-w-0 truncate font-display text-display-lg text-text uppercase">
+      <h1 className={TITLE_CLASS}>
         <span className="hidden md:inline">INTERACTIVE WORLDS // </span>BATTLEWORLD
       </h1>
       <div data-slot="header-actions" className="flex shrink-0 items-center gap-space-2">
