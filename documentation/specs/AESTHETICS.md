@@ -1,82 +1,66 @@
-# Aesthetics — Visual Language
+# Aesthetics — Visual Language (shared by every world)
 
-> Status: **APPROVED (2026-12-20).** Values marked *(suggested)* were accepted as proposed and may be revised through Triage Mode.
-> Scope: this is the **Battleworld theme**. Future planets may get their own universe-specific theme (see PRD §3, "Per-universe UI themes"). Every value below is defined once as a CSS custom property in `src/index.css`, so a future theme is a token swap.
+> Status: **APPROVED (2026-12-20).** Values marked *(suggested)* were accepted as proposed and may be revised through Triage Mode. Split by F-13 (multi-world readiness): the rules every world shares stay here; each world's look moved to its own file, with nothing dropped.
+> Scope: the **shared** rules: layout, spacing scale, type scale, components, motion, the accessibility floor and the chrome rules. They bind every world and every UI issue.
+> **Per-world themes:** each world has a theme spec at `documentation/specs/worlds/<slug>/AESTHETICS.md` and a matching token file `src/themes/<theme>.css` (planned: F-16), which sets the design-token values under `[data-world="<slug>"]` (PRD "Delta: Multi-world readiness", ARCHITECTURE §5 "Worlds"). A theme supplies the intent, the palette values, the font families, its measured contrast and any extra Hard Don'ts; it never changes the structure below. Section numbers in the world files mirror this file.
+> **Worlds today:** [Battleworld, the "war-room" theme](worlds/battleworld/AESTHETICS.md). Its values still live in `src/index.css` until F-16 moves them to `src/themes/battleworld.css`.
 
 ## 1. Intent & Vibe
-- **War-room tactical display.** The globe is a strategic situation board: cold, precise, monochrome, with red reserved for whatever demands attention (the selected domain, the Shield, alerts). It should feel like a command console, not a game HUD or a sci-fi movie prop. Effects and animation exist but stay restrained: each one has a job, none loops for decoration.
-- **Chrome versus map.** The war-room look applies to the chrome (header, panels, inspector, list, controls), which stays black, grey, white and red. The map itself is colourful like a strategic atlas: domains carry vivid, colour-coded fills close to the reference map, so the eye reads territories at a glance, while red stays reserved for selection, the Shield and alerts.
-- **References:**
-  - **Fandom wikis (`*.fandom.com`):** take the *reading* experience of the inspector:
+- Each world's UI takes on the character of its own universe (PRD §3, "Per-universe UI themes"); the intent is written in the world's theme spec §1.
+- **Shared across worlds:**
+  - **Chrome versus map.** The chrome (header, panels, inspector, list, controls) is restrained and uses the theme's chrome tokens; the map carries the colour, with colour-coded domain fills so the eye reads territories at a glance. The theme's `accent` stays reserved for selection, the selection pulse, wall domains and alerts, so domain fills must stay visibly apart from it (each theme states its exclusion rule, e.g. Battleworld's red band).
+  - **Restraint.** Effects and animation exist but each one has a job; none loops for decoration.
+  - **Reading model — Fandom wikis (`*.fandom.com`):** take the *reading* experience of the inspector:
     - a right-hand **infobox** with a title bar and label/value rows (Ruler, Source universe, Tags);
     - article-style prose below it, and section headings with a thin rule underneath;
     - dense but scannable key facts first, lore second.
 
     Do NOT take its ads, rails, cluttered navigation or busy backgrounds.
-  - **Military/tactical map UIs** (strategy-game situation maps, defense dashboards): take the monochrome base, thin graticule lines, mono-font coordinate readouts and corner-bracket framing *(suggested)*.
 
-## 2. Color Palette
-The UI chrome is black, grey, white and red only. Domain fills are the one exception: a vivid multi-hue palette (`domain-1` … `domain-12`), with no fill in the **red band** (hue within ±25° of `accent`, i.e. 337°–27°), so red stays exclusive to selection, the selection pulse, the Shield and alerts.
+## 2. Color Tokens (contract) & Map States
+Every theme defines **all** of these tokens (values in its theme spec §2 and its `src/themes/<theme>.css`). Components and views reference token names only, never literal colours, so a new world is a token swap.
 
-| Token | Value | Role |
-| --- | --- | --- |
-| `bg` | `#0a0a0a` | Page / space background |
-| `surface` | `#141414` | Panels (header, inspector, list) |
-| `elevated` | `#1f1f1f` | Hover rows, inputs, popovers |
-| `text` | `#f2f2f2` | Primary text |
-| `text-on-accent` | `#ffffff` | Text on `accent` backgrounds (4.97:1) |
-| `text-muted` | `#9a9a9a` | Labels, secondary text, infobox keys |
-| `accent` | `#e10600` | Selection, primary action, the Shield, focus emphasis |
-| `accent-hover` | `#ff2a1f` | Hover/active of accent elements |
-| `accent-dim` | `#e1060033` | Selection fill overlay (red at 20 % alpha) |
-| `danger` | `#e10600` | Errors (same red; errors also carry an icon and text) |
-| `warning` | `#f2f2f2` | Warning text/icon: inverted chip, no extra hue |
-| `warning-bg` | `#3a3a3a` | Warning chip background (pairs with `warning`) |
-| `success` | `#bdbdbd` | Success: neutral grey + check icon, no green |
-| `border` | `#2e2e2e` | Dividers, panel edges |
-| `ring` | `#e10600` | Focus ring |
-| `water` | `#050505` | Globe/map water: near-black |
-| `graticule` | `#ffffff14` | Lat/lon grid lines (white at 8 % alpha) |
-| `domain-1` … `domain-12` | see the domain palette below | Vivid domain fills; neighbouring domains never share a colour (assigned by the data, `Domain.color`) |
-| `domain-border` | `#d9d9d9` | Domain borders (1 px on screen) |
-| `unclaimed` | `#1a1a1a` | Unclaimed land fill |
-| `unclaimed-hatch` | `#2e2e2e` | Unclaimed land 45° hatch lines (over `unclaimed`) |
+| Token | Role |
+| --- | --- |
+| `bg` | Page / space background |
+| `surface` | Panels (header, inspector, list) |
+| `elevated` | Hover rows, inputs, popovers |
+| `text` | Primary text |
+| `text-on-accent` | Text on `accent` backgrounds (≥ 4.5:1) |
+| `text-muted` | Labels, secondary text, infobox keys |
+| `accent` | Selection, primary action, wall domains, focus emphasis |
+| `accent-hover` | Hover/active of accent elements |
+| `accent-dim` | Selection fill overlay (`accent` at low alpha) |
+| `danger` | Errors (errors also carry an icon and text) |
+| `warning` | Warning text/icon |
+| `warning-bg` | Warning chip background (pairs with `warning`) |
+| `success` | Success (with a check icon) |
+| `border` | Dividers, panel edges |
+| `ring` | Focus ring |
+| `water` | Globe/map water |
+| `graticule` | Lat/lon grid lines |
+| `domain-1` … `domain-12` | Domain fills; neighbouring domains never share a colour (assigned by the data, `Domain.color`) |
+| `domain-border` | Domain borders (1 px on screen) |
+| `unclaimed` | Unclaimed land fill |
+| `unclaimed-hatch` | Unclaimed land 45° hatch lines (over `unclaimed`) |
 
-**Domain palette** (region fills only; The Shield stays `accent`, unclaimed land stays the neutral `unclaimed` hatch):
-
-| Token | Value | Hue | Role / typical domains |
-| --- | --- | --- | --- |
-| `domain-1` | `#2b9440` | green 131° | Reference greens: Greenland, Doomgard, The Warzone, Mutopia |
-| `domain-2` | `#0e9470` | emerald 164° | Light greens: Marville, King James' England, Limbo |
-| `domain-3` | `#0e8f8f` | teal 180° | Dark teal: Dystopia |
-| `domain-4` | `#1890b4` | cyan 194° | Weirdworld, 2099 |
-| `domain-5` | `#2b7bd4` | azure 212° | Technopolis, The City, Arcadia |
-| `domain-6` | `#3f57d6` | blue 230° | Valley of Flame, The Monarchy of M |
-| `domain-7` | `#6447c9` | indigo 253° | K'un Lun, Westchester |
-| `domain-8` | `#8b3fc4` | violet 274° | Lavender/violet: Higher Avalon, Bar Sinister |
-| `domain-9` | `#b13bb3` | purple 299° | Domain of Apocalypse, The Regency, Killville |
-| `domain-10` | `#d2428f` | magenta 328° | Reference pinks: Utopolis, Doomstadt, New Quack City, Hala Field, New Xandar, Spider-Island |
-| `domain-11` | `#bd7a12` | amber 36° | Reference oranges/browns: Valley of Doom, Arachnia, Manhattan, The Wastelands, Perfection |
-| `domain-12` | `#7f9119` | olive 69° | Reference yellows: Egyptia, New Mars, The Eye of Agamotto, Sentinel Territories |
-
-- Every value keeps ≥ 2.4:1 against the white `domain-border` and ≥ 3:1 against `bg`, so borders stay readable and the `bg` label halo still separates labels from the fill.
-- Where the reference colour is red-leaning (Technopolis, Limbo, The Regency, Hala Field, Weirdworld), the domain takes the nearest non-red hue its neighbours allow.
-- The integrity test (`src/data/integrity.test.ts`) enforces palette membership, the red band, neighbour distinctness (borders within 0.2°, wrapping at ±180°) and an `accent` wall; it carries the palette as a literal, so change it together with `src/index.css`.
-
-- **Dark mode only** in v1; no light theme, no theme switcher.
-- **Map states:**
+- Domain fills keep enough contrast against `domain-border` and `bg` that borders stay readable and the `bg` label halo still separates labels from the fill (Battleworld: ≥ 2.4:1 and ≥ 3:1).
+- Wall domains (`kind: "wall"`, e.g. Battleworld's Shield) use `accent`; unclaimed land uses the neutral `unclaimed` hatch.
+- No user-facing light/dark or theme switcher: each world ships exactly one theme.
+- **Map states (all worlds):**
   - hover: the fill lightens one step (a 6 % `text` wash) and the border turns `text`;
   - selected: `accent-dim` fill over the domain colour, a 2 px `accent` border, and the label on an `accent` plate in `text-on-accent`;
   - map labels are `text` with a 3 px `bg` halo (SVG `paint-order: stroke`; canvas stroke-then-fill), so they stay legible over every tone;
-  - The Shield is always drawn in `accent` as a 2 px line.
+  - wall domains (Battleworld: The Shield) are always drawn in `accent` as a 2 px line.
 
 ## 3. Typography
-- **Display / labels:** `Rajdhani` 600/700 *(suggested; self-hosted via `@fontsource/rajdhani`, no third-party font CDN)*, falling back to `"Arial Narrow", system-ui, sans-serif`. Used UPPERCASE with `letter-spacing: 0.08em` for the header title, infobox title bar, section headings, map labels and buttons.
-- **Data / readouts:** `JetBrains Mono` 400/500 *(suggested; self-hosted via `@fontsource/jetbrains-mono`)*, falling back to `ui-monospace, Consolas, monospace`. Used for coordinates, legend numbers (`#19`), the tag chips and the status line. Tabular numerals.
-- **Body / lore prose:** `system-ui, -apple-system, "Segoe UI", Roboto, sans-serif` 400. Wiki-style reading text.
+Three type roles; each theme names the families in its spec §3 (self-hosted only, no third-party font CDN):
+- **Display / labels:** UPPERCASE with `letter-spacing: 0.08em` for the header title, infobox title bar, section headings, map labels and buttons.
+- **Data / readouts:** monospace with tabular numerals, for coordinates, legend numbers (`#19`), the tag chips and the status line.
+- **Body / lore prose:** a system sans stack, 400. Wiki-style reading text.
 - **Scale (px / weight / line-height):**
   - display-lg 28/700/1.1: header title, inspector domain name;
-    - below 768 px the header title (BATTLEWORLD only) steps down fluidly, `clamp(16px, 14.5vw - 30px, 28px)`: about 16 px at 320 px, 22 px at 360 px, 24 px at 375 px, back to 28 px from about 400 px, so it fits next to the search button and the view toggle instead of truncating;
+    - below 768 px the header title steps down fluidly, `clamp(16px, 14.5vw - 30px, 28px)`, so it fits next to the search button and the view toggle instead of truncating (tuned for the Battleworld title, see its theme spec §3; a world with a longer `title` must verify the fit at 320 px);
   - display-sm 14/600/1.2: section headings, buttons;
   - body 15/400/1.6: lore;
   - label 12/500/1.3: infobox keys, list rows;
@@ -100,8 +84,9 @@ The UI chrome is black, grey, white and red only. Domain fills are the one excep
 - **Tag chips:** mono 12 px, 1 px `border`, 2 px radius, `text-muted`. The `Capital` tag uses an `accent` border.
 - **Unverified lore badge:** a mono chip `UNVERIFIED INTEL` in `text-muted` with a dashed border.
 - **View toggle:** a 2-segment control `[ GLOBE | MAP ]`; the active segment is filled `accent` with `text-on-accent`.
+- **World switcher** (planned: F-19): renders nothing while only one world is registered. With 2+ worlds it is a compact menu button in the header showing the current world `name`, styled like the other chrome buttons, keyboard-operable (menu-button pattern) with ≥ 44 px targets.
 - **Icons:** Lucide-style line icons, 1.5 px stroke, 16 px *(suggested; inline SVG, no icon font)*.
-- **Imagery:** none. No Marvel art, no photos; the map recreation is the only visual.
+- **Imagery:** none. No franchise art, no photos; the map recreation is the only visual.
 
 ## 6. Motion & Interaction
 Allowed effects, each with a purpose. Everything else is static.
@@ -115,12 +100,12 @@ Allowed effects, each with a purpose. Everything else is static.
 | Hover highlight | 120 ms `ease-out` tone/border change |
 | Panel open/close (drawer/sheet) | 200 ms `ease-out` slide plus fade |
 | View toggle crossfade | 250 ms opacity crossfade between globe and map |
-| Boot sequence (loading state) | mono status lines typed in (`ACQUIRING BATTLEWORLD…`, `DOMAINS: 41`), ≤ 1.2 s, skipped as soon as data is ready |
+| Boot sequence (loading state) | mono status lines typed in (the world's boot line, e.g. `ACQUIRING BATTLEWORLD…`, then `DOMAINS: <n>`), ≤ 1.2 s, skipped as soon as data is ready. (planned: F-15) The boot line comes from `world.json` `bootLine`; before the manifest is known it is the generic `ACQUIRING WORLD…` |
 | Scanline overlay | static 2 px horizontal lines at 3 % opacity over the canvas only; does not animate |
 | Graticule | static 15° lat/lon grid on globe and map in `graticule` |
 
 - **Feedback:**
-  - errors are an inline panel with an `accent` left bar plus a retry button;
+  - errors are an inline panel with an `accent` left bar plus a retry button; the wording names no world (planned: F-15);
   - empty search results show the mono line `NO MATCHING DOMAINS`;
   - no toasts in v1.
 - **`prefers-reduced-motion: reduce`:**
@@ -130,7 +115,7 @@ Allowed effects, each with a purpose. Everything else is static.
 
 ## 7. Layout Principles
 - The view (globe or map) is always full-viewport behind the chrome; the chrome floats over it on `surface` panels.
-- **Header:** top bar, 48 px, full width. Title on the left; search and the view toggle on the right.
+- **Header:** top bar, 48 px, full width. Title on the left; search and the view toggle on the right (plus the world switcher once 2+ worlds exist, planned: F-19). The header still fits at 320 px.
 - **Inspector:**
   - ≥ 768 px: right drawer, 400 px wide, full height under the header;
   - < 768 px: bottom sheet, 60 % viewport height, draggable to 90 %.
@@ -139,22 +124,23 @@ Allowed effects, each with a purpose. Everything else is static.
 - Lore column max width is 65 ch inside the inspector. Text is left-aligned, never centered, except the boot sequence.
 
 ## 8. Accessibility Floor
+Every theme must meet these; its measured ratios go in its theme spec §8.
 - **Contrast:**
-  - WCAG AA, with body text ≥ 4.5:1 (`text-muted` on `surface` is 6.55:1; `text` on `surface` is 16.5:1);
-  - `accent` as text colour on dark surfaces is 3.71:1, so only for WCAG large text (≥ 18.66 px bold or ≥ 24 px); smaller red text is not allowed;
-  - text on `accent` uses `text-on-accent` (`#ffffff`, 4.97:1);
-  - map labels rely on their `bg` halo (unhaloed `text` over the lightest domain fill, `domain-12`, would be only 3.14:1).
+  - WCAG AA, with body text ≥ 4.5:1 (`text` and `text-muted` on `surface`);
+  - `accent` as a text colour is allowed for small text only if it reaches 4.5:1 on the theme's surfaces; otherwise only for WCAG large text (≥ 18.66 px bold or ≥ 24 px) (Battleworld's red is 3.71:1, so large text only);
+  - text on `accent` uses `text-on-accent` (≥ 4.5:1);
+  - map labels rely on their `bg` halo wherever unhaloed `text` over the lightest domain fill would fall below 4.5:1.
 - **Focus:** always visible: a 2 px `ring` outline with 2 px offset. Browser-default focus styles are replaced, never removed.
 - **Touch targets:** ≥ 44×44 CSS px, including tiny-domain markers.
 - **Reduced motion:** honored as in §6.
 - **Colour independence:** selection is never conveyed by colour alone; it also gets a thicker border, the label and the inspector.
 
-## 9. Hard Don'ts
-- No hues outside black, grey, white and red in the UI chrome: no blue water, no green success, no yellow warnings. Domain fills are exempt (they use the §2 domain palette), but never the red band (337°–27°).
-- No gradients, except one radial vignette behind the globe (`bg` → `#000` at the edges).
-- No glow, bloom or neon effects; no glitch, flicker or chromatic-aberration effects.
+## 9. Hard Don'ts (all worlds)
+Each theme adds its own (Battleworld: [war-room Hard Don'ts](worlds/battleworld/AESTHETICS.md#9-hard-donts-war-room)).
+- No colour literals in components or views: colours come from the §2 tokens.
+- No domain fill that can be confused with `accent` (each theme defines its exclusion band).
 - No looping decorative animation (no radar sweep, no blinking cursors after boot, no animated scanlines).
-- No drop shadows, no rounded panels, no glassmorphism or blur.
-- No photo textures, terrain or any reproduction of the reference artwork.
+- No drop shadows, no rounded panels, no glassmorphism or blur (§4).
+- No photo textures, terrain or any reproduction of a reference artwork; no franchise art.
 - No centered body text; no all-caps body prose (caps are for display and labels only).
 - No emoji in the UI.

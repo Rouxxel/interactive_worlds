@@ -32,13 +32,13 @@ It is for comics fans and curious visitors who want to understand Battleworld's 
 - User accounts, authentication, saved state, bookmarks or annotations.
 - Any backend, database, API server or analytics/telemetry.
 - Terrain relief, satellite or photo textures, or any use of the reference JPEG (or other Marvel artwork) in the shipped app or repo.
-- A multi-planet switcher UI. v1 is Battleworld only; data lives under a per-planet folder, but no planet-selection abstraction is built.
+- A *visible* multi-world switcher while only one world exists. v1 ships Battleworld only. Since the multi-world delta (below) the app is world-generic and a switcher exists, but it renders nothing until a second world is registered.
 - Per-domain server-rendered pages or social-preview images (static query-param links only).
 - Localization (English only).
 - Offline/PWA support.
 - **Future direction (not v1, recorded so v1 doesn't block it):**
-  - Additional fictional planets (e.g. Strangereal, Azeroth, Toril) as new packs under `public/data/<planet>/`.
-  - **Per-universe UI themes:** each planet's UI would take on the character of its universe. Battleworld's war-room tactical display is the first such theme. v1 keeps every visual value in CSS custom properties, so a future theme is a token swap; no theming system is built in v1.
+  - Additional fictional worlds (e.g. Strangereal, Azeroth, Toril) as new world packs under `public/data/<slug>/`. The groundwork is the "Delta: Multi-world readiness" below: adding a world is data + one registry line + an optional theme, and the world switcher (hidden while only one world is registered) appears automatically with the second world.
+  - **Per-universe UI themes:** each world's UI takes on the character of its universe. Battleworld's war-room tactical display is the first such theme. Every visual value is a CSS custom property; per the delta below each world gets `src/themes/<theme>.css` scoped by `[data-world="<slug>"]` and a theme spec `documentation/specs/worlds/<slug>/AESTHETICS.md`, so a new theme is a token swap.
   - An optional relief/texture layer toggle.
   - Read-only community lore links, and in the far future moderated community annotations.
 
@@ -55,3 +55,53 @@ It is for comics fans and curious visitors who want to understand Battleworld's 
 - Every interactive control is keyboard-reachable with a visible focus indicator. The domain list and inspector work with a screen reader (proper roles and labels).
 - Toggling 2D ↔ 3D keeps the selected domain and updates the URL. Verified by an automated test.
 - Every merge to `main` auto-deploys to Vercel production, and every PR gets a Vercel preview deployment (Vercel GitHub integration, connected by the user).
+
+## Delta: Multi-world readiness
+
+> Status: **APPROVED** (triage of the multi-world request; source plan `.factory/PRD-multiworld.md`). Specified by F-13; built by F-14…F-20. Items not built yet are marked "(planned: F-xx)". Contracts: ARCHITECTURE §5 "Worlds"; visuals: AESTHETICS (shared) plus one theme spec per world.
+
+### Goal
+Battleworld is the first of several fictional worlds. Adding a world must be **data + one registry line + an optional theme**. No changes to views, UI components or tests are needed, and the steps are written down (`documentation/guides/adding-a-world.md`, planned: F-20) so a person or an AI can follow them without prior context.
+
+### What a world is
+A **world pack** in `public/data/<slug>/` with three files:
+- `world.json`, the manifest (planned: F-14): `slug`, `name`, `title` (header text), `bootLine` (loading text), `universe` (e.g. "Marvel — Secret Wars (2015)"), `legendSize`, `defaultView` (`globe` | `map`), `theme` (a theme id), `credits` (reference and IP notice) and optional `projection` hints for the 2D map;
+- `domains.json`, whose `planet` field equals the slug (the folder name);
+- `map.geojson`, the geometry, under the same rules as Battleworld's.
+
+The legend maximum comes from the manifest: `legendNumber` values are exactly 1..`legendSize`, and `legendSize` equals the number of domains.
+
+### What adding a world requires
+1. A pack in `public/data/<slug>/` (the three files above), traced with the per-world trace tool (`npm run trace -- --world <slug> …`, planned: F-18) from a local-only reference at `documentation/references/<slug>.<ext>`.
+2. **One line** in `src/worlds/registry.ts` (planned: F-14), the typed list of available slugs plus `DEFAULT_WORLD`.
+3. Optionally a theme: `src/themes/<theme>.css` (planned: F-16) and `documentation/specs/worlds/<slug>/AESTHETICS.md`. A world may reuse an existing theme id.
+4. Trace inputs in `tools/trace/worlds/<slug>/` (`calibration.json`, `seeds.json`; planned: F-18).
+
+It must **never** change views, UI components, the store, the loader, the schema or the tests: every component reads world text from the manifest, and the tests iterate every registered world (planned: F-17).
+
+### The `?world=` rule (planned: F-15)
+- `?world=<slug>` selects a registered world; the default world (`DEFAULT_WORLD`, today `battleworld`) is omitted from the URL, like `view=globe`.
+- An unknown slug falls back to `DEFAULT_WORLD` silently and the parameter is removed (`history.replaceState`), like an unknown `domain`.
+- Combinable with `view` and `domain`, e.g. `?world=<slug>&view=map&domain=<id>`. Switching world clears `domain`.
+- No component contains a world name: the header title, the boot line and the error wording come from the manifest; before the manifest loads the boot line is the generic `ACQUIRING WORLD…`.
+
+### The world switcher (planned: F-19)
+- A compact menu button in the header showing the current world's `name`; picking a world sets `?world=<slug>`, clears `domain` and loads that world's data. Keyboard-operable (menu-button pattern), ≥ 44 px targets, AESTHETICS chrome styling.
+- It **renders nothing while only one world is registered**, so v1 (Battleworld only) looks unchanged. It appears automatically when a second world is added.
+
+### Per-world themes (planned: F-16)
+- The token *names* stay in `src/index.css` with neutral defaults; each theme file `src/themes/<theme>.css` overrides the values under `[data-world="<slug>"]`, set from the loaded manifest.
+- Battleworld's current tokens (including the F-11 vivid domain palette) become `src/themes/battleworld.css`, the "war-room" theme, with no visible change.
+- The shared visual rules stay in `documentation/specs/AESTHETICS.md`; each world's intent, palette and specific don'ts live in `documentation/specs/worlds/<slug>/AESTHETICS.md` (Battleworld's already moved there in F-13).
+
+### Tests and fixtures (planned: F-17)
+- Integrity tests run over **every registered world**, with the legend size and the tiny ids read from that world's data, not hard-coded; e2e domain coverage iterates every registered world.
+- A synthetic **fixture world** in `tests/fixtures/worlds/sample/` (3–4 original domains) is injected through a test-only registry override, never registered in production, and proves a second world loads, renders in both views and passes integrity with no code changes.
+
+### Non-goals that remain
+- No visible switcher, and no second production world, in this delta: Battleworld stays the only registered world.
+- No backend, accounts or user-authored worlds; packs are static files committed to the repo.
+- No user-facing theme or light/dark switcher: each world ships exactly one theme.
+- No runtime world discovery: a world exists only if it is listed in `src/worlds/registry.ts`.
+- Reference images stay local-only in `documentation/references/` and are never committed or shipped, for every world; lore stays original prose with `loreStatus: "unverified"` until reviewed.
+- The Global Success Criteria (§4) apply per world; Battleworld's 41 domains and the app-wide bundle budgets are unchanged.
