@@ -78,7 +78,7 @@ interface HighlightProps {
   selectedId: string | null;
 }
 
-/** Hover: one tone lighter (a 6 % `text` wash) with a `text` border. Selected: `accent-dim` over the tone, 2 px `accent` border. */
+/** Hover: an 18 % `text` wash (same as the globe's `HOVER_LIGHTEN_ALPHA`) with a `text` border. Selected: `accent-dim` over the tone, 2 px `accent` border. */
 export function DomainHighlights({ shapes, hoveredId, selectedId }: HighlightProps) {
   const hovered = hoveredId === null ? undefined : shapes.get(hoveredId);
   const selected = selectedId === null ? undefined : shapes.get(selectedId);
@@ -91,7 +91,7 @@ export function DomainHighlights({ shapes, hoveredId, selectedId }: HighlightPro
         <path
           d={hovered.d}
           data-highlight="hover"
-          className={hovered === selected ? "fill-text/6 stroke-accent" : "fill-text/6 stroke-text"}
+          className={hovered === selected ? "fill-text/18 stroke-accent" : "fill-text/18 stroke-text"}
           strokeWidth={hovered === selected ? 2 : 1.5}
           {...STROKE}
         />
