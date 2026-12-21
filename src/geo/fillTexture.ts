@@ -89,12 +89,25 @@ function hatch(ctx: FillTarget, path: GeoPath, feature: Feature, spacing: number
  * d3 cuts polygons at the antimeridian, so features crossing ±180 paint on both edges.
  */
 export function paintFillTexture(ctx: FillTarget, data: PlanetData, options: FillTextureOptions): void {
+  for (const step of fillTextureSteps(ctx, data, options)) step();
+}
+
+/**
+ * The same painting as `paintFillTexture`, split into small steps (the water, then one per
+ * feature) that must run in order. A caller can spread them over several tasks, so painting
+ * a large texture never blocks the main thread for long.
+ */
+export function fillTextureSteps(ctx: FillTarget, data: PlanetData, options: FillTextureOptions): (() => void)[] {
   const { width, height, palette } = options;
   const spacing = options.hatchSpacingPx ?? DEFAULT_HATCH_SPACING_PX;
+  const lineWidth = options.hatchLineWidthPx ?? DEFAULT_HATCH_LINE_WIDTH_PX;
   const path = geoPath(textureProjection(width, height), ctx);
-
-  ctx.fillStyle = palette.water;
-  ctx.fillRect(0, 0, width, height);
+  const steps: (() => void)[] = [
+    () => {
+      ctx.fillStyle = palette.water;
+      ctx.fillRect(0, 0, width, height);
+    },
+  ];
 
   const features = data.features.features;
   for (const feature of features) {
@@ -102,20 +115,25 @@ export function paintFillTexture(ctx: FillTarget, data: PlanetData, options: Fil
     const id = featureId(feature);
     const domain = id === null ? undefined : data.byId.get(id);
     if (domain === undefined) continue;
-    ctx.fillStyle = domain.color;
-    ctx.beginPath();
-    path(feature);
-    ctx.fill();
+    steps.push(() => {
+      ctx.fillStyle = domain.color;
+      ctx.beginPath();
+      path(feature);
+      ctx.fill();
+    });
   }
 
   for (const feature of features) {
     if (feature.properties?.kind !== "unclaimed" || feature.geometry === null) continue;
-    ctx.fillStyle = palette.unclaimed;
-    ctx.beginPath();
-    path(feature);
-    ctx.fill();
-    ctx.strokeStyle = palette.unclaimedHatch;
-    ctx.lineWidth = options.hatchLineWidthPx ?? DEFAULT_HATCH_LINE_WIDTH_PX;
-    hatch(ctx, path, feature, spacing);
+    steps.push(() => {
+      ctx.fillStyle = palette.unclaimed;
+      ctx.beginPath();
+      path(feature);
+      ctx.fill();
+      ctx.strokeStyle = palette.unclaimedHatch;
+      ctx.lineWidth = lineWidth;
+      hatch(ctx, path, feature, spacing);
+    });
   }
+  return steps;
 }

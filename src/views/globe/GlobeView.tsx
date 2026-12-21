@@ -1,5 +1,5 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   BufferGeometry,
   Color,
@@ -7,10 +7,12 @@ import {
   LineBasicMaterial,
   LineSegments,
   PerspectiveCamera,
+  Sphere,
   Vector3,
+  WebGLRenderer,
 } from "three";
-import type { Camera } from "three";
-import { usePlanetData } from "../../App.tsx";
+import type { Camera, Mesh, Object3D, Texture, WebGLProgram, WebGLRendererParameters } from "three";
+import { usePlanetData, ViewReadyGateContext } from "../../App.tsx";
 import { lonLatToVec3 } from "../../geo/coords.ts";
 import type { LonLat } from "../../geo/coords.ts";
 import type { FillPalette } from "../../geo/fillTexture.ts";
@@ -43,6 +45,12 @@ export const GRATICULE_RADIUS = 1.0015;
 const PULSE_RADIUS_PX = 6;
 /** Side of the pulse's SVG box: fits the ring at 8× (96 px) plus its stroke. */
 const PULSE_BOX_PX = 104;
+
+/**
+ * The scene parts mount one per task after the canvas (planet, graticule, borders, The Shield),
+ * so no single React commit builds the whole scene at once.
+ */
+const SCENE_STAGES = 4;
 
 type PointerPosition = { x: number; y: number } | null;
 
@@ -113,6 +121,8 @@ function createGraticule(color: Color, opacity: number): LineSegments {
     new Float32BufferAttribute(graticulePositions(GRATICULE_STEP_DEG, GRATICULE_SAMPLE_DEG, GRATICULE_RADIUS), 3),
   );
   const material = new LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false });
+  // Every vertex lies on the sphere, so the bounds are known: three need not scan them all.
+  geometry.boundingSphere = new Sphere(new Vector3(), GRATICULE_RADIUS);
   const lines = new LineSegments(geometry, material);
   lines.raycast = () => {}; // never steals hover or clicks from the planet
   return lines;
@@ -255,11 +265,129 @@ function useCameraFocus(): void {
   });
 }
 
-interface GlobeProps {
-  onPointer: (position: PointerPosition) => void;
+/**
+ * Every compiled program in `scene`, once each. Reading a program's uniform and attribute
+ * tables waits for the GPU process, so `useWarmStart` reads them one program per task instead
+ * of all in the first frame.
+ */
+function compiledPrograms(gl: WebGLRenderer, scene: Object3D): WebGLProgram[] {
+  const programs = new Set<WebGLProgram>();
+  scene.traverse((object) => {
+    const material = (object as Partial<Mesh>).material;
+    if (material === undefined) return;
+    for (const one of Array.isArray(material) ? material : [material]) {
+      const program = (gl.properties.get(one) as { currentProgram?: WebGLProgram }).currentProgram;
+      if (program !== undefined) programs.add(program);
+    }
+  });
+  return [...programs];
 }
 
-const Globe = memo(function Globe({ onPointer }: GlobeProps) {
+/**
+ * Holds back rendering until the scene is complete (`textures` are the painted fill tiles,
+ * `null` until then; `ready` covers the other parts), then warms the GPU up in separate tasks
+ * so that no main-thread task blocks for long:
+ * 1. `compileAsync` compiles every shader (off the main thread where KHR_parallel_shader_compile
+ *    exists; without it the first frame waits for the driver to link every program);
+ * 2. the program tables are read, one program per task;
+ * 3. the fill tiles are uploaded, one per frame, so the GPU copies each before the next;
+ * 4. rendering starts, and `onDrawn` fires once the first frame is out.
+ * Rendering is taken over with a priority-1 frame callback, which runs after every other one,
+ * as R3F's own render would.
+ */
+function useWarmStart(ready: boolean, textures: readonly Texture[] | null, onDrawn: () => void): void {
+  const gl = useThree((state) => state.gl);
+  const scene = useThree((state) => state.scene);
+  const camera = useThree((state) => state.camera);
+  const [warm, setWarm] = useState(false);
+  const drawnRef = useRef(false);
+
+  useEffect(() => {
+    if (!ready || textures === null) return;
+    let cancelled = false;
+    const warmUp = async () => {
+      // A failed warm-up only means the first frame compiles the shaders itself.
+      await gl.compileAsync(scene, camera).catch(() => undefined);
+      if (cancelled) return;
+      for (const program of compiledPrograms(gl, scene)) {
+        await nextTask();
+        if (cancelled) return;
+        program.getUniforms(); // three caches both tables on the program
+        program.getAttributes();
+      }
+      for (const texture of textures) {
+        await nextFrame();
+        if (cancelled) return;
+        gl.initTexture(texture);
+      }
+      await nextFrame();
+      if (!cancelled) setWarm(true);
+    };
+    void warmUp();
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, textures, gl, scene, camera]);
+
+  useFrame((state) => {
+    if (!warm) return;
+    state.gl.render(state.scene, state.camera);
+    if (drawnRef.current) return;
+    drawnRef.current = true;
+    setTimeout(onDrawn, 0);
+  }, 1);
+}
+
+/**
+ * Production builds skip three's shader error checks: reading the program info log right after
+ * a parallel compile blocks the main thread until the driver finishes (over 100 ms on ANGLE /
+ * D3D11). Development keeps them, so a broken shader still reports its log.
+ */
+function disableShaderErrorChecks({ gl }: { gl: WebGLRenderer }): void {
+  gl.debug.checkShaderErrors = import.meta.env.DEV;
+}
+
+/** Resolves after the next animation frame, which gives the GPU a frame for the work queued before it. */
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+}
+
+/** Resolves in a later task, so the work before and after it never share one. */
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * Creates the renderer (a transparent, antialiased WebGL context) in a task of its own: R3F
+ * awaits an async factory, so the canvas mount, the context creation and the first scene
+ * commit no longer run as one long task.
+ */
+async function createRendererLater(defaults: WebGLRendererParameters): Promise<WebGLRenderer> {
+  await nextTask();
+  const renderer = new WebGLRenderer({ ...defaults, alpha: true, antialias: true });
+  await nextTask();
+  return renderer;
+}
+
+interface GlobeProps {
+  onPointer: (position: PointerPosition) => void;
+  /** Called once the first frame of the complete globe is drawn. */
+  onDrawn: () => void;
+}
+
+const Globe = memo(function Globe({ onPointer, onDrawn }: GlobeProps) {
+  const [stage, setStage] = useState(0);
+  const [textures, setTextures] = useState<Texture[] | null>(null);
+  const [bordersReady, setBordersReady] = useState(false);
+  useEffect(() => {
+    if (stage >= SCENE_STAGES) return;
+    const timer = setTimeout(() => setStage(stage + 1), 0);
+    return () => clearTimeout(timer);
+  }, [stage]);
+  const markTextureReady = useCallback((painted: Texture[]) => setTextures(painted), []);
+  const markBordersReady = useCallback(() => setBordersReady(true), []);
+  useWarmStart(stage >= SCENE_STAGES && bordersReady, textures, onDrawn);
+
   const autoRotate = useOrbitControls();
   useCameraFocus();
   // Any selection (globe, list, search, deep link) holds auto-rotate off, so it never turns
@@ -270,10 +398,17 @@ const Globe = memo(function Globe({ onPointer }: GlobeProps) {
 
   return (
     <>
-      <PlanetMesh palette={colors.palette} highlight={colors.highlight} onPointer={onPointer} />
-      <Graticule color={colors.graticule.color} opacity={colors.graticule.opacity} />
-      <BorderLines color={colors.border} />
-      <ShieldWall color={colors.accent} />
+      {stage >= 1 && (
+        <PlanetMesh
+          palette={colors.palette}
+          highlight={colors.highlight}
+          onPointer={onPointer}
+          onTextureReady={markTextureReady}
+        />
+      )}
+      {stage >= 2 && <Graticule color={colors.graticule.color} opacity={colors.graticule.opacity} />}
+      {stage >= 3 && <BorderLines color={colors.border} onReady={markBordersReady} />}
+      {stage >= 4 && <ShieldWall color={colors.accent} />}
     </>
   );
 });
@@ -378,22 +513,34 @@ export default function GlobeView() {
   const [markers] = useState(() => new MarkerRegistry());
   const [pulses] = useState(() => new MarkerRegistry());
 
+  // Keep the boot overlay up until the first frame is drawn (see `useWarmStart`).
+  const gate = useContext(ViewReadyGateContext);
+  const releaseRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (gate === null) return;
+    const release = gate.hold();
+    releaseRef.current = release;
+    return release;
+  }, [gate]);
+  const markDrawn = useCallback(() => releaseRef.current?.(), []);
+
   // The canvas never re-renders for pointer moves; only the tooltip does.
   const canvas = useMemo(
     () => (
       <Canvas
-        gl={{ alpha: true, antialias: true }}
+        gl={createRendererLater}
         camera={{ position: [0, 0, CAMERA_DISTANCE], fov: DEFAULT_FOV_DEG, near: 0.1, far: 100 }}
         // A click on empty space (no globe under the cursor, no drag) clears the selection.
         onPointerMissed={() => appStore.select(null)}
+        onCreated={disableShaderErrorChecks}
       >
-        <Globe onPointer={setPointer} />
+        <Globe onPointer={setPointer} onDrawn={markDrawn} />
         {/* After Globe, so its frame callback sees the camera after controls and focus moved it. */}
         <MarkerProjector registry={markers} />
         <PulseProjector registry={pulses} />
       </Canvas>
     ),
-    [markers, pulses],
+    [markers, pulses, markDrawn],
   );
 
   return (

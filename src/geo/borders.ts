@@ -97,32 +97,55 @@ function pushSeamBorders(out: number[], edges: SeamEdge[], stepDeg: number): voi
  * edges along the ±180 cut are kept only where the areas on either side differ.
  */
 export function borderPolylines(data: PlanetData, stepDeg: number): Float32Array {
+  const build = borderPolylineSteps(data, stepDeg);
+  for (const step of build.steps) step();
+  return build.result();
+}
+
+/**
+ * The same computation as `borderPolylines`, split into ordered steps (one per area feature)
+ * and a final `result()` to call after the last step. A caller can spread the steps over
+ * several tasks, so building the borders never blocks the main thread for long.
+ */
+export function borderPolylineSteps(
+  data: PlanetData,
+  stepDeg: number,
+): { steps: (() => void)[]; result: () => Float32Array } {
   const step = Math.max(MIN_STEP_DEG, stepDeg);
   const out: number[] = [];
   const seen = new Set<string>();
   const seam: SeamEdge[] = [];
+  const steps: (() => void)[] = [];
 
   data.features.features.forEach((feature, index) => {
     const kind = feature.properties?.kind;
-    if ((kind !== "region" && kind !== "unclaimed") || feature.geometry === null) return;
+    const geometry = feature.geometry;
+    if ((kind !== "region" && kind !== "unclaimed") || geometry === null) return;
     const owner = featureId(feature, index);
-    for (const ring of areaRings(feature.geometry)) {
-      for (let i = 1; i < ring.length; i++) {
-        const a: LonLatPair = [ring[i - 1][0], ring[i - 1][1]];
-        const b: LonLatPair = [ring[i][0], ring[i][1]];
-        if (onSameSideOfSeam(a, b)) {
-          seam.push({ east: a[0] > 0, lo: Math.min(a[1], b[1]), hi: Math.max(a[1], b[1]), owner });
-          continue;
+    steps.push(() => {
+      for (const ring of areaRings(geometry)) {
+        for (let i = 1; i < ring.length; i++) {
+          const a: LonLatPair = [ring[i - 1][0], ring[i - 1][1]];
+          const b: LonLatPair = [ring[i][0], ring[i][1]];
+          if (onSameSideOfSeam(a, b)) {
+            seam.push({ east: a[0] > 0, lo: Math.min(a[1], b[1]), hi: Math.max(a[1], b[1]), owner });
+            continue;
+          }
+          if (vertexKey(a) === vertexKey(b)) continue; // repeated vertex or an edge along a pole
+          const key = edgeKey(a, b);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          pushArc(out, a, b, step);
         }
-        if (vertexKey(a) === vertexKey(b)) continue; // repeated vertex or an edge along a pole
-        const key = edgeKey(a, b);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        pushArc(out, a, b, step);
       }
-    }
+    });
   });
 
-  pushSeamBorders(out, seam, step);
-  return new Float32Array(out);
+  return {
+    steps,
+    result: () => {
+      pushSeamBorders(out, seam, step);
+      return new Float32Array(out);
+    },
+  };
 }

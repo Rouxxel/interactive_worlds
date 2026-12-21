@@ -2,7 +2,7 @@ import type { Feature, FeatureCollection, Geometry, Position } from "geojson";
 import { describe, expect, it } from "vitest";
 import mapRaw from "../../public/data/battleworld/map.geojson?raw";
 import type { PlanetData } from "../data/schema";
-import { borderPolylines } from "./borders";
+import { borderPolylines, borderPolylineSteps } from "./borders";
 import { vec3ToLonLat } from "./coords";
 import type { Vec3 } from "./coords";
 import { rewindForD3 } from "./winding";
@@ -175,6 +175,13 @@ describe("borderPolylines", () => {
     const segs = segments(borderPolylines(cap, 1));
     for (const [a, b] of segs) expect(arcDeg(a, b)).toBeGreaterThan(0);
     expect(onMeridian(segs, 180, 80, 90)).toHaveLength(0);
+  });
+
+  it("gives the same positions when run as steps", () => {
+    const data = planet((JSON.parse(mapRaw) as FeatureCollection).features);
+    const build = borderPolylineSteps(data, 1);
+    for (const step of build.steps) step();
+    expect(build.result()).toEqual(borderPolylines(data, 1));
   });
 
   it("handles the real Battleworld pack", () => {
