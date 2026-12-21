@@ -1,0 +1,418 @@
+# Adding a world
+
+This guide takes a new fictional world from a reference map to a merged pull request. It is written for the project owner and for AI agents. Follow the steps in order: each one names the exact files it touches. The checklist at the end sums them up.
+
+The contract behind it is ARCHITECTURE.md §5 "Worlds" ([`documentation/specs/ARCHITECTURE.md`](../specs/ARCHITECTURE.md)) and the PRD section "Delta: Multi-world readiness" ([`documentation/specs/PRD.md`](../specs/PRD.md)). In short, a world is **data, one registry line and a theme**. Views, UI components, the store, the loader, the schema and the tests are generic, and they pick the new world up by themselves.
+
+Two worked examples are used throughout:
+
+- **Battleworld** (`public/data/battleworld/`): the real, registered world, with 41 domains and its own `battleworld` theme.
+- **The sample fixture world** (`tests/fixtures/worlds/sample/`): four synthetic domains that cover the edge cases: a domain split at ±180°, a tiny domain, a wall and one unclaimed area. Tests inject it, and it is never registered in production. It is the smallest complete pack, so copy its shape when you start.
+
+## What a new world touches
+
+| Add or change | File |
+| --- | --- |
+| Add (local only, never committed) | `documentation/references/<slug>.jpeg` (or `.jpg`, `.png`) |
+| Add | `tools/trace/worlds/<slug>/calibration.json`, `tools/trace/worlds/<slug>/seeds.json` |
+| Add | `public/data/<slug>/world.json`, `public/data/<slug>/domains.json`, `public/data/<slug>/map.geojson` |
+| Change: one entry | `src/worlds/registry.ts` (`WORLDS`) |
+| Add a new theme, **or** change one selector line to reuse a theme | `src/themes/<theme>.css` |
+| Change: one `@import` line (new theme only) | `src/index.css` |
+| Change: one entry (new theme only) | `THEME_COLOURS` in `src/data/worldIntegrity.ts` |
+| Add | `documentation/specs/worlds/<slug>/AESTHETICS.md` |
+| Change: one line (recommended) | `README.md`: the Disclaimer, when the world comes from another rights holder |
+
+Everything that must **never** change is listed in [What must never change](#what-must-never-change).
+
+## Step 1: Choose the slug
+
+The slug is the world's id. It must match `SLUG_PATTERN` in `src/data/schema.ts`: lowercase letters and digits, with single hyphens between words (`/^[a-z0-9]+(-[a-z0-9]+)*$/`). Examples: `strangereal`, `toril`, `new-world`.
+
+The same slug, spelled the same way, appears in all of these places:
+
+| Place | Example for `new-world` |
+| --- | --- |
+| Reference image | `documentation/references/new-world.png` |
+| Trace inputs | `tools/trace/worlds/new-world/` |
+| Data pack folder | `public/data/new-world/` |
+| `world.json` | `"slug": "new-world"` |
+| `domains.json` | `"planet": "new-world"` |
+| Registry | `export const WORLDS = ["battleworld", "new-world"] as const;` |
+| Theme selector | `[data-world="new-world"]` |
+| Theme spec | `documentation/specs/worlds/new-world/AESTHETICS.md` |
+| URL | `/?world=new-world` |
+
+Do not use `sample`. The fixture world uses it, and `src/worlds/registry.test.ts` fails if `sample` is ever registered.
+
+## Step 2: Place the reference image (local only)
+
+1. Save the reference map as `documentation/references/<slug>.jpeg`, `.jpg` or `.png`. The trace tool uses the first of these that exists. PNGs must be 8-bit and non-interlaced.
+2. Confirm that git ignores it (`.gitignore` already lists `documentation/references/`):
+
+   ```sh
+   git check-ignore -v documentation/references/<slug>.png
+   ```
+
+   The command must print the `.gitignore` rule. If it prints nothing, stop and fix `.gitignore` first.
+3. Rules for every world:
+   - The image is third-party artwork. Never commit it, never copy it into `src/` or `public/`, and never ship its pixels in any output. The repo holds only numbers traced from it.
+   - Before every commit, check that no image is staged: `git diff --cached --name-only`.
+   - All lore is original prose (see Step 5). The world's IP notice goes in `world.json` `credits`.
+4. **AI agents working in worktrees:** a fresh worktree does not contain git-ignored files. Add a line `copy documentation/references/<slug>.<ext>` to `.factory/worktree-bootstrap.txt` (it already has one for `battleworld.jpeg`), or copy the image in by hand.
+
+## Step 3: Trace the map
+
+The full workflow is in [`tools/trace/README.md`](../../tools/trace/README.md), especially the section "Tracing a new world". `--world <slug>` may come before or after the command, and it defaults to `battleworld`, so never leave it out for a new world.
+
+1. **Calibrate.** This writes `tools/trace/worlds/<slug>/calibration.json`:
+
+   ```sh
+   npm run trace -- calibrate --world <slug>
+   ```
+
+   Exit code `0` means the correction mesh is within tolerance. Exit code `1` means it is not (`"withinTolerance": false`): read the printed grid counts and worst crossings before going on. Exit code `2` means a file is missing, and the message names the path it expected. The detector expects the same kind of drawing as Battleworld: an oval map with a light lat/lon grid. If the new map is drawn differently, raise it through triage. Do not patch `tools/trace/trace.ts` inside the world's PR.
+2. **Write the seeds.** Create `tools/trace/worlds/<slug>/seeds.json` by hand, with `scale` and one `features` entry per domain id, per unclaimed area (`unclaimed-<n>`) and per wall. Use `tools/trace/worlds/battleworld/seeds.json` as the example. Domains split by the map edge get one seed per edge, and patches of a different colour get one seed each.
+3. **Extract** a draft to a folder outside the repo. The tool refuses to write into `public/` and `src/`:
+
+   ```sh
+   npm run -s trace -- extract --all --world <slug> --out <temp>/<slug>.geojson
+   ```
+
+   Tune seeds and tolerances until the stderr summary has no unexpected `CHECK` flags.
+4. **Hand-correct in [geojson.io](https://geojson.io).** Fix the borders by eye against the reference, keep every `Feature.id` equal to its domain id, and split domains that cross the antimeridian or the map edge into MultiPolygons (see Step 6).
+5. Save the corrected file as `public/data/<slug>/map.geojson`. Commit it together with `calibration.json` and `seeds.json`. The draft and the image stay uncommitted.
+
+## Step 4: Write `public/data/<slug>/world.json`
+
+`world.json` is the manifest, validated by `WorldManifestSchema` in `src/data/schema.ts`. Every field except `projection` is required, and every string must be non-empty.
+
+| Field | Type | Rule | Battleworld value |
+| --- | --- | --- | --- |
+| `slug` | string | The slug from Step 1. It must equal the folder name | `"battleworld"` |
+| `name` | string | Display name. Used on the world switcher button and in error text | `"Battleworld"` |
+| `title` | string | Header title. Use `INTERACTIVE WORLDS // <NAME>`: the header splits it at the last `// `, and narrow screens show only the part after it | `"INTERACTIVE WORLDS // BATTLEWORLD"` |
+| `bootLine` | string | Loading text, shown once the manifest has loaded. Use `ACQUIRING <NAME>…`, with the single ellipsis character `…` (U+2026) | `"ACQUIRING BATTLEWORLD…"` |
+| `universe` | string | The source universe | `"Marvel — Secret Wars (2015)"` |
+| `legendSize` | integer ≥ 1 | Exactly the number of entries in `domains.json`, walls included. Legend numbers must be exactly `1..legendSize` | `41` |
+| `defaultView` | `"globe"` or `"map"` | The view a visitor lands on. The URL leaves out `view=` when it equals this value | `"globe"` |
+| `theme` | slug | The theme id: the file `src/themes/<theme>.css`. It may name an existing theme (Step 8) | `"battleworld"` |
+| `credits` | string | Reference and IP notice: unofficial, not affiliated, who owns the names, and that no artwork is included | see `public/data/battleworld/world.json` |
+| `projection` | object, optional | Reserved for 2D map projection hints. No view reads it yet, so leave it out | (absent) |
+
+The Battleworld manifest, as shipped:
+
+```json
+{
+  "slug": "battleworld",
+  "name": "Battleworld",
+  "title": "INTERACTIVE WORLDS // BATTLEWORLD",
+  "bootLine": "ACQUIRING BATTLEWORLD…",
+  "universe": "Marvel — Secret Wars (2015)",
+  "legendSize": 41,
+  "defaultView": "globe",
+  "theme": "battleworld",
+  "credits": "Unofficial fan recreation. Not affiliated with or endorsed by Marvel. Battleworld and the names of its domains belong to their respective owners. The map is an original vector recreation, and no Marvel artwork is included."
+}
+```
+
+The sample fixture (`tests/fixtures/worlds/sample/world.json`) shows a world that reuses another theme and opens on the 2D map:
+
+```json
+{
+  "slug": "sample",
+  "name": "Sample World",
+  "title": "INTERACTIVE WORLDS // SAMPLE WORLD",
+  "bootLine": "ACQUIRING SAMPLE WORLD…",
+  "universe": "Test fixture (original, synthetic)",
+  "legendSize": 4,
+  "defaultView": "map",
+  "theme": "battleworld",
+  "credits": "Synthetic test fixture. Every name and shape in this pack is original and exists only to exercise the world data layer in tests."
+}
+```
+
+Save every data file as UTF-8 without a BOM, so that `—` and `…` survive intact.
+
+## Step 5: Write `public/data/<slug>/domains.json`
+
+The file is validated by `DomainsFileSchema` in `src/data/schema.ts`. Its top level is:
+
+```json
+{ "planet": "<slug>", "version": 1, "domains": [ … ] }
+```
+
+`planet` equals the slug, and `version` is always `1`. There is one entry in `domains` per legend entry. Walls count, and unclaimed areas do not.
+
+| Field | Required | Rule |
+| --- | --- | --- |
+| `id` | yes | A slug, unique in the file, equal to its `Feature.id` in `map.geojson`. Ids stay stable, because deep links use them (`?domain=<id>`) |
+| `legendNumber` | yes | An integer. Together the legend numbers are exactly `1..legendSize`: no gaps, no duplicates |
+| `name` | yes | Display name |
+| `kind` | yes | `"region"` (an area) or `"wall"` (a line, like Battleworld's Shield) |
+| `ruler` | no | Ruler, if known |
+| `sourceUniverse` | no | The universe or story the domain comes from |
+| `summary` | yes | Original lore, **40–120 words** (see the lore rules below) |
+| `tags` | yes | An array of non-empty strings. It may be empty |
+| `color` | yes | Lowercase `#rrggbb`. Regions use one of the theme's `domain-1…12` values, and walls use the theme's `accent` (see the colour rules below) |
+| `center` | yes | `{ "lat": …, "lon": … }` in degrees. Labels and focus use it. It must lie inside the region (for a MultiPolygon, inside one of its parts). For a wall it must lie within 1° of the line |
+| `notableLocations` | no | An array of non-empty strings |
+| `tiny` | no | `true` only for a region too small to click reliably: under 0.25 % of the sphere. Tiny domains get a 44 × 44 px label button in both views |
+| `loreStatus` | yes | `"unverified"` until a human has reviewed the summary, then `"verified"` |
+
+An example entry from the sample fixture. It is a tiny island next to a larger region, so it needs a different colour:
+
+```json
+{
+  "id": "the-lantern-isle",
+  "legendNumber": 3,
+  "name": "The Lantern Isle",
+  "kind": "region",
+  "summary": "A rocky islet off the eastern shore of Glasswater, crowned by a lighthouse that has burned without pause for longer than anyone has kept records. …",
+  "tags": ["Fixture", "Island"],
+  "color": "#8b3fc4",
+  "center": { "lat": 0.75, "lon": 30.75 },
+  "tiny": true,
+  "loreStatus": "unverified"
+}
+```
+
+**Lore rules**
+
+- Write every summary yourself, in 40–120 words. Never copy or closely paraphrase wikis, comics or other sources. Names of places and rulers are fine. Prose is not.
+- New entries always start as `"loreStatus": "unverified"`. Only the project owner sets `"verified"`, after a review.
+
+**Colour rules**
+
+- Regions whose borders come within 0.2° of each other never share a colour. Battleworld spreads 40 regions over 12 tokens, so reuse tokens between domains that are far apart.
+- The `accent` colour (Battleworld: `#e10600`) is reserved for selection, the selection pulse, walls and alerts. No region uses it, or any hue within ±25° of it (the "red band").
+- Walls use the `accent` value exactly.
+- For a theme listed in `THEME_COLOURS` (Step 8), the integrity tests enforce all of this. For a theme that is not listed, only the neighbour rule is checked, and the rest is up to you.
+
+## Step 6: Check `public/data/<slug>/map.geojson`
+
+The map is an RFC 7946 `FeatureCollection`, validated by `PlanetFeatureCollectionSchema` in `src/data/schema.ts`. Every feature is one of the three kinds below, and `properties` holds only `kind`.
+
+| Kind | `id` | Geometry | `domains.json` entry |
+| --- | --- | --- | --- |
+| `region` | the domain id | `Polygon` or `MultiPolygon` | exactly one, with `kind: "region"` |
+| `wall` | the domain id | `LineString` or `MultiLineString` | exactly one, with `kind: "wall"` |
+| `unclaimed` | `unclaimed-<n>` (`unclaimed-1`, `unclaimed-2`, …) | `Polygon` or `MultiPolygon` | none. It has no legend number and draws as hatched land |
+
+Geometry rules:
+
+- Coordinates are `[lon, lat]` in degrees, with lon in −180…180 and lat in −90…90.
+- Rings are closed (the first position repeats at the end) and have at least 4 positions. Lines have at least 2 positions.
+- **Winding:** either direction is accepted. `rewindForD3` (`src/geo/winding.ts`) rewinds every polygon on load so that d3 draws the smaller area. As a result, no single polygon may cover more than a hemisphere: split a huge region into parts.
+- **The antimeridian and the map edge:** a domain that crosses ±180° becomes a `MultiPolygon` with one part on each side, both cut exactly at `180` and `-180`. A single ring that jumps from 179 to −179 would wrap around the whole globe. The sample fixture's `ember-reach` is the model:
+
+  ```json
+  "geometry": {
+    "type": "MultiPolygon",
+    "coordinates": [
+      [[[170, 0], [180, 0], [180, 20], [170, 20], [170, 0]]],
+      [[[-180, 0], [-170, 0], [-170, 20], [-180, 20], [-180, 0]]]
+    ]
+  }
+  ```
+
+- Land polygons (regions and unclaimed areas) must not overlap by more than 0.01 % of the smaller one.
+- A wall is a line, not a strip. The sample's `the-hollow-wall` is a `LineString` from `[-100, -20]` to `[-100, 20]`.
+
+## Step 7: Register the world
+
+Add the slug to `WORLDS` in `src/worlds/registry.ts`. This is the only TypeScript change a world needs:
+
+```ts
+export const WORLDS = ["battleworld", "new-world"] as const;
+```
+
+- Leave `DEFAULT_WORLD` as `"battleworld"` unless the owner asks for a new default. If it does change, also change `data-world="battleworld"` on the `<html>` tag of `index.html` (`src/themes/themes.test.tsx` checks the two against each other), and the `theme-color` meta tag if the new theme's `bg` differs.
+- There is no runtime discovery: a pack in `public/data/` that is not in `WORLDS` is never loaded.
+
+## Step 8: Theme the world
+
+"The UI changes based on the universe the world comes from": every world ships exactly one theme. You can reuse a theme or create a new one.
+
+### Option A: reuse an existing theme
+
+Set `"theme": "<existing-theme-id>"` in `world.json`, then add the world's selector to that theme's rule in `src/themes/<existing-theme-id>.css`:
+
+```css
+[data-world="battleworld"],
+[data-world="new-world"] {
+  /* …unchanged… */
+}
+```
+
+Without this line the world loads with the neutral grey defaults, and `src/themes/themes.test.tsx` fails. Still write the world's spec, `documentation/specs/worlds/<slug>/AESTHETICS.md`, even if it is short and only points at the theme it reuses.
+
+### Option B: create a new theme
+
+1. **Write the spec first:** `documentation/specs/worlds/<slug>/AESTHETICS.md`. Copy the structure of `documentation/specs/worlds/battleworld/AESTHETICS.md`: the same section numbers as the shared [`documentation/specs/AESTHETICS.md`](../specs/AESTHETICS.md), §1 intent and references from the universe, §2 a token table in the format `` | `bg` | `#0a0a0a` | Role | ``, §3 font families, §8 measured contrast ratios and §9 the world's own Hard Don'ts. The shared spec still applies in full: layout, spacing, type scale, components, motion and the accessibility floor are the same for every world.
+2. **Create `src/themes/<theme>.css`.** Use `src/themes/battleworld.css` as the template. It is unlayered, and it holds one rule scoped to `[data-world="<slug>"]` that sets **every** token below, and nothing else:
+
+   - Chrome colours: `--color-bg`, `--color-surface`, `--color-elevated`, `--color-text`, `--color-text-on-accent`, `--color-text-muted`, `--color-accent`, `--color-accent-hover`, `--color-accent-dim`, `--color-danger`, `--color-warning`, `--color-warning-bg`, `--color-success`, `--color-border`, `--color-ring`.
+   - Map colours: `--color-water`, `--color-graticule`, `--color-domain-border`, `--color-unclaimed`, `--color-unclaimed-hatch`.
+   - Domain fills: `--color-domain-1` through `--color-domain-12`, which must be 12 distinct colours.
+   - Font families: `--font-display`, `--font-mono`, `--font-body`.
+
+   These names come from the `@theme static` block in `src/index.css`. The test fails on any of them left out ("tokens left at the neutral default") and on any name that is not in that block ("is not an index.css token"). Do not add new token names, and do not touch the shared type scale, spacing or radii. Write colours as lowercase hex.
+3. **Import it in `src/index.css`**, next to the existing import:
+
+   ```css
+   @import "./themes/battleworld.css";
+   @import "./themes/<theme>.css";
+   ```
+
+4. **Add the palette check** in `src/data/worldIntegrity.ts`. Add an entry to `THEME_COLOURS` keyed by the theme id, with `palette` (the 12 `domain-*` values, in token order) and `accent`:
+
+   ```ts
+   "<theme>": {
+     palette: ["#……", /* domain-1 … domain-12 */],
+     accent: "#……",
+   },
+   ```
+
+   With the entry in place, the integrity suite checks that the palette has 12 distinct tokens outside the red band, that every region uses a palette token and that every wall uses the accent. Vitest cannot read CSS values here, so the entry repeats the literals: change it whenever the theme file changes. This is a data entry, not a test change.
+5. **Fonts:** prefer system font stacks or the fonts already installed (`@fontsource/rajdhani`, `@fontsource/jetbrains-mono`). A new font package is a new dependency, so raise it through triage first, update `documentation/specs/TECH_STACK.md` and keep within the bundle budget.
+
+Palette rules for every theme:
+
+- Neighbouring domains differ in colour (Step 5). The theme needs enough distinct fills for this, which is why there are 12.
+- `accent` is reserved for selection, walls, focus and alerts. Domain fills keep clear of it: no hue within ±25°.
+- The fills keep readable contrast against `domain-border` and `bg`, and `text-on-accent` is at least 4.5:1 on `accent` (shared spec §2 and §8). Record the measured ratios in the world's spec, §8.
+
+## Step 9: The world switcher
+
+`WorldSwitcher` (`src/ui/WorldSwitcher.tsx`, rendered by `src/ui/Header.tsx`) shows nothing while fewer than two worlds are registered. It appears automatically in the header once `WORLDS` has two or more entries, with no code change:
+
+- The button shows the current world's `world.json` `name` once the world has loaded.
+- The menu lists every registered world as a `{ slug, name }` pair (`REGISTERED_WORLDS`). Its names are derived from the slug alone, upper-cased (`new-world` becomes `NEW-WORLD`), because showing every real name would mean fetching every world's `world.json` up front.
+- Picking a world navigates to `?world=<slug>` (the default world without the parameter), drops `?domain=` and keeps a valid `view`.
+
+The menu shows real names only if `Header.tsx` passes explicit pairs (`<WorldSwitcher worlds={[{ slug: "battleworld", name: "Battleworld" }, …]} />`), with each `name` equal to that world's `world.json` `name`. `src/ui/**` is on the never-change list, so do not make that edit inside a world's PR. Request it through triage.
+
+## Step 10: Tests that pick the world up automatically
+
+Do not edit any test. Once the slug is in `WORLDS`, these suites run for the new world as well:
+
+| Suite | What it checks for every registered world |
+| --- | --- |
+| `src/data/integrity.test.ts` (with `src/data/worldIntegrity.ts`) | All three files exist; the contract (slug and planet equal the folder, `legendSize`, legend numbers `1..legendSize`, unique ids, every feature paired with one domain); geometry (area below 2π, centers inside, no overlaps); summaries of 40–120 words with a `loreStatus`; neighbour colours; tiny domains; theme palette rules (only for themes in `THEME_COLOURS`) |
+| `src/themes/themes.test.tsx` | The theme file is imported in `src/index.css`, it contains `[data-world="<slug>"]` and it overrides every themed token with declared names only |
+| `tests/e2e/domains.spec.ts` | Every domain end to end: the globe deep link, a keyboard pick from the domain list and the map deep link (`?world=<slug>` for every world except the default) |
+
+`src/worlds/registry.test.ts` keeps proving, with the sample fixture, that a second world loads through `loadWorld` and passes the same integrity suite.
+
+## Step 11: Verify
+
+Run these from the repo root. Each must pass before you open the PR:
+
+```sh
+npm run lint
+npm run typecheck
+npx vitest run src/data src/worlds src/themes   # fast check of the world's data, registry and theme
+npm test                                        # the full unit and integrity suite
+npm run build                                   # typecheck, production build, bundle-size check
+npm run test:e2e                                # Playwright; needs `npx playwright install chromium` once
+```
+
+On a slow machine, run the targeted e2e file only (`npx playwright test tests/e2e/domains.spec.ts`) and leave the full run to CI.
+
+Then look at the world in the browser: `npm run dev`, then open `/?world=<slug>` (globe) and `/?world=<slug>&view=map` (2D map). Check the header title, the theme colours, a tiny domain's label button, the wall and the switcher. AI agents use their reserved port (`npm run dev -- --port 5197 --strictPort`) and leave 5173 and 4173 to the user.
+
+## Step 12: Open the pull request
+
+1. Create a branch, for example `feat/world-<slug>`.
+2. Confirm that no image is staged: `git diff --cached --name-only` must not list any `.jpeg`, `.jpg` or `.png` from `documentation/references/`.
+3. Commit only the files from [What a new world touches](#what-a-new-world-touches).
+4. Open the PR with the checklist below in its description and `Closes #<issue>` if there is one. Wait for green CI, which runs lint, typecheck, unit, e2e and build.
+
+## What must never change
+
+These parts are generic. If adding a world seems to need a change here, that is a bug in the generic layer: raise it through Triage Mode instead of patching it inside the world's PR (ARCHITECTURE.md §5.8).
+
+- `src/views/**`: the globe and map renderers.
+- `src/ui/**`: header, switcher, inspector, list, loading and error states.
+- `src/state/**`: the store and the URL sync. Also `src/geo/**` and `src/App.tsx`.
+- `src/data/schema.ts` and `src/data/loadPlanet.ts` (the loader). The `THEME_COLOURS` entry in `src/data/worldIntegrity.ts` is the one exception.
+- Tests: `src/**/*.test.ts(x)`, `tests/e2e/**`, `tests/fixtures/**`.
+- `tools/trace/trace.ts`, other worlds' packs, themes and trace inputs, and the shared `documentation/specs/AESTHETICS.md`.
+
+## Troubleshooting
+
+### Errors from `loadWorld`
+
+`loadWorld` (`src/data/loadPlanet.ts`) rejects with a `PlanetLoadError`. The app then shows its error state, and the message is in the browser console and in the Vitest output.
+
+| Message | Cause and fix |
+| --- | --- |
+| `"<slug>" is not a registered world` | The slug is not in `WORLDS`, or does not match the slug pattern. Fix the registry entry (Step 7) |
+| `Request for /data/<slug>/world.json failed with HTTP 404` (kind `network`) | The folder or file name is wrong. It must be exactly `public/data/<slug>/world.json`, `domains.json` and `map.geojson` |
+| `/data/<slug>/… is not valid JSON` (kind `parse`) | A JSON syntax error: a trailing comma, a comment or an unescaped quote. Run the file through a JSON validator |
+| `… does not match the data contract:` followed by a field path | A schema error. Common ones: an uppercase or 3-digit `color` (must be lowercase `#rrggbb`); a missing `loreStatus`, `tags` or `summary`; an id that is not a slug; a lon outside ±180 (often a ring that crosses the antimeridian); a ring with fewer than 4 positions; a `properties.kind` other than `region`, `wall` or `unclaimed`; an unclaimed id that is not `unclaimed-<n>`; `version` not `1`; `defaultView` not `globe` or `map` |
+| `…world.json declares slug "x", expected "<slug>"` | `world.json` `slug` differs from the folder name |
+| `…domains.json declares planet "x", expected "<slug>"` | `domains.json` `planet` differs from the folder name |
+| `…declares legendSize N, but …domains.json lists M domains` | Make `legendSize` equal to the number of entries in `domains.json`, walls included and unclaimed areas excluded |
+| `…"<id>" has legendNumber N, above legendSize M` | Renumber the domains as exactly `1..legendSize` |
+| `…uses legendNumber N more than once` | Two entries share a legend number |
+| `…contains the domain id "<id>" more than once` | Two entries share an id |
+
+### Failures in the integrity suite (`src/data/integrity.test.ts`)
+
+| Message | Cause and fix |
+| --- | --- |
+| `<slug>/world.json does not match WorldManifestSchema` (and the same for `domains.json` and `map.geojson`) | A schema error, as above. Compare the file with Steps 4 to 6 |
+| `world.json slug "x" is not the folder "<slug>"`, `domains.json planet "x" is not the folder "<slug>"` | Use the same slug everywhere (Step 1) |
+| `legendSize N, but M domains`, `legend numbers [...] are not 1..N` | Fix `legendSize` or renumber the domains |
+| `duplicate domain id …`, `duplicate feature id …`, `duplicate legend number …` | Make each one unique. An edge-split domain is **one** `MultiPolygon` feature, not two features with the same id |
+| `feature <id> (region) has no domain`, `domain <id> has no feature` | Ids in `map.geojson` and `domains.json` must match one to one (unclaimed areas excepted). Check for typos |
+| `feature <id> is a wall, its domain a region` | `properties.kind` and the domain's `kind` differ |
+| `<id> has a polygon of area …` | The polygon covers more than a hemisphere after rewinding. Usually a ring crosses ±180° (split it at the antimeridian, Step 6), is self-intersecting, or is a genuinely huge region that must be split into parts |
+| `<id> center lies outside its geometry` | Move `center` inside the region. For a crescent or edge-split shape, pick a point inside one part |
+| `<id> center is N° off its wall` | Move the wall's `center` onto its line (within 1°) |
+| `<a> / <b>` (overlap test) | The two land polygons overlap. Fix the shared border in geojson.io so the polygons only touch |
+| `<a> / <b> (#rrggbb)` (neighbour colour test) | Two regions that touch share a colour. Give one of them another palette token (a tiny island next to its mainland is the classic case) |
+| `<id> is tiny but covers N % of the sphere`, `<id> is tiny but not a region` | Remove `tiny` from large regions and from walls |
+| `<id> summary has N words` | Rewrite the summary to 40–120 words |
+| `<id> colour #… is not a palette token` | Use one of the theme's `domain-1…12` values, or update `THEME_COLOURS` if the theme changed |
+| `<id> colour #… is in the red band` | The fill is too close to `accent`. Choose another token |
+| `wall <id> is #…, not the accent #…` | Set the wall's `color` to the theme's `accent` |
+| A timeout in the overlap test | The grid check scales with the pack (about 10 s for Battleworld's 41 domains, limit 60 s). Simplify over-detailed rings: trace output is already simplified to 0.1° |
+
+### Failures in the theme suite (`src/themes/themes.test.tsx`)
+
+| Failure | Fix |
+| --- | --- |
+| `imports a theme file for <slug> that is scoped to its slug` | Add `@import "./themes/<theme>.css";` to `src/index.css`, and `[data-world="<slug>"]` to that theme's rule (Step 8) |
+| `Missing or empty ./<theme>.css` | `world.json` `theme` names a file that does not exist in `src/themes/` |
+| `tokens left at the neutral default` | The theme file is missing one of the tokens listed in Step 8, Option B |
+| `--x is not an index.css token` | The theme file declares a name that is not in `src/index.css`. Remove it or fix the typo |
+| `themes the page with the default world before any script runs` | `DEFAULT_WORLD` changed but `index.html` did not (Step 7) |
+
+### Other symptoms
+
+- **`src/worlds/registry.test.ts`: `never lists the fixture world`**: `sample` was added to `WORLDS`. That slug belongs to the test fixture. Choose another one.
+- **The world loads in grey:** the theme's selector does not include `[data-world="<slug>"]` (Step 8).
+- **A domain draws as a band around the whole globe, or the whole globe fills in:** a ring crosses the antimeridian without being split (Step 6).
+- **An edge-split domain shows the `CHECK` flag in the trace summary, or only one half appears:** give it one seed per map edge in `seeds.json` and keep both parts in one `MultiPolygon` feature.
+- **A domain cannot be clicked reliably:** if it covers less than 0.25 % of the sphere, mark it `"tiny": true` to give it a label button.
+- **The switcher does not appear:** fewer than two slugs are in `WORLDS`.
+- **Mojibake (`â€"` instead of `—`):** the file was saved in a legacy code page. Re-save it as UTF-8 without a BOM.
+
+## Checklist
+
+- [ ] Slug chosen (Step 1), lowercase kebab-case, not `sample`, identical in every place.
+- [ ] Reference at `documentation/references/<slug>.<ext>`, confirmed git-ignored, never staged (Step 2).
+- [ ] `tools/trace/worlds/<slug>/calibration.json` (calibrate exits `0`) and `seeds.json` written. Draft extracted outside the repo and hand-corrected (Step 3).
+- [ ] `public/data/<slug>/world.json` with every required field, `legendSize` equal to the domain count and `credits` filled in (Step 4).
+- [ ] `public/data/<slug>/domains.json`: `planet` is the slug, `version: 1`, legend numbers `1..legendSize`, original 40–120-word summaries, `loreStatus: "unverified"`, palette colours, walls in the accent, `tiny` only on small regions (Step 5).
+- [ ] `public/data/<slug>/map.geojson`: ids match the domains, three kinds only, antimeridian splits, walls as lines, `unclaimed-<n>` ids, no overlaps (Step 6).
+- [ ] `src/worlds/registry.ts`: one entry added to `WORLDS` (Step 7).
+- [ ] Theme: the selector added to a reused theme, **or** a new `src/themes/<theme>.css` with every token, its `@import` in `src/index.css` and its `THEME_COLOURS` entry (Step 8).
+- [ ] `documentation/specs/worlds/<slug>/AESTHETICS.md` written (Step 8).
+- [ ] `README.md` Disclaimer covers the new rights holder, if there is one.
+- [ ] No file on the never-change list touched.
+- [ ] `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` and the e2e tests pass. Both views checked in the browser (Step 11).
+- [ ] PR opened with this checklist, no images staged, CI green (Step 12).
