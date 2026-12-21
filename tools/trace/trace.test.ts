@@ -480,6 +480,9 @@ describe("extractSubmapFeatures", () => {
       ["east", "district", "surface"],
       ["outline-surface", "outline", "surface"],
     ]);
+    const outline = collection.features[2];
+    expect(outline.geometry.type).toBe("Polygon");
+    expect(outline.geometry.coordinates).toHaveLength(1); // the internal black border is not a hole or split
     const west = collection.features[0];
     const westPoints = positionTuples(west.geometry.coordinates);
     const xs = westPoints.map(([x]) => x);

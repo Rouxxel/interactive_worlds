@@ -2922,6 +2922,9 @@ export function extractFeatures(
 
 // --- sub-maps ----------------------------------------------------------------
 
+/** Dark internal district borders left after `absorbPx` are closed for layer outlines, not districts. */
+const SUBMAP_OUTLINE_CLOSE_PX = 3;
+
 export interface SubmapCrop {
   /** Rectangle in reference-image pixels. */
   x: number;
@@ -3103,8 +3106,24 @@ export function extractSubmapFeatures(img: RgbaImage, config: SubmapConfig): Sub
     entries.forEach((entry, index) => {
       if (layerOf.get(entry.id) === layer.id) wanted.add(index);
     });
+    const inside = new Uint8Array(result.labels.length);
+    for (let p = 0; p < result.labels.length; p++) if (wanted.has(result.labels[p])) inside[p] = 1;
+    // District extraction deliberately stops at unseeded scenic land. For a multi-district layer
+    // footprint, though, the narrow dark line between two seeded districts is interior art rather
+    // than a hole or a split. Close that line in the temporary union mask, then fill remaining
+    // small enclosed holes; neither step changes the district geometries themselves.
+    const closed =
+      wanted.size > 1
+        ? erode(
+            dilate(inside, result.width, result.height, SUBMAP_OUTLINE_CLOSE_PX),
+            result.width,
+            result.height,
+            SUBMAP_OUTLINE_CLOSE_PX,
+          )
+        : inside;
     const union = new Int32Array(result.labels.length).fill(-1);
-    for (let p = 0; p < result.labels.length; p++) if (wanted.has(result.labels[p])) union[p] = 0;
+    for (let p = 0; p < closed.length; p++) if (closed[p]) union[p] = 0;
+    fillHoles(union, result.width, result.height, o.holeMaxPx);
     const geometry = regionGeometry(union, raster, 0, toPlanar, o);
     if (!geometry) throw new Error(`${layer.id}: no layer outline could be traced`);
     features.push({

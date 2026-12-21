@@ -96,7 +96,7 @@ The command reads `tools/trace/worlds/<slug>/submaps/<domain-id>.json`:
 - Every district has one seed. All districts compete in one run, then `Feature.id` is the district id and `properties` is `{ "kind": "district", "layer": <layer id> }`.
 - The F-23 colour classification is reused, but the fill rules are stricter than on the whole-world map: unseeded scenic land (rock, stalactites and other artwork that is not a district) is never claimed. Dark outlines and label pixels may still join the district they border; `masks` force arrows and lettering to water first.
 - Coordinates are planar. The crop's longer side is scaled uniformly to span 0–1000, the shorter side keeps the same scale, and y points down. No graticule or calibration mesh is used.
-- After the district features, the extractor writes one `outline-<layer>` feature per layer from the raster union of that layer's districts. A Manhattan run therefore writes 4 districts plus 2 outlines.
+- After the district features, the extractor writes one `outline-<layer>` feature per layer from the raster union of that layer's districts. Multi-district unions are lightly closed and small enclosed holes are filled so internal district borders do not become cracks; district geometries themselves are unchanged. A Manhattan run therefore writes 4 districts plus 2 outlines.
 - The output is a draft for hand correction: write it outside `public/` and `src/` (or to stdout). The reference image and any local overlay crop stay uncommitted.
 
 For Battleworld's Manhattan inset the surface seeds are `manhattan-1610` (c, the yellow top), `manhattan-616` (b, the red body) and `new-attilan` (a, the pale islet inside b); the below seed is `monster-metropolis` (d, the hanging cavern under b).
