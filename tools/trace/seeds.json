@@ -4,7 +4,7 @@
   "features": [
     { "id": "greenland", "legendNumber": 1, "kind": "region", "tolerance": 14, "seeds": [[2265, 420], [1380, 541], [3105, 472]] },
     { "id": "dystopia", "legendNumber": 2, "kind": "region", "tolerance": 18, "seeds": [[2472, 598]] },
-    { "id": "domain-of-apocalypse", "legendNumber": 3, "kind": "region", "tolerance": 14, "seeds": [[1020, 850], [3712, 1095]] },
+    { "id": "domain-of-apocalypse", "legendNumber": 3, "kind": "region", "tolerance": 14, "seeds": [[1020, 850], [3712, 1095], [1090, 1590]] },
     { "id": "egyptia", "legendNumber": 4, "kind": "region", "tolerance": 14, "seeds": [[1150, 820]] },
     { "id": "technopolis", "legendNumber": 5, "kind": "region", "tolerance": 14, "seeds": [[1130, 1210]] },
     { "id": "valley-of-doom", "legendNumber": 6, "kind": "region", "tolerance": 14, "seeds": [[1250, 1000]] },
@@ -42,7 +42,6 @@
     { "id": "the-deadlands", "legendNumber": 38, "kind": "region", "tolerance": 14, "seeds": [[1311, 1928], [3160, 1990]] },
     { "id": "perfection", "legendNumber": 39, "kind": "region", "tolerance": 14, "seeds": [[1610, 1980]] },
     { "id": "new-xandar", "legendNumber": 40, "kind": "region", "tolerance": 14, "seeds": [[2260, 1936]] },
-    { "id": "the-shield", "legendNumber": 41, "kind": "wall", "tolerance": 25, "seeds": [[1480, 1857]] },
-    { "id": "unclaimed-1", "kind": "unclaimed", "tolerance": 14, "seeds": [[1090, 1590]] }
+    { "id": "the-shield", "legendNumber": 41, "kind": "wall", "tolerance": 25, "seeds": [[1480, 1857]] }
   ]
 }
