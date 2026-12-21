@@ -4,9 +4,9 @@ import realDomainsRaw from "../../public/data/battleworld/domains.json?raw";
 import realMapRaw from "../../public/data/battleworld/map.geojson?raw";
 import realManifestRaw from "../../public/data/battleworld/world.json?raw";
 import type { WorldSlug } from "../worlds/registry";
-import { loadPlanet, loadWorld, PlanetLoadError } from "./loadPlanet";
+import { loadWorld, PlanetLoadError } from "./loadPlanet";
 import type { PlanetLoadErrorKind } from "./loadPlanet";
-import type { DomainsFile, PlanetFeatureCollection, WorldData, WorldManifest } from "./schema";
+import type { DomainsFile, PlanetData, PlanetFeatureCollection, WorldData, WorldManifest } from "./schema";
 
 const MANIFEST_URL = "/data/battleworld/world.json";
 const DOMAINS_URL = "/data/battleworld/domains.json";
@@ -289,11 +289,12 @@ describe("loadWorld", () => {
   });
 });
 
-describe("loadPlanet", () => {
-  it("is an alias of loadWorld until its callers switch (F-15)", async () => {
+describe("loadWorld as PlanetData", () => {
+  it("returns world data usable wherever PlanetData is expected, manifest included", async () => {
     stubFetch();
-    const planet = await loadPlanet("battleworld");
-    expect((planet as WorldData).manifest.slug).toBe("battleworld");
+    const world: WorldData = await loadWorld("battleworld");
+    const planet: PlanetData = world;
+    expect(world.manifest.slug).toBe("battleworld");
     expect(planet.domains).toHaveLength(3);
   });
 });

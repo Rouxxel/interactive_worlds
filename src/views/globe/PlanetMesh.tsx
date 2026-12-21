@@ -55,10 +55,11 @@ const SELECTED_BORDER_TEXELS = 4.5;
 const HOVER_WALL_TEXELS = 6;
 const SELECTED_WALL_TEXELS = 8;
 /**
- * `text` at this alpha over a domain tone lightens it by about one step of the
- * `domain-1…8` ramp (≈ 11/255 per channel; AESTHETICS.md §2).
+ * Hover wash: `text` at this alpha over the domain's fill, strong enough to read on vivid
+ * fills. Matches `fill-text/18` in the 2D map's `DomainHighlights`, and stays below the
+ * selection's 20 % `accent-dim` red plus its thicker `accent` border, so selection reads stronger.
  */
-const HOVER_LIGHTEN_ALPHA = 0.06;
+const HOVER_LIGHTEN_ALPHA = 0.18;
 
 /** Token colours for the highlight overlay (AESTHETICS.md §2 map states). */
 export interface HighlightPalette {
@@ -344,8 +345,8 @@ function paintSelection(
 }
 
 /**
- * Repaints the hover overlay, drawn under the selection overlay: the hovered domain one tone
- * lighter with a `text` border. Hovering the selection only lightens it under the red wash.
+ * Repaints the hover overlay, drawn under the selection overlay: the hovered domain
+ * lightened (an 18 % `text` wash) with a `text` border. Hovering the selection only lightens it under the red wash.
  */
 function paintHover(
   ctx: OverlayContext,

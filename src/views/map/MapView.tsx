@@ -34,8 +34,6 @@ import ZoomControls from "./ZoomControls.tsx";
 export const FALLBACK_SIZE: MapSize = { width: 960, height: 540 };
 /** AESTHETICS §9: the graticule is a static 15° grid. */
 const GRATICULE_STEP_DEG = 15;
-/** All region names show from this zoom on; below it only the selected label does, so 1× is not a wall of text. */
-export const LABEL_ZOOM = 2;
 /** Spacing of the unclaimed-land hatch lines, in px at 1×. */
 const HATCH_PX = 6;
 /** Starting radius of the selection pulse ring in screen px; `.selection-pulse` scales it 8×. */
@@ -109,7 +107,6 @@ export default function MapView({ store = appStore }: MapViewProps) {
   const selectedId = useAppState(selectSelectedId, store);
   const hoveredId = useAppState(selectHoveredId, store);
   const [pointer, setPointer] = useState<PointerPosition>(null);
-  const [zoomedIn, setZoomedIn] = useState(false);
   // Booleans, not the scale: they only change at the limits, so zoom frames do not re-render the map.
   const [atMinZoom, setAtMinZoom] = useState(true);
   const [atMaxZoom, setAtMaxZoom] = useState(false);
@@ -149,7 +146,6 @@ export default function MapView({ store = appStore }: MapViewProps) {
     applyLayerTransform(layerRef.current, t);
     placeAnchors(labelsRef.current, t);
     placeAnchors(markersRef.current, t);
-    setZoomedIn(t.k >= LABEL_ZOOM);
     setAtMinZoom(t.k <= MIN_ZOOM + ZOOM_EPSILON);
     setAtMaxZoom(t.k >= MAX_ZOOM - ZOOM_EPSILON);
   }, []);
@@ -264,7 +260,7 @@ export default function MapView({ store = appStore }: MapViewProps) {
             <WallPaths shapes={geometry.shapesById} hoveredId={hoveredId} selectedId={selectedId} />
           </g>
           <g ref={labelsRef}>
-            <DomainLabels anchors={geometry.labels} selectedId={selectedId} showAll={zoomedIn} />
+            <DomainLabels anchors={geometry.labels} selectedId={selectedId} />
             {/* Screen-space anchored like the labels, so the ring keeps its pixel size at every zoom. */}
             {pulse !== null && pulseAnchor !== undefined && (
               <g

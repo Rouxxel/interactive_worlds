@@ -48,7 +48,7 @@ Every theme defines **all** of these tokens (values in its theme spec §2 and it
 - Wall domains (`kind: "wall"`, e.g. Battleworld's Shield) use `accent`; unclaimed land uses the neutral `unclaimed` hatch.
 - No user-facing light/dark or theme switcher: each world ships exactly one theme.
 - **Map states (all worlds):**
-  - hover: the fill lightens one step (a 6 % `text` wash) and the border turns `text`;
+  - hover: the fill lightens (an 18 % `text` wash, strong enough to read on vivid fills) and the border turns `text`;
   - selected: `accent-dim` fill over the domain colour, a 2 px `accent` border, and the label on an `accent` plate in `text-on-accent`;
   - map labels are `text` with a 3 px `bg` halo (SVG `paint-order: stroke`; canvas stroke-then-fill), so they stay legible over every tone;
   - wall domains (Battleworld: The Shield) are always drawn in `accent` as a 2 px line.

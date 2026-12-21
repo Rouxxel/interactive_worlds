@@ -49,7 +49,7 @@ function featureId(feature: Feature): string | null {
  * Returns the id of the domain at `p`, or `null` for unclaimed land and water.
  * A wall (The Shield) wins over a containing region when `p` is within
  * `wallToleranceDeg` of its line; the nearest wall wins if several qualify.
- * `data.features` must be in d3 winding (as produced by `loadPlanet`).
+ * `data.features` must be in d3 winding (as produced by `loadWorld`).
  */
 export function pickDomain(p: { lon: number; lat: number }, data: PlanetData, wallToleranceDeg: number): string | null {
   const point: LonLatPair = [p.lon, p.lat];
