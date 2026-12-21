@@ -241,6 +241,32 @@ test("?view=map opens the map directly on first load", async ({ page }) => {
   await expect(page.locator("main canvas")).toHaveCount(0);
 });
 
+// F-06: the 48 px header floats over the map. In a short window (the user's was 1024 × 441) the
+// whole oval must sit below the header and inside the viewport at 1×, as rendered: measured size,
+// fit and the initial zoom transform together.
+for (const [width, height] of [
+  [1024, 441],
+  [1280, 500],
+]) {
+  test(`${width} × ${height}: the whole map oval is visible below the header at 1×`, async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width, height });
+    await page.goto("/?view=map");
+    const water = page.locator("main path[data-water]");
+    await expect(water).toBeVisible({ timeout: 30_000 });
+    const header = await page.locator("header").first().boundingBox();
+    expect(header).not.toBeNull();
+    const headerBottom = header!.y + header!.height;
+    await expect
+      .poll(async () => {
+        const box = await water.boundingBox();
+        return box !== null && box.y >= headerBottom && box.y + box.height <= height && box.x >= 0 && box.x + box.width <= width;
+      })
+      .toBe(true);
+  });
+}
+
 test("375 × 812: the deep-linked domain opens a 60 % sheet, every visible button is ≥ 44 × 44, the handle resizes and closes it", async ({
   page,
 }) => {

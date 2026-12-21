@@ -62,9 +62,49 @@ export function visibleCenter(
   return [(x0 + x1) / 2, (y0 + y1) / 2];
 }
 
-/** The oval world projection, fitted so the whole sphere fills `size` (PRD §2). */
-export function createMapProjection(size: MapSize): GeoProjection {
-  return geoNaturalEarth1().fitSize([size.width, size.height], { type: "Sphere" });
+/** Height of the floating header (`--spacing-header`), used where the token cannot be read (jsdom). */
+export const HEADER_FALLBACK_PX = 48;
+/** Air between the fitted oval and the edges of the area it is fitted to (`--spacing-space-3`). */
+export const MAP_MARGIN_PX = 12;
+/** Width of the open domain list on the left (`w-[280px]` in `src/ui/DomainList.tsx`). */
+export const DOMAIN_LIST_PX = 280;
+
+/**
+ * The floating header's height in CSS px, from the `--spacing-header` token. The header sits over
+ * the top of `<main>`, and so over the top of the map.
+ */
+export function headerHeightPx(): number {
+  if (typeof document === "undefined" || typeof getComputedStyle !== "function") return HEADER_FALLBACK_PX;
+  const value = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--spacing-header"));
+  return Number.isFinite(value) && value >= 0 ? value : HEADER_FALLBACK_PX;
+}
+
+/** Chrome floating over the map's edges, in CSS px: the header on top, the open domain list on the left. */
+export interface MapInsets {
+  top: number;
+  left: number;
+}
+
+/** The insets of the app's chrome: the header always, the 280 px domain list when it opens by default. */
+export function mapInsets(listOpen: boolean): MapInsets {
+  return { top: headerHeightPx(), left: listOpen ? DOMAIN_LIST_PX : 0 };
+}
+
+/**
+ * The oval world projection (PRD §2), fitted with a `MAP_MARGIN_PX` margin into the part of `size`
+ * below the floating header (`top`), so at 1× the whole oval is in view. The list panel is not
+ * subtracted (it can be closed); the pan extent leaves room to slide the map clear of it instead.
+ */
+export function createMapProjection(size: MapSize, top: number = headerHeightPx()): GeoProjection {
+  const m = MAP_MARGIN_PX;
+  const y0 = Math.min(top + m, Math.max(0, size.height - 2 * m));
+  return geoNaturalEarth1().fitExtent(
+    [
+      [m, y0],
+      [Math.max(m + 1, size.width - m), Math.max(y0 + 1, size.height - m)],
+    ],
+    { type: "Sphere" },
+  );
 }
 
 /**
@@ -199,14 +239,24 @@ export interface MapZoom {
 
 /**
  * Binds d3-zoom (1×–8×, panning clamped to the map) to `target`, calling `onTransform` on every
- * change. A focus move is cancelled as soon as the user drags, scrolls or pinches.
+ * change. A focus move is cancelled as soon as the user drags, scrolls or pinches. The pan extent
+ * reaches `insets` beyond the map's top and left, so at every zoom the map can be dragged down
+ * clear of the floating header and right clear of the domain list.
  */
-export function bindZoom(target: HTMLElement, size: MapSize, onTransform: (t: ZoomTransform) => void): MapZoom {
+export function bindZoom(
+  target: HTMLElement,
+  size: MapSize,
+  onTransform: (t: ZoomTransform) => void,
+  insets: MapInsets = mapInsets(false),
+): MapZoom {
   const bounds: ScreenRect = [
+    [-insets.left, -insets.top],
+    [size.width, size.height],
+  ];
+  let visible: ScreenRect = [
     [0, 0],
     [size.width, size.height],
   ];
-  let visible: ScreenRect = bounds;
   let frame: number | null = null;
   const cancel = () => {
     if (frame !== null) cancelAnimationFrame(frame);

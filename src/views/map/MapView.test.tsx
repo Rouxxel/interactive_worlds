@@ -19,13 +19,15 @@ import {
   bindZoom,
   createMapProjection,
   cubicBezier,
+  DOMAIN_LIST_PX,
+  mapInsets,
   focusTransform,
   FOCUS_MIN_ZOOM,
   INSPECTOR_DRAWER_PX,
   visibleArea,
   visibleCenter,
 } from "./mapTransform.ts";
-import type { MapSize } from "./mapTransform.ts";
+import type { MapInsets, MapSize } from "./mapTransform.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -165,6 +167,93 @@ describe("visibleCenter / pan-to offset", () => {
   it("centres a domain at y ≈ 0.4 × 812 / 2 with the sheet open at 375 × 812", () => {
     const [, y] = panTo("manhattan", PHONE, "sheet");
     expect(Math.abs(y - (0.4 * 812) / 2)).toBeLessThanOrEqual(0.02 * ((0.4 * 812) / 2));
+  });
+});
+
+/*
+ * F-06: the 48 px header floats over the top of <main>, and the map sits under it. The oval must be
+ * fitted below the header at 1×, and at any zoom the pan extent must let its top come clear of it.
+ * The short viewports (a 1280 × 720 or 1440 × 760 browser window, a 1024 × 600 netbook) are where a
+ * fit to the whole of <main> put the oval's top under the header.
+ */
+describe("map vs the floating header (F-06)", () => {
+  const HEADER_PX = 48;
+  /** The fit must leave at least this much air between the header and the oval's top. */
+  const MIN_MARGIN_PX = 8;
+  const SIZES: MapSize[] = [
+    { width: 1440, height: 900 },
+    { width: 1024, height: 768 },
+    { width: 1280, height: 720 },
+    { width: 1440, height: 760 },
+    { width: 1024, height: 600 },
+    // The user's window in the F-06 report, and another short one: height-limited fits.
+    { width: 1024, height: 441 },
+    { width: 1280, height: 500 },
+  ];
+
+  /**
+   * Binds the zoom at `size`, zooms to `k` around the map's centre, then drags the map by
+   * (dx, dy) with the mouse, as far as d3-zoom's clamping allows; returns the final transform.
+   */
+  function dragged(size: MapSize, k: number, dx: number, dy: number, insets?: MapInsets) {
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    try {
+      const controller = bindZoom(target, size, () => {}, insets);
+      if (k !== 1) controller.focus([size.width / 2, size.height / 2], false);
+      // d3-zoom listens for the move on `event.view`; jsdom rejects vitest's window there, so set it after.
+      const mouse = (type: string, x: number, y: number) => {
+        const event = new MouseEvent(type, { clientX: x, clientY: y, bubbles: true });
+        Object.defineProperty(event, "view", { value: window });
+        return event;
+      };
+      const [x0, y0] = [size.width / 2, size.height / 2];
+      target.dispatchEvent(mouse("mousedown", x0, y0));
+      window.dispatchEvent(mouse("mousemove", x0 + dx, y0 + dy));
+      window.dispatchEvent(mouse("mouseup", x0 + dx, y0 + dy));
+      const t = zoomTransform(target);
+      controller.destroy();
+      return t;
+    } finally {
+      target.remove();
+    }
+  }
+
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    // A drag makes d3 swallow the next click until a 0 ms timeout clears it; let it run.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  for (const size of SIZES) {
+    const label = `${size.width} × ${size.height}`;
+
+    it(`fits the whole oval below the header at 1× (${label})`, () => {
+      const projection = createMapProjection(size);
+      const [, top] = projection([0, 90])!;
+      const [, bottom] = projection([0, -90])!;
+      const [west] = projection([-180, 0])!;
+      const [east] = projection([180, 0])!;
+      expect(top).toBeGreaterThanOrEqual(HEADER_PX + MIN_MARGIN_PX);
+      expect(bottom).toBeLessThanOrEqual(size.height);
+      expect(west).toBeGreaterThanOrEqual(0);
+      expect(east).toBeLessThanOrEqual(size.width);
+    });
+
+    it(`lets the oval's top be panned clear of the header at 2× (${label})`, () => {
+      const pole = createMapProjection(size)([0, 90])!;
+      const t = dragged(size, FOCUS_MIN_ZOOM, 0, size.height);
+      expect(t.k).toBe(FOCUS_MIN_ZOOM);
+      expect(t.y + t.k * pole[1]).toBeGreaterThanOrEqual(HEADER_PX);
+    });
+  }
+
+  it("lets the western edge be panned clear of the open 280 px domain list (≥ 1024 px)", () => {
+    const size: MapSize = { width: 1024, height: 768 };
+    const west = createMapProjection(size)([-180, 0])!;
+    const t = dragged(size, FOCUS_MIN_ZOOM, size.width, 0, mapInsets(true));
+    expect(t.k).toBe(FOCUS_MIN_ZOOM);
+    expect(t.x + t.k * west[0]).toBeGreaterThanOrEqual(DOMAIN_LIST_PX);
   });
 });
 
