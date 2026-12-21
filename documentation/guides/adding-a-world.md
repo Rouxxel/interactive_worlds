@@ -16,10 +16,9 @@ Two worked examples are used throughout:
 | Add (local only, never committed) | `documentation/references/<slug>.jpeg` (or `.jpg`, `.png`) |
 | Add | `tools/trace/worlds/<slug>/calibration.json`, `tools/trace/worlds/<slug>/seeds.json` |
 | Add | `public/data/<slug>/world.json`, `public/data/<slug>/domains.json`, `public/data/<slug>/map.geojson` |
-| Change: one entry | `src/worlds/registry.ts` (`WORLDS`) |
+| Change: two entries | `src/worlds/registry.ts` (`WORLDS` and `WORLD_NAMES`) |
 | Add a new theme, **or** change one selector line to reuse a theme | `src/themes/<theme>.css` |
 | Change: one `@import` line (new theme only) | `src/index.css` |
-| Change: one entry (new theme only) | `THEME_COLOURS` in `src/data/worldIntegrity.ts` |
 | Add | `documentation/specs/worlds/<slug>/AESTHETICS.md` |
 | Change: one line (recommended) | `README.md`: the Disclaimer, when the world comes from another rights holder |
 
@@ -187,7 +186,7 @@ An example entry from the sample fixture. It is a tiny island next to a larger r
 - Regions whose borders come within 0.2° of each other never share a colour. Battleworld spreads 40 regions over 12 tokens, so reuse tokens between domains that are far apart.
 - The `accent` colour (Battleworld: `#e10600`) is reserved for selection, the selection pulse, walls and alerts. No region uses it, or any hue within ±25° of it (the "red band").
 - Walls use the `accent` value exactly.
-- For a theme listed in `THEME_COLOURS` (Step 8), the integrity tests enforce all of this. For a theme that is not listed, only the neighbour rule is checked, and the rest is up to you.
+- For a theme whose `src/themes/<theme>.css` declares `--color-domain-*` tokens (Step 8), the integrity tests enforce all of this: they read the palette and `--color-accent` from that file. For a theme without domain tokens, only the neighbour rule is checked, and the rest is up to you.
 
 ## Step 6: Check `public/data/<slug>/map.geojson`
 
@@ -221,11 +220,18 @@ Geometry rules:
 
 ## Step 7: Register the world
 
-Add the slug to `WORLDS` in `src/worlds/registry.ts`. This is the only TypeScript change a world needs:
+Add the slug to `WORLDS` and its name to `WORLD_NAMES` in `src/worlds/registry.ts`. This is the only TypeScript change a world needs:
 
 ```ts
 export const WORLDS = ["battleworld", "new-world"] as const;
+
+export const WORLD_NAMES: Readonly<Record<WorldSlug, string>> = {
+  battleworld: "Battleworld",
+  "new-world": "New World",
+};
 ```
+
+- The name must equal `world.json` `name` exactly: `src/worlds/registry.test.ts` fails otherwise, and TypeScript fails if a slug has no name.
 
 - Leave `DEFAULT_WORLD` as `"battleworld"` unless the owner asks for a new default. If it does change, also change `data-world="battleworld"` on the `<html>` tag of `index.html` (`src/themes/themes.test.tsx` checks the two against each other), and the `theme-color` meta tag if the new theme's `bg` differs.
 - There is no runtime discovery: a pack in `public/data/` that is not in `WORLDS` is never loaded.
@@ -265,17 +271,9 @@ Without this line the world loads with the neutral grey defaults, and `src/theme
    @import "./themes/<theme>.css";
    ```
 
-4. **Add the palette check** in `src/data/worldIntegrity.ts`. Add an entry to `THEME_COLOURS` keyed by the theme id, with `palette` (the 12 `domain-*` values, in token order) and `accent`:
+   The integrity suite reads the palette from this file (`src/data/worldIntegrity.ts` parses `--color-domain-1…12` and `--color-accent`), so there is no second copy to update: it checks that the palette has 12 distinct tokens outside the red band, that every region uses a palette token and that every wall uses the accent.
 
-   ```ts
-   "<theme>": {
-     palette: ["#……", /* domain-1 … domain-12 */],
-     accent: "#……",
-   },
-   ```
-
-   With the entry in place, the integrity suite checks that the palette has 12 distinct tokens outside the red band, that every region uses a palette token and that every wall uses the accent. Vitest cannot read CSS values here, so the entry repeats the literals: change it whenever the theme file changes. This is a data entry, not a test change.
-5. **Fonts:** prefer system font stacks or the fonts already installed (`@fontsource/rajdhani`, `@fontsource/jetbrains-mono`). A new font package is a new dependency, so raise it through triage first, update `documentation/specs/TECH_STACK.md` and keep within the bundle budget.
+4. **Fonts:** prefer system font stacks or the fonts already installed (`@fontsource/rajdhani`, `@fontsource/jetbrains-mono`). A new font package is a new dependency, so raise it through triage first, update `documentation/specs/TECH_STACK.md` and keep within the bundle budget.
 
 Palette rules for every theme:
 
@@ -288,10 +286,8 @@ Palette rules for every theme:
 `WorldSwitcher` (`src/ui/WorldSwitcher.tsx`, rendered by `src/ui/Header.tsx`) shows nothing while fewer than two worlds are registered. It appears automatically in the header once `WORLDS` has two or more entries, with no code change:
 
 - The button shows the current world's `world.json` `name` once the world has loaded.
-- The menu lists every registered world as a `{ slug, name }` pair (`REGISTERED_WORLDS`). Its names are derived from the slug alone, upper-cased (`new-world` becomes `NEW-WORLD`), because showing every real name would mean fetching every world's `world.json` up front.
+- The menu lists every registered world as a `{ slug, name }` pair (`REGISTERED_WORLDS`), with the real names from `WORLD_NAMES` (Step 7), so no other world's `world.json` is fetched up front.
 - Picking a world navigates to `?world=<slug>` (the default world without the parameter), drops `?domain=` and keeps a valid `view`.
-
-The menu shows real names only if `Header.tsx` passes explicit pairs (`<WorldSwitcher worlds={[{ slug: "battleworld", name: "Battleworld" }, …]} />`), with each `name` equal to that world's `world.json` `name`. `src/ui/**` is on the never-change list, so do not make that edit inside a world's PR. Request it through triage.
 
 ## Step 10: Tests that pick the world up automatically
 
@@ -299,7 +295,7 @@ Do not edit any test. Once the slug is in `WORLDS`, these suites run for the new
 
 | Suite | What it checks for every registered world |
 | --- | --- |
-| `src/data/integrity.test.ts` (with `src/data/worldIntegrity.ts`) | All three files exist; the contract (slug and planet equal the folder, `legendSize`, legend numbers `1..legendSize`, unique ids, every feature paired with one domain); geometry (area below 2π, centers inside, no overlaps); summaries of 40–120 words with a `loreStatus`; neighbour colours; tiny domains; theme palette rules (only for themes in `THEME_COLOURS`) |
+| `src/data/integrity.test.ts` (with `src/data/worldIntegrity.ts`) | All three files exist; the contract (slug and planet equal the folder, `legendSize`, legend numbers `1..legendSize`, unique ids, every feature paired with one domain); geometry (area below 2π, centers inside, no overlaps); summaries of 40–120 words with a `loreStatus`; neighbour colours; tiny domains; theme palette rules (read from the theme file; only for themes that declare `--color-domain-*` tokens) |
 | `src/themes/themes.test.tsx` | The theme file is imported in `src/index.css`, it contains `[data-world="<slug>"]` and it overrides every themed token with declared names only |
 | `tests/e2e/domains.spec.ts` | Every domain end to end: the globe deep link, a keyboard pick from the domain list and the map deep link (`?world=<slug>` for every world except the default) |
 
@@ -336,7 +332,7 @@ These parts are generic. If adding a world seems to need a change here, that is 
 - `src/views/**`: the globe and map renderers.
 - `src/ui/**`: header, switcher, inspector, list, loading and error states.
 - `src/state/**`: the store and the URL sync. Also `src/geo/**` and `src/App.tsx`.
-- `src/data/schema.ts` and `src/data/loadPlanet.ts` (the loader). The `THEME_COLOURS` entry in `src/data/worldIntegrity.ts` is the one exception.
+- `src/data/schema.ts` and `src/data/loadPlanet.ts` (the loader).
 - Tests: `src/**/*.test.ts(x)`, `tests/e2e/**`, `tests/fixtures/**`.
 - `tools/trace/trace.ts`, other worlds' packs, themes and trace inputs, and the shared `documentation/specs/AESTHETICS.md`.
 
@@ -376,7 +372,7 @@ These parts are generic. If adding a world seems to need a change here, that is 
 | `<a> / <b> (#rrggbb)` (neighbour colour test) | Two regions that touch share a colour. Give one of them another palette token (a tiny island next to its mainland is the classic case) |
 | `<id> is tiny but covers N % of the sphere`, `<id> is tiny but not a region` | Remove `tiny` from large regions and from walls |
 | `<id> summary has N words` | Rewrite the summary to 40–120 words |
-| `<id> colour #… is not a palette token` | Use one of the theme's `domain-1…12` values, or update `THEME_COLOURS` if the theme changed |
+| `<id> colour #… is not a palette token` | Use one of the `--color-domain-1…12` values of `src/themes/<theme>.css` (the suite reads them from that file) |
 | `<id> colour #… is in the red band` | The fill is too close to `accent`. Choose another token |
 | `wall <id> is #…, not the accent #…` | Set the wall's `color` to the theme's `accent` |
 | A timeout in the overlap test | The grid check scales with the pack (about 10 s for Battleworld's 41 domains, limit 60 s). Simplify over-detailed rings: trace output is already simplified to 0.1° |
@@ -409,8 +405,8 @@ These parts are generic. If adding a world seems to need a change here, that is 
 - [ ] `public/data/<slug>/world.json` with every required field, `legendSize` equal to the domain count and `credits` filled in (Step 4).
 - [ ] `public/data/<slug>/domains.json`: `planet` is the slug, `version: 1`, legend numbers `1..legendSize`, original 40–120-word summaries, `loreStatus: "unverified"`, palette colours, walls in the accent, `tiny` only on small regions (Step 5).
 - [ ] `public/data/<slug>/map.geojson`: ids match the domains, three kinds only, antimeridian splits, walls as lines, `unclaimed-<n>` ids, no overlaps (Step 6).
-- [ ] `src/worlds/registry.ts`: one entry added to `WORLDS` (Step 7).
-- [ ] Theme: the selector added to a reused theme, **or** a new `src/themes/<theme>.css` with every token, its `@import` in `src/index.css` and its `THEME_COLOURS` entry (Step 8).
+- [ ] `src/worlds/registry.ts`: the slug added to `WORLDS` and its `world.json` `name` to `WORLD_NAMES` (Step 7).
+- [ ] Theme: the selector added to a reused theme, **or** a new `src/themes/<theme>.css` with every token and its `@import` in `src/index.css` (Step 8).
 - [ ] `documentation/specs/worlds/<slug>/AESTHETICS.md` written (Step 8).
 - [ ] `README.md` Disclaimer covers the new rights holder, if there is one.
 - [ ] No file on the never-change list touched.

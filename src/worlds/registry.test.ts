@@ -64,12 +64,26 @@ function serve(files: WorldPackFiles) {
   );
 }
 
+// Vite requires the glob options as an inline object literal.
+const MANIFESTS = import.meta.glob<string>("../../public/data/*/world.json", { query: "?raw", import: "default", eager: true });
+
 describe("world registry (production)", () => {
   it("never lists the fixture world", async () => {
     const actual = await vi.importActual<typeof import("./registry")>("./registry");
     expect(actual.WORLDS as readonly string[]).not.toContain(FIXTURE);
     expect(actual.isWorldSlug(FIXTURE)).toBe(false);
     expect(actual.WORLDS as readonly string[]).toContain(actual.DEFAULT_WORLD);
+  });
+
+  it("names every registered world exactly as its world.json name (WORLD_NAMES)", async () => {
+    const actual = await vi.importActual<typeof import("./registry")>("./registry");
+    expect(Object.keys(actual.WORLD_NAMES).sort()).toEqual([...actual.WORLDS].sort());
+    for (const slug of actual.WORLDS) {
+      const raw = MANIFESTS[`../../public/data/${slug}/world.json`];
+      expect(raw, `public/data/${slug}/world.json`).toBeTypeOf("string");
+      const manifest = JSON.parse(raw) as WorldManifest;
+      expect(actual.WORLD_NAMES[slug], slug).toBe(manifest.name);
+    }
   });
 });
 

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FocusEvent, KeyboardEvent } from "react";
 import { isView } from "../state/store.ts";
-import { DEFAULT_WORLD, WORLDS } from "../worlds/registry.ts";
+import { DEFAULT_WORLD, WORLD_NAMES, WORLDS } from "../worlds/registry.ts";
 import { useWorldManifest } from "../worlds/WorldContext.ts";
 
 /** One entry of the switcher's menu: a registered world slug and the name shown for it. */
@@ -11,12 +11,11 @@ export interface WorldOption {
 }
 
 /**
- * The menu entries derived from the registry alone. Names come from the slug (upper-cased) because
- * the real `manifest.name` would need every world's `world.json` fetched up front; the current
- * world's button label still uses the loaded manifest's `name`. A world that wants its exact
- * name in the menu passes `worlds` explicitly (see `WorldSwitcherProps.worlds`).
+ * The menu entries derived from the registry alone: every `WORLDS` slug with its `WORLD_NAMES`
+ * name (equal to that world's `world.json` `name`), so no other world's pack is fetched up front.
+ * The current world's button label uses the loaded manifest's `name`.
  */
-export const REGISTERED_WORLDS: readonly WorldOption[] = WORLDS.map((slug) => ({ slug, name: slug.toUpperCase() }));
+export const REGISTERED_WORLDS: readonly WorldOption[] = WORLDS.map((slug) => ({ slug, name: WORLD_NAMES[slug] }));
 
 const WORLD_PARAM = "world";
 const DOMAIN_PARAM = "domain";
@@ -63,9 +62,8 @@ function ChevronIcon() {
 
 export interface WorldSwitcherProps {
   /**
-   * The worlds to offer; defaults to `REGISTERED_WORLDS` (every `WORLDS` slug, named from the slug).
-   * Tests inject a second world here. To show exact names, pass `{ slug, name }` pairs whose `name`
-   * matches each world's `world.json` `name`.
+   * The worlds to offer; defaults to `REGISTERED_WORLDS` (every `WORLDS` slug with its
+   * `WORLD_NAMES` name). Tests inject a second world here.
    */
   worlds?: readonly WorldOption[];
   /** The world loaded when `?world=` is absent; defaults to `DEFAULT_WORLD`. */

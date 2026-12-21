@@ -40,28 +40,40 @@ const MAX_TINY_SPHERE_FRACTION = 0.0025;
 const RED_BAND_DEG = 25;
 const DEG = Math.PI / 180;
 
-interface ThemeColours {
+export interface ThemeColours {
   /** The `domain-1…n` fill tokens, in token order. */
   readonly palette: readonly string[];
   /** The `accent` token: selection, the selection pulse and walls. */
   readonly accent: string;
 }
 
+/** Every theme file (`src/themes/<theme>.css`) as text; vitest.config.ts opts them out of CSS stubbing. */
+const THEME_FILES = import.meta.glob<string>("../themes/*.css", { query: "?raw", import: "default", eager: true });
+
 /**
- * Colour tokens per theme id (`WorldManifest.theme`), checked for every world that uses the
- * theme. Kept as literals because Vitest stubs every CSS import (even `?raw`) to "": change a
- * theme file and its entry together. A theme without an entry gets only the generic checks.
+ * Reads the colour tokens of a theme stylesheet: the `--color-domain-N` fills (ordered by N) and
+ * `--color-accent`. Returns `undefined` when the stylesheet declares no domain tokens or no accent,
+ * so a theme without them gets only the generic checks.
  */
-export const THEME_COLOURS: Readonly<Record<string, ThemeColours>> = {
-  // src/index.css (moving to src/themes/battleworld.css in F-16), AESTHETICS.md §2.
-  battleworld: {
-    palette: [
-      "#2b9440", "#0e9470", "#0e8f8f", "#1890b4", "#2b7bd4", "#3f57d6",
-      "#6447c9", "#8b3fc4", "#b13bb3", "#d2428f", "#bd7a12", "#7f9119",
-    ],
-    accent: "#e10600",
-  },
-};
+export function parseThemeColours(css: string): ThemeColours | undefined {
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const domains = new Map<number, string>();
+  let accent: string | undefined;
+  for (const match of clean.matchAll(/--color-(domain-(\d+)|accent)\s*:\s*([^;]+);/gi)) {
+    const value = match[3].trim().toLowerCase();
+    if (match[2] === undefined) accent = value;
+    else domains.set(Number(match[2]), value);
+  }
+  if (domains.size === 0 || accent === undefined) return undefined;
+  const palette = [...domains.entries()].sort(([a], [b]) => a - b).map(([, value]) => value);
+  return { palette, accent };
+}
+
+/** Colour tokens of theme id `theme` (`WorldManifest.theme`), read from `src/themes/<theme>.css`. */
+export function themeColours(theme: string): ThemeColours | undefined {
+  const css = THEME_FILES[`../themes/${theme}.css`];
+  return css ? parseThemeColours(css) : undefined;
+}
 
 type PolygonRings = Position[][];
 
@@ -388,7 +400,7 @@ export function summaryViolations(pack: WorldPack): string[] {
     .map(({ id, words }) => `${id} summary has ${words} words`);
 }
 
-/** Theme colour rules (AESTHETICS.md §2) for a pack whose theme has an entry in `THEME_COLOURS`. */
+/** Theme colour rules (AESTHETICS.md §2) for a pack whose theme stylesheet declares domain tokens. */
 export function themeColourViolations(pack: WorldPack, theme: ThemeColours): string[] {
   const out: string[] = [];
   const accentHue = hueOf(theme.accent);
@@ -460,7 +472,7 @@ export function describeWorldIntegrity(pack: WorldPack): void {
       expect(tinyViolations(pack)).toEqual([]);
     });
 
-    const theme = THEME_COLOURS[manifest.theme];
+    const theme = themeColours(manifest.theme);
     if (theme) {
       it(`the "${manifest.theme}" theme defines at least 12 distinct domain tokens, none in the red band`, () => {
         expect(theme.palette.length).toBeGreaterThanOrEqual(12);
