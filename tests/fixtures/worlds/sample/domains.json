@@ -23,7 +23,8 @@
       "color": "#1890b4",
       "center": { "lat": 5, "lon": 15 },
       "notableLocations": ["The Stilt Market"],
-      "loreStatus": "unverified"
+      "loreStatus": "unverified",
+      "submap": true
     },
     {
       "id": "the-lantern-isle",

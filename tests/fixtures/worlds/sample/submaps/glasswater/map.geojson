@@ -1,0 +1,53 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "stilt-market",
+      "properties": { "kind": "district", "layer": "shore" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[100, 100], [500, 100], [500, 900], [100, 900], [100, 100]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "reed-channels",
+      "properties": { "kind": "district", "layer": "shore" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[500, 100], [900, 100], [900, 900], [500, 900], [500, 100]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "weir-islet",
+      "properties": { "kind": "district", "layer": "shore" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[900, 480], [940, 480], [940, 520], [900, 520], [900, 480]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "drowned-archive",
+      "properties": { "kind": "district", "layer": "sunken" },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[300, 300], [700, 300], [700, 700], [300, 700], [300, 300]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "id": "outline-shore",
+      "properties": { "kind": "outline", "layer": "shore" },
+      "geometry": {
+        "type": "MultiPolygon",
+        "coordinates": [
+          [[[100, 100], [900, 100], [900, 900], [100, 900], [100, 100]]],
+          [[[900, 480], [940, 480], [940, 520], [900, 520], [900, 480]]]
+        ]
+      }
+    }
+  ]
+}

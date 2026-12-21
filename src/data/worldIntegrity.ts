@@ -7,8 +7,15 @@ import { geoArea, geoContains, geoDistance } from "d3-geo";
 import type { Feature, FeatureCollection, Geometry, Position } from "geojson";
 import { describe, expect, it } from "vitest";
 import { rewindForD3 } from "../geo/winding";
-import { DomainsFileSchema, PlanetFeatureCollectionSchema, WorldManifestSchema } from "./schema";
-import type { Domain, WorldManifest } from "./schema";
+import { submapIdViolations, submapLayerViolations } from "./loadSubmap";
+import {
+  DomainsFileSchema,
+  PlanetFeatureCollectionSchema,
+  SubmapFileSchema,
+  SubmapGeoSchema,
+  WorldManifestSchema,
+} from "./schema";
+import type { Domain, SubmapFeature, SubmapFile, WorldManifest } from "./schema";
 
 /** The three files of a world pack, as raw text. */
 export interface WorldPackFiles {
@@ -487,4 +494,298 @@ export function describeWorldIntegrity(pack: WorldPack): void {
       });
     }
   });
+}
+
+// --- Sub-maps (ARCHITECTURE.md §6.5). Geometry is planar (0–1000, y down): no rewinding and no
+// spherical maths; areas are shoelace areas, overlaps are sampled on a planar grid. ---
+
+/** The two files of one sub-map folder, as raw text. */
+export interface SubmapPackFiles {
+  readonly submap: string;
+  readonly map: string;
+}
+
+/** A sub-map that matched the zod contract, as authored. */
+export interface SubmapPack {
+  readonly world: string;
+  readonly domainId: string;
+  readonly file: SubmapFile;
+  readonly features: readonly SubmapFeature[];
+}
+
+const SUBMAP_GRID_STEP = 2; // planar units per sample cell (500 × 500 cells over the 0–1000 box)
+const SUBMAP_GRID_COLS = 1000 / SUBMAP_GRID_STEP;
+const SUBMAP_NEIGHBOUR_DISTANCE = 2; // borders this close (planar units) count as shared for the colour rule
+/** §6.2: a tiny district covers under 2 % of the summed area of its layer's districts. */
+const MAX_TINY_LAYER_FRACTION = 0.02;
+
+/** Parses one sub-map folder with the app's zod schemas; throws with the reason on a contract break. */
+export function parseSubmapPack(world: string, domainId: string, files: SubmapPackFiles): SubmapPack {
+  const where = `${world}/submaps/${domainId}`;
+  const file = SubmapFileSchema.safeParse(JSON.parse(files.submap));
+  const geo = SubmapGeoSchema.safeParse(JSON.parse(files.map));
+  if (!file.success) throw new Error(`${where}/submap.json does not match SubmapFileSchema`);
+  if (!geo.success) throw new Error(`${where}/map.geojson does not match SubmapGeoSchema`);
+  return { world, domainId, file: file.data, features: geo.data.features };
+}
+
+type PlanarRing = readonly (readonly number[])[];
+type PlanarPolygon = readonly PlanarRing[];
+
+function planarPolygonsOf(feature: SubmapFeature): readonly PlanarPolygon[] {
+  return feature.geometry.type === "Polygon" ? [feature.geometry.coordinates] : feature.geometry.coordinates;
+}
+
+/** Unsigned shoelace area of a ring (winding is never relied on). */
+function ringArea(ring: PlanarRing): number {
+  let twice = 0;
+  for (let i = 0; i < ring.length - 1; i++) twice += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
+  return Math.abs(twice) / 2;
+}
+
+/** Planar area: each polygon's outer ring minus its holes. */
+export function planarArea(feature: SubmapFeature): number {
+  return planarPolygonsOf(feature).reduce(
+    (sum, [outer, ...holes]) => sum + ringArea(outer) - holes.reduce((h, ring) => h + ringArea(ring), 0),
+    0,
+  );
+}
+
+/** Even-odd ray cast. */
+function insideRing(x: number, y: number, ring: PlanarRing): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** Grid cells (centres on the planar 2-unit grid) inside the feature. */
+function planarSamples(feature: SubmapFeature): Set<number> {
+  const cells = new Set<number>();
+  for (const [outer, ...holes] of planarPolygonsOf(feature)) {
+    const xs = outer.map((p) => p[0]);
+    const ys = outer.map((p) => p[1]);
+    const col0 = Math.max(0, Math.floor(Math.min(...xs) / SUBMAP_GRID_STEP));
+    const col1 = Math.min(SUBMAP_GRID_COLS - 1, Math.floor(Math.max(...xs) / SUBMAP_GRID_STEP));
+    const row0 = Math.max(0, Math.floor(Math.min(...ys) / SUBMAP_GRID_STEP));
+    const row1 = Math.min(SUBMAP_GRID_COLS - 1, Math.floor(Math.max(...ys) / SUBMAP_GRID_STEP));
+    for (let row = row0; row <= row1; row++) {
+      const y = (row + 0.5) * SUBMAP_GRID_STEP;
+      for (let col = col0; col <= col1; col++) {
+        const x = (col + 0.5) * SUBMAP_GRID_STEP;
+        if (insideRing(x, y, outer) && !holes.some((hole) => insideRing(x, y, hole))) cells.add(row * SUBMAP_GRID_COLS + col);
+      }
+    }
+  }
+  return cells;
+}
+
+/** Planar distance from `p` to the segment a-b. */
+function planarSegmentDistance(p: readonly number[], a: readonly number[], b: readonly number[]): number {
+  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+  const len2 = dx * dx + dy * dy;
+  const t = len2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2)) : 0;
+  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+}
+
+/** True when some vertex of one feature lies within `limit` of a border segment of the other. */
+function planarBordersWithin(a: SubmapFeature, b: SubmapFeature, limit: number): boolean {
+  const ringsA = planarPolygonsOf(a).flat();
+  const ringsB = planarPolygonsOf(b).flat();
+  for (const [from, to] of [
+    [ringsA, ringsB],
+    [ringsB, ringsA],
+  ]) {
+    for (const ring of from) {
+      for (const p of ring) {
+        for (const other of to) {
+          for (let i = 0; i < other.length - 1; i++) if (planarSegmentDistance(p, other[i], other[i + 1]) <= limit) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function districtFeatures(sp: SubmapPack): SubmapFeature[] {
+  return sp.features.filter((f) => f.properties.kind === "district");
+}
+
+/** Every unordered pair of district features that share a layer. */
+function sameLayerPairs(sp: SubmapPack): [SubmapFeature, SubmapFeature][] {
+  const districts = districtFeatures(sp);
+  const pairs: [SubmapFeature, SubmapFeature][] = [];
+  for (let i = 0; i < districts.length; i++) {
+    for (let j = i + 1; j < districts.length; j++) {
+      if (districts[i].properties.layer === districts[j].properties.layer) pairs.push([districts[i], districts[j]]);
+    }
+  }
+  return pairs;
+}
+
+/** Ids: `domainId` is the folder; district ids are unique and equal the district feature ids. */
+export function submapIdIntegrity(sp: SubmapPack): string[] {
+  return submapIdViolations(sp.domainId, sp.file, sp.features);
+}
+
+/** Layers: unique ids; every district's and outline's layer exists (the loader's rules). */
+export function submapLayerIntegrity(sp: SubmapPack): string[] {
+  return submapLayerViolations(sp.file, sp.features);
+}
+
+/** No two districts of the same layer overlap by more than 0.01 % of the smaller one (planar grid). */
+export function submapOverlapViolations(sp: SubmapPack): string[] {
+  const samples = new Map(districtFeatures(sp).map((f) => [f.id, planarSamples(f)]));
+  const out: string[] = [];
+  for (const [a, b] of sameLayerPairs(sp)) {
+    const [cellsA, cellsB] = [samples.get(a.id), samples.get(b.id)];
+    if (!cellsA || !cellsB) continue;
+    let shared = 0;
+    for (const cell of cellsA) if (cellsB.has(cell)) shared += SUBMAP_GRID_STEP * SUBMAP_GRID_STEP;
+    if (shared > MAX_OVERLAP_FRACTION * Math.min(planarArea(a), planarArea(b))) out.push(`${a.id} / ${b.id}`);
+  }
+  return out;
+}
+
+/** No two districts of the same layer whose borders come within the planar tolerance share a colour. */
+export function submapNeighbourColourClashes(sp: SubmapPack): string[] {
+  const colorOf = new Map(sp.file.districts.map((d) => [d.id, d.color.toLowerCase()]));
+  const out: string[] = [];
+  for (const [a, b] of sameLayerPairs(sp)) {
+    const color = colorOf.get(a.id);
+    if (color === undefined || color !== colorOf.get(b.id)) continue;
+    if (planarBordersWithin(a, b, SUBMAP_NEIGHBOUR_DISTANCE)) out.push(`${a.id} / ${b.id} (${color})`);
+  }
+  return out;
+}
+
+/** District colours are palette tokens of the world theme, outside its accent (red) band. */
+export function submapThemeColourViolations(sp: SubmapPack, theme: ThemeColours): string[] {
+  const out: string[] = [];
+  const accentHue = hueOf(theme.accent);
+  for (const district of sp.file.districts) {
+    const color = district.color.toLowerCase();
+    if (!theme.palette.includes(color)) out.push(`${district.id} colour ${color} is not a palette token`);
+    if (hueDistance(hueOf(color), accentHue) <= RED_BAND_DEG) out.push(`${district.id} colour ${color} is in the red band`);
+  }
+  return out;
+}
+
+/** A `tiny` district covers under 2 % of the summed area of its layer's districts. */
+export function submapTinyViolations(sp: SubmapPack): string[] {
+  const out: string[] = [];
+  const features = new Map(districtFeatures(sp).map((f) => [f.id, f]));
+  for (const district of sp.file.districts.filter((d) => d.tiny === true)) {
+    const feature = features.get(district.id);
+    if (!feature) continue; // reported by submapIdIntegrity
+    const layerArea = districtFeatures(sp)
+      .filter((f) => f.properties.layer === feature.properties.layer)
+      .reduce((sum, f) => sum + planarArea(f), 0);
+    const fraction = layerArea > 0 ? planarArea(feature) / layerArea : 1;
+    if (fraction >= MAX_TINY_LAYER_FRACTION) {
+      out.push(`${district.id} is tiny but covers ${(fraction * 100).toFixed(2)} % of layer ${feature.properties.layer}`);
+    }
+  }
+  return out;
+}
+
+/** Every district summary is 40–120 words (the domain lore rule). */
+export function submapSummaryViolations(sp: SubmapPack): string[] {
+  return sp.file.districts
+    .map((d) => ({ id: d.id, words: d.summary.trim().split(/\s+/).length }))
+    .filter(({ words }) => words < SUMMARY_WORDS.min || words > SUMMARY_WORDS.max)
+    .map(({ id, words }) => `${id} summary has ${words} words`);
+}
+
+/** A domain has `submap: true` if and only if `submaps/<domain-id>/` exists (`folders`). */
+export function submapFlagViolations(domains: readonly Domain[], folders: readonly string[]): string[] {
+  const out: string[] = [];
+  const present = new Set(folders);
+  const ids = new Set(domains.map((d) => d.id));
+  for (const domain of domains) {
+    if (domain.submap === true && !present.has(domain.id)) out.push(`${domain.id} has submap: true but no submaps/${domain.id}/`);
+    if (domain.submap !== true && present.has(domain.id)) out.push(`submaps/${domain.id}/ exists but ${domain.id} has no submap: true`);
+  }
+  for (const folder of present) if (!ids.has(folder)) out.push(`submaps/${folder}/ is not a domain`);
+  return out;
+}
+
+/** Registers the integrity suite for one parsed sub-map. */
+export function describeSubmapIntegrity(sp: SubmapPack, theme: ThemeColours | undefined): void {
+  describe(`${sp.world} sub-map ${sp.domainId}`, () => {
+    it("has unique district ids that equal the district feature ids", () => {
+      expect(submapIdIntegrity(sp)).toEqual([]);
+    });
+
+    it("names only layers it declares (unique layer ids, outline-<layer> outlines)", () => {
+      expect(submapLayerIntegrity(sp)).toEqual([]);
+    });
+
+    it("has no two districts of the same layer overlapping (other layers may)", () => {
+      expect(submapOverlapViolations(sp)).toEqual([]);
+    });
+
+    it(`never gives neighbouring districts of a layer the same colour`, () => {
+      expect(submapNeighbourColourClashes(sp)).toEqual([]);
+    });
+
+    it(`marks only districts under ${MAX_TINY_LAYER_FRACTION * 100} % of their layer tiny`, () => {
+      expect(submapTinyViolations(sp)).toEqual([]);
+    });
+
+    it("gives every district a 40–120 word summary", () => {
+      expect(submapSummaryViolations(sp)).toEqual([]);
+    });
+
+    if (theme) {
+      it(`colours districts with theme palette tokens outside the ${RED_BAND_DEG}° red band`, () => {
+        expect(submapThemeColourViolations(sp, theme)).toEqual([]);
+      });
+    }
+  });
+}
+
+/**
+ * Registers the sub-map suite for one world: the flag <=> folder rule, both files per folder,
+ * and `describeSubmapIntegrity` for every flagged domain. `files` maps a folder (domain id)
+ * to the files found in it; a world with no sub-maps passes with an empty map.
+ */
+export function describeWorldSubmaps(pack: WorldPack, files: ReadonlyMap<string, Partial<SubmapPackFiles>>): void {
+  const flagged = pack.domains.filter((d) => d.submap === true).map((d) => d.id);
+  describe(`${pack.folder} sub-maps (${flagged.length} flagged)`, () => {
+    it("sets submap: true on a domain if and only if submaps/<domain-id>/ exists", () => {
+      expect(submapFlagViolations(pack.domains, [...files.keys()])).toEqual([]);
+    });
+
+    it.each([...files.keys()])("ships submap.json and map.geojson in submaps/%s/", (domainId) => {
+      expect(files.get(domainId)?.submap).toBeTypeOf("string");
+      expect(files.get(domainId)?.map).toBeTypeOf("string");
+    });
+  });
+  const theme = themeColours(pack.manifest.theme);
+  for (const domainId of flagged) {
+    const found = files.get(domainId);
+    if (found?.submap === undefined || found.map === undefined) continue; // reported above
+    describeSubmapIntegrity(parseSubmapPack(pack.folder, domainId, { submap: found.submap, map: found.map }), theme);
+  }
+}
+
+/**
+ * Groups `import.meta.glob` results for `<prefix><domain-id>/{submap.json,map.geojson}` by
+ * folder. Keys outside `prefix` are ignored.
+ */
+export function submapFilesByFolder(prefix: string, globbed: Record<string, string>): Map<string, Partial<SubmapPackFiles>> {
+  const out = new Map<string, Partial<SubmapPackFiles>>();
+  for (const [path, text] of Object.entries(globbed)) {
+    if (!path.startsWith(prefix)) continue;
+    const match = /^([^/]+)\/(submap\.json|map\.geojson)$/.exec(path.slice(prefix.length));
+    if (!match) continue;
+    const entry = out.get(match[1]) ?? {};
+    if (match[2] === "submap.json") out.set(match[1], { ...entry, submap: text });
+    else out.set(match[1], { ...entry, map: text });
+  }
+  return out;
 }
