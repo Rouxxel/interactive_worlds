@@ -17,12 +17,17 @@ import {
   bindZoom,
   createMapProjection,
   mapInsets,
+  MAX_ZOOM,
+  MIN_ZOOM,
   placeAnchors,
   prefersReducedMotion,
   visibleArea,
+  ZOOM_EPSILON,
+  ZOOM_STEP,
 } from "./mapTransform.ts";
 import type { MapSize, MapZoom } from "./mapTransform.ts";
 import { Markers2D } from "./Markers2D.tsx";
+import ZoomControls from "./ZoomControls.tsx";
 
 /** Used until the container has been measured (and in jsdom, which has no layout). */
 export const FALLBACK_SIZE: MapSize = { width: 960, height: 540 };
@@ -103,6 +108,9 @@ export default function MapView({ store = appStore }: MapViewProps) {
   const hoveredId = useAppState(selectHoveredId, store);
   const [pointer, setPointer] = useState<PointerPosition>(null);
   const [zoomedIn, setZoomedIn] = useState(false);
+  // Booleans, not the scale: they only change at the limits, so zoom frames do not re-render the map.
+  const [atMinZoom, setAtMinZoom] = useState(true);
+  const [atMaxZoom, setAtMaxZoom] = useState(false);
   const pulse = useSelectionPulse(selectedId);
 
   // The header floats over the map's top and the list over its left: fit below the one, pan clear of both.
@@ -140,7 +148,13 @@ export default function MapView({ store = appStore }: MapViewProps) {
     placeAnchors(labelsRef.current, t);
     placeAnchors(markersRef.current, t);
     setZoomedIn(t.k >= LABEL_ZOOM);
+    setAtMinZoom(t.k <= MIN_ZOOM + ZOOM_EPSILON);
+    setAtMaxZoom(t.k >= MAX_ZOOM - ZOOM_EPSILON);
   }, []);
+
+  // The zoom buttons (F-07): ×1.5 / ÷1.5 around the visible centre, 200 ms or instant.
+  const zoomIn = useCallback(() => zoomRef.current?.zoomBy(ZOOM_STEP, !prefersReducedMotion()), []);
+  const zoomOut = useCallback(() => zoomRef.current?.zoomBy(1 / ZOOM_STEP, !prefersReducedMotion()), []);
 
   // (Re)bind pan/zoom for the current size; a resize starts again from the whole map.
   useEffect(() => {
@@ -212,68 +226,78 @@ export default function MapView({ store = appStore }: MapViewProps) {
   const label = hoveredId === null ? null : (data.byId.get(hoveredId)?.name ?? null);
 
   return (
-    <div
-      ref={containerRef}
-      data-testid="map-view"
-      className="absolute inset-0 overflow-hidden bg-bg select-none"
-      onPointerMove={onPointerMove}
-      onPointerLeave={onPointerLeave}
-      onClick={onClick}
-    >
-      <svg
-        className="block touch-none"
-        width={size.width}
-        height={size.height}
-        role="img"
-        aria-label="Flat map of Battleworld"
+    <>
+      <div
+        ref={containerRef}
+        data-testid="map-view"
+        className="absolute inset-0 overflow-hidden bg-bg select-none"
+        onPointerMove={onPointerMove}
+        onPointerLeave={onPointerLeave}
+        onClick={onClick}
       >
-        <defs>
-          <pattern id={hatchId} patternUnits="userSpaceOnUse" width={HATCH_PX} height={HATCH_PX} patternTransform="rotate(45)">
-            <rect width={HATCH_PX} height={HATCH_PX} className="fill-unclaimed" />
-            <line x1={0} y1={0} x2={0} y2={HATCH_PX} className="stroke-unclaimed-hatch" strokeWidth={2} />
-          </pattern>
-        </defs>
-        <g ref={layerRef}>
-          <path d={geometry.sphere} data-water="" className="fill-water" />
-          <DomainPaths shapes={geometry.shapes} byId={data.byId} hatchId={hatchId} />
-          <path
-            d={geometry.graticule}
-            fill="none"
-            className="pointer-events-none stroke-graticule"
-            strokeWidth={1}
-            vectorEffect="non-scaling-stroke"
-          />
-          <DomainHighlights shapes={geometry.shapesById} hoveredId={hoveredId} selectedId={selectedId} />
-          <WallPaths shapes={geometry.shapesById} hoveredId={hoveredId} selectedId={selectedId} />
-        </g>
-        <g ref={labelsRef}>
-          <DomainLabels anchors={geometry.labels} selectedId={selectedId} showAll={zoomedIn} />
-          {/* Screen-space anchored like the labels, so the ring keeps its pixel size at every zoom. */}
-          {pulse !== null && pulseAnchor !== undefined && (
-            <g
-              key={pulse.key}
-              data-selection-pulse={pulse.id}
-              data-anchor-x={pulseAnchor.x}
-              data-anchor-y={pulseAnchor.y}
-              className="pointer-events-none"
-            >
-              <circle
-                r={PULSE_RADIUS_PX}
-                fill="none"
-                className="selection-pulse stroke-accent"
-                strokeWidth={2}
-                vectorEffect="non-scaling-stroke"
-              />
-            </g>
-          )}
-        </g>
-      </svg>
-      {/* §6: static scanlines over the view area only, under the markers and tooltip. */}
-      <div aria-hidden="true" className="scanlines pointer-events-none absolute inset-0" />
-      <div ref={markersRef}>
-        <Markers2D markers={geometry.markers} selectedId={selectedId} />
+        <svg
+          className="block touch-none"
+          width={size.width}
+          height={size.height}
+          role="img"
+          aria-label="Flat map of Battleworld"
+        >
+          <defs>
+            <pattern id={hatchId} patternUnits="userSpaceOnUse" width={HATCH_PX} height={HATCH_PX} patternTransform="rotate(45)">
+              <rect width={HATCH_PX} height={HATCH_PX} className="fill-unclaimed" />
+              <line x1={0} y1={0} x2={0} y2={HATCH_PX} className="stroke-unclaimed-hatch" strokeWidth={2} />
+            </pattern>
+          </defs>
+          <g ref={layerRef}>
+            <path d={geometry.sphere} data-water="" className="fill-water" />
+            <DomainPaths shapes={geometry.shapes} byId={data.byId} hatchId={hatchId} />
+            <path
+              d={geometry.graticule}
+              fill="none"
+              className="pointer-events-none stroke-graticule"
+              strokeWidth={1}
+              vectorEffect="non-scaling-stroke"
+            />
+            <DomainHighlights shapes={geometry.shapesById} hoveredId={hoveredId} selectedId={selectedId} />
+            <WallPaths shapes={geometry.shapesById} hoveredId={hoveredId} selectedId={selectedId} />
+          </g>
+          <g ref={labelsRef}>
+            <DomainLabels anchors={geometry.labels} selectedId={selectedId} showAll={zoomedIn} />
+            {/* Screen-space anchored like the labels, so the ring keeps its pixel size at every zoom. */}
+            {pulse !== null && pulseAnchor !== undefined && (
+              <g
+                key={pulse.key}
+                data-selection-pulse={pulse.id}
+                data-anchor-x={pulseAnchor.x}
+                data-anchor-y={pulseAnchor.y}
+                className="pointer-events-none"
+              >
+                <circle
+                  r={PULSE_RADIUS_PX}
+                  fill="none"
+                  className="selection-pulse stroke-accent"
+                  strokeWidth={2}
+                  vectorEffect="non-scaling-stroke"
+                />
+              </g>
+            )}
+          </g>
+        </svg>
+        {/* §6: static scanlines over the view area only, under the markers and tooltip. */}
+        <div aria-hidden="true" className="scanlines pointer-events-none absolute inset-0" />
+        <div ref={markersRef}>
+          <Markers2D markers={geometry.markers} selectedId={selectedId} />
+        </div>
+        <Tooltip label={label} position={pointer} />
       </div>
-      <Tooltip label={label} position={pointer} />
-    </div>
+      {/* A sibling of the zoom target, so its presses never pan, zoom or deselect the map. */}
+      <ZoomControls
+        inspectorOpen={selectedId !== null && data.byId.has(selectedId)}
+        canZoomIn={!atMaxZoom}
+        canZoomOut={!atMinZoom}
+        onZoomIn={zoomIn}
+        onZoomOut={zoomOut}
+      />
+    </>
   );
 }
