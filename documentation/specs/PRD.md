@@ -74,7 +74,7 @@ The legend maximum comes from the manifest: `legendNumber` values are exactly 1.
 ### What adding a world requires
 1. A pack in `public/data/<slug>/` (the three files above), traced with the per-world trace tool (`npm run trace -- --world <slug> …`, planned: F-18) from a local-only reference at `documentation/references/<slug>.<ext>`.
 2. **One line** in `src/worlds/registry.ts` (planned: F-14), the typed list of available slugs plus `DEFAULT_WORLD`.
-3. Optionally a theme: `src/themes/<theme>.css` (planned: F-16) and `documentation/specs/worlds/<slug>/AESTHETICS.md`. A world may reuse an existing theme id.
+3. Optionally a theme: `src/themes/<theme>.css` and `documentation/specs/worlds/<slug>/AESTHETICS.md`. A world may reuse an existing theme id.
 4. Trace inputs in `tools/trace/worlds/<slug>/` (`calibration.json`, `seeds.json`; planned: F-18).
 
 It must **never** change views, UI components, the store, the loader, the schema or the tests: every component reads world text from the manifest, and the tests iterate every registered world (planned: F-17).
@@ -89,7 +89,7 @@ It must **never** change views, UI components, the store, the loader, the schema
 - A compact menu button in the header showing the current world's `name`; picking a world sets `?world=<slug>`, clears `domain` and loads that world's data. Keyboard-operable (menu-button pattern), ≥ 44 px targets, AESTHETICS chrome styling.
 - It **renders nothing while only one world is registered**, so v1 (Battleworld only) looks unchanged. It appears automatically when a second world is added.
 
-### Per-world themes (planned: F-16)
+### Per-world themes
 - The token *names* stay in `src/index.css` with neutral defaults; each theme file `src/themes/<theme>.css` overrides the values under `[data-world="<slug>"]`, set from the loaded manifest.
 - Battleworld's current tokens (including the F-11 vivid domain palette) become `src/themes/battleworld.css`, the "war-room" theme, with no visible change.
 - The shared visual rules stay in `documentation/specs/AESTHETICS.md`; each world's intent, palette and specific don'ts live in `documentation/specs/worlds/<slug>/AESTHETICS.md` (Battleworld's already moved there in F-13).

@@ -2,7 +2,7 @@
 
 > Status: **APPROVED (2026-12-20).** Values marked *(suggested)* were accepted as proposed and may be revised through Triage Mode. Moved here from the shared `documentation/specs/AESTHETICS.md` by F-13 (multi-world readiness); nothing was dropped, only relocated.
 > Scope: the theme of the **Battleworld** world (slug `battleworld`, theme id `battleworld`, universe "Marvel — Secret Wars (2015)"). It fills in the values the shared spec leaves to each world: intent, palette, font families, measured contrast and the war-room Hard Don'ts. Everything structural (layout, spacing scale, type scale, components, motion, accessibility floor, chrome rules) lives in the shared [`documentation/specs/AESTHETICS.md`](../../AESTHETICS.md) and applies here too. Section numbers mirror the shared spec, so "§2" means the same topic in both files.
-> Token home: today every value below is a CSS custom property in `src/index.css`. (planned: F-16) They move to `src/themes/battleworld.css`, scoped by `[data-world="battleworld"]`, with no visual change.
+> Token home: every value below is a CSS custom property in `src/themes/battleworld.css`, scoped by `[data-world="battleworld"]` (moved from `src/index.css` by F-16 with no visual change).
 
 ## 1. Intent & Vibe
 - **War-room tactical display.** The globe is a strategic situation board: cold, precise, monochrome, with red reserved for whatever demands attention (the selected domain, the Shield, alerts). It should feel like a command console, not a game HUD or a sci-fi movie prop. Effects and animation exist but stay restrained: each one has a job, none loops for decoration.
@@ -57,7 +57,7 @@ The UI chrome is black, grey, white and red only. Domain fills are the one excep
 
 - Every value keeps ≥ 2.4:1 against the white `domain-border` and ≥ 3:1 against `bg`, so borders stay readable and the `bg` label halo still separates labels from the fill.
 - Where the reference colour is red-leaning (Technopolis, Limbo, The Regency, Hala Field, Weirdworld), the domain takes the nearest non-red hue its neighbours allow.
-- The integrity test (`src/data/integrity.test.ts`) enforces palette membership, the red band, neighbour distinctness (borders within 0.2°, wrapping at ±180°) and an `accent` wall; it carries the palette as a literal, so change it together with `src/index.css` (after F-16: `src/themes/battleworld.css`).
+- The integrity test (`src/data/integrity.test.ts`) enforces palette membership, the red band, neighbour distinctness (borders within 0.2°, wrapping at ±180°) and an `accent` wall; it carries the palette as a literal, so change it together with `src/themes/battleworld.css`.
 
 - **Dark mode only** in v1; no light theme, no theme switcher.
 - **Map states** (the shared rules of the shared spec §2, with Battleworld's tokens): hover lightens the fill with a 6 % `text` wash and turns the border `text`; selected is `accent-dim` over the domain colour with a 2 px `accent` (red) border and the label on a red `accent` plate in `text-on-accent`; labels are `text` with a 3 px `bg` halo; The Shield is always drawn in red `accent` as a 2 px line.

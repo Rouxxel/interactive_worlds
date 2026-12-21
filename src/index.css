@@ -1,61 +1,63 @@
 /*
- * Tailwind v4 entry and the Battleworld theme (documentation/specs/AESTHETICS.md).
- * Every visual value is defined once here as a CSS custom property; a future
- * per-universe theme is a token swap. Components use the generated utilities
- * (bg-surface, text-muted, h-header, ...) and never hard-code colours.
+ * Tailwind v4 entry and the shared design tokens (documentation/specs/AESTHETICS.md).
+ * Every visual value is a CSS custom property. The `@theme` block below declares every token
+ * NAME (so Tailwind generates the utilities: bg-surface, text-muted, h-header, ...) with neutral
+ * defaults for the per-world values (colours, font families). Each world's theme file in
+ * `src/themes/` overrides those values under `[data-world="<slug>"]` on `<html>`
+ * (ARCHITECTURE.md §5.5). Shared values (type scale, spacing, shape) live only here.
+ * Components use the utilities and never hard-code colours.
  */
-
-/* Self-hosted fonts: Latin subsets only (the bare weight files ship Devanagari too). */
-@import "@fontsource/rajdhani/latin-600.css";
-@import "@fontsource/rajdhani/latin-700.css";
-@import "@fontsource/jetbrains-mono/latin-400.css";
-@import "@fontsource/jetbrains-mono/latin-500.css";
 
 @import "tailwindcss";
 
+/* One import per theme file (theme ids from each world's world.json `theme`). */
+@import "./themes/battleworld.css";
+
 /* `static` emits every token as a variable, so canvas/SVG code can read them at runtime. */
 @theme static {
-  /* §2 Colour palette: the chrome is black, grey, white and red only; domain fills are vivid. Default Tailwind hues are removed. */
+  /*
+   * §2 Colour token names. The values here are neutral greyscale defaults only: the loaded
+   * world's theme file (src/themes/) overrides every one of them. Default Tailwind hues are removed.
+   */
   --color-*: initial;
-  --color-bg: #0a0a0a;
-  --color-surface: #141414;
-  --color-elevated: #1f1f1f;
-  --color-text: #f2f2f2;
-  --color-text-on-accent: #ffffff;
-  --color-text-muted: #9a9a9a;
-  --color-accent: #e10600;
-  --color-accent-hover: #ff2a1f;
-  --color-accent-dim: #e1060033;
-  --color-danger: #e10600;
-  --color-warning: #f2f2f2;
-  --color-warning-bg: #3a3a3a;
-  --color-success: #bdbdbd;
-  --color-border: #2e2e2e;
-  --color-ring: #e10600;
-  --color-water: #050505;
+  --color-bg: #000000;
+  --color-surface: #111111;
+  --color-elevated: #222222;
+  --color-text: #eeeeee;
+  --color-text-on-accent: #000000;
+  --color-text-muted: #999999;
+  --color-accent: #ffffff;
+  --color-accent-hover: #dddddd;
+  --color-accent-dim: #ffffff33;
+  --color-danger: #ffffff;
+  --color-warning: #eeeeee;
+  --color-warning-bg: #333333;
+  --color-success: #bbbbbb;
+  --color-border: #333333;
+  --color-ring: #ffffff;
+  --color-water: #000000;
   --color-graticule: #ffffff14;
-  /* Domain fills (§2): vivid multi-hue palette; no hue within ±25° of accent (337°–27°). */
-  --color-domain-1: #2b9440; /* green */
-  --color-domain-2: #0e9470; /* emerald */
-  --color-domain-3: #0e8f8f; /* teal */
-  --color-domain-4: #1890b4; /* cyan */
-  --color-domain-5: #2b7bd4; /* azure */
-  --color-domain-6: #3f57d6; /* blue */
-  --color-domain-7: #6447c9; /* indigo */
-  --color-domain-8: #8b3fc4; /* violet */
-  --color-domain-9: #b13bb3; /* purple */
-  --color-domain-10: #d2428f; /* magenta */
-  --color-domain-11: #bd7a12; /* amber */
-  --color-domain-12: #7f9119; /* olive */
-  --color-domain-border: #d9d9d9;
+  --color-domain-border: #cccccc;
   --color-unclaimed: #1a1a1a;
-  --color-unclaimed-hatch: #2e2e2e;
+  --color-unclaimed-hatch: #333333;
+  --color-domain-1: #808080;
+  --color-domain-2: #808080;
+  --color-domain-3: #808080;
+  --color-domain-4: #808080;
+  --color-domain-5: #808080;
+  --color-domain-6: #808080;
+  --color-domain-7: #808080;
+  --color-domain-8: #808080;
+  --color-domain-9: #808080;
+  --color-domain-10: #808080;
+  --color-domain-11: #808080;
+  --color-domain-12: #808080;
 
-  /* §3 Typography: families. */
+  /* §3 Typography: family token names with neutral system defaults (each theme sets its own). */
   --font-*: initial;
-  --font-display: "Rajdhani", "Arial Narrow", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
-  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: system-ui, sans-serif;
+  --font-mono: ui-monospace, Consolas, monospace;
+  --font-body: system-ui, sans-serif;
 
   /* §3 Typography: scale (size / line-height / weight; display styles carry their tracking). */
   --text-*: initial;

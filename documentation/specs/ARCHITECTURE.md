@@ -39,9 +39,9 @@ A static single-page app. One world data pack per world (today only `public/data
 │   ├── main.tsx
 │   ├── App.tsx                    # layout shell: Header, active view, Inspector, DomainList; exports PlanetDataContext + usePlanetData()
 │   ├── App.test.tsx
-│   ├── index.css                  # Tailwind entry + AESTHETICS tokens as CSS variables; (planned: F-16) token names with neutral defaults + theme imports
-│   ├── themes/                    # (planned: F-16) one token file per theme, scoped by [data-world="<slug>"]
-│   │   └── battleworld.css        # (planned: F-16) the Battleworld "war-room" theme, incl. the F-11 domain palette
+│   ├── index.css                  # Tailwind entry: token names (@theme) with neutral defaults, shared values, theme imports
+│   ├── themes/                    # one token file per theme, scoped by [data-world="<slug>"] on <html>
+│   │   └── battleworld.css        # the Battleworld "war-room" theme, incl. the F-11 domain palette
 │   ├── worlds/                    # (planned: F-14)
 │   │   ├── registry.ts            # (planned: F-14) WORLDS + DEFAULT_WORLD; the only src/ file a new world touches
 │   │   └── registry.test.ts       # (planned: F-17) fixture world loads + passes integrity via a test-only registry override
@@ -113,7 +113,7 @@ Unit tests sit next to the files they test (`*.test.ts(x)`). E2E tests live in `
 - **Globe view (`src/views/globe/`):** Rendering and input for 3D. A raycast hit on the sphere gives a UV, then `uvToLonLat`, then `pickDomain`. Highlight is an overlay texture or shader uniform for the hovered or selected id; the base texture is never repainted on hover. `Markers3D` renders its labels as a DOM overlay above the canvas (`MarkerLayer`); an in-canvas `MarkerProjector` projects each anchor and writes the overlay element transforms every frame (`useFrame`), with no drei. Lazy-loaded; imports `three`, `three/addons`, `@react-three/fiber` and `geo/*`.
 - **Map view (`src/views/map/`):** Rendering and input for 2D. Each domain is an SVG `<path>` with `data-domain-id`, so hover and click come straight from the element and `pickDomain` serves tests and the Shield tolerance only. `projection.invert` exists for parity tests. `mapTransform.ts` holds the view-transform helpers: the projection factory (`createMapProjection`), cubic-bezier easing (`cubicBezier`, `easeOutExpoLike`), focus/interpolation transforms and the d3-zoom binding (`bindZoom`, 1×–8×). Lazy-loaded; must not import `three`.
 - **UI (`src/ui/`):** DOM chrome. It may import `state/`, `data/` types and `ui/search.ts`, never `views/*`. `Inspector` and `DomainList` render from `PlanetData` plus the store only.
-- **App (`src/App.tsx`):** Loads the planet ((planned: F-15) resolves the world from `?world=` and the registry, calls `loadWorld`, provides the manifest through context, and (planned: F-16) sets `data-world`), owns loading and error states, lazy-mounts the active view with `React.lazy`, and wires `urlSync` at startup. It provides the loaded data through `PlanetDataContext`; components read it with `usePlanetData()` (both exported from `src/App.tsx`).
+- **App (`src/App.tsx`):** Loads the planet ((planned: F-15) resolves the world from `?world=` and the registry, calls `loadWorld`, provides the manifest through context, and sets `data-world` on `<html>` from the manifest slug), owns loading and error states, lazy-mounts the active view with `React.lazy`, and wires `urlSync` at startup. It provides the loaded data through `PlanetDataContext`; components read it with `usePlanetData()` (both exported from `src/App.tsx`).
 - **Authoring tools (`tools/trace/`):** Dev-only Node scripts, which run through Node's built-in TypeScript type stripping. They output draft GeoJSON to stdout or to a file. A human hand-corrects the draft in geojson.io and then commits `public/data/battleworld/map.geojson` (per world: `public/data/<slug>/map.geojson`; planned: F-18 adds `--world <slug>`). `src/` never imports `tools/`.
 - **Dependency direction:** `ui`, `views` → `state`, `data`, `geo` (with `data` → `geo`). `geo` and `state` import nothing app-internal except types from `data/schema.ts`.
 
@@ -232,9 +232,9 @@ export const DEFAULT_WORLD: WorldSlug = "battleworld";
 - Combines with `view` and `domain`. Switching worlds (world switcher, planned: F-19) sets `?world=`, clears `domain` and loads the new world's data.
 - `urlSync` stays the only code touching `window.location`/`history`. No component contains a world name: the header title, boot line and error wording come from the manifest, which components read from context; before load the boot line is the generic `ACQUIRING WORLD…`.
 
-### 5.5 Themes: `src/themes/<theme>.css` (planned: F-16)
+### 5.5 Themes: `src/themes/<theme>.css`
 - `src/index.css` keeps the Tailwind `@theme` token **names** (AESTHETICS §2) with neutral defaults and imports every theme file.
-- Each theme file overrides the token values under `[data-world="<slug>"]` (one selector per world that uses the theme). `data-world` carries the loaded world's slug and sits on the app root or `<html>`, whichever lets canvas/WebGL code that reads tokens through `getComputedStyle` see the themed values (decided in F-16).
+- Each theme file overrides the token values under `[data-world="<slug>"]` (one selector per world that uses the theme). `data-world` carries the loaded world's slug and sits on `<html>` (decided in F-16): that is where canvas/WebGL code reads tokens (`getComputedStyle(document.documentElement)`), and it also reaches portals, overlays and the body background. `index.html` ships `data-world` set to the default world, so the boot screen is themed before any script runs; `App` sets the loaded manifest's slug before it renders the views, and resets to the default world while loading or after a failed load. Theme files are unlayered, so they win over Tailwind's `@layer theme` defaults. `src/themes/themes.test.tsx` checks the wiring for every registered world and that the Battleworld tokens resolve to its spec values.
 - Battleworld's current tokens, including the F-11 domain palette, move to `src/themes/battleworld.css` with no visual change.
 - Each world has a theme spec at `documentation/specs/worlds/<slug>/AESTHETICS.md`; the shared rules stay in `documentation/specs/AESTHETICS.md`.
 
