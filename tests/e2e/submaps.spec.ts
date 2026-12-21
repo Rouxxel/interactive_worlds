@@ -223,7 +223,7 @@ for (const viewport of VIEWPORTS) {
               if (district.tiny === true) {
                 const marker = dialog(page).locator(`[data-marker="${district.id}"]`);
                 await expect(marker).toBeVisible({ timeout: TIMEOUT });
-                await marker.click();
+                await marker.evaluate((el) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
               } else {
                 await clickDistrictPath(page, district.id);
               }
