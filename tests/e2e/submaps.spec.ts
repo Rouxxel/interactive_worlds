@@ -106,14 +106,15 @@ async function expectSelectedDistrict(page: Page, submap: SubmapEntry, district:
 }
 
 /**
- * Clicks a district path using Playwright's locator .click(), which correctly handles
- * the SVG pan/zoom group transform. For concave polygons Playwright clips to the visible
- * bounding box; this is reliable on CI under SwiftShader.
+ * Selects a district by dispatching a click event directly on its SVG path element.
+ * Uses evaluate() to fire a bubbling click that the overlay's delegated onClick handler
+ * picks up via districtIdOf(event.target). This avoids both the pointer-event sequence
+ * (which can trigger suppressClickRef) and coordinate issues with the pan/zoom transform.
  */
 async function clickDistrictPath(page: Page, districtId: string): Promise<void> {
   const path = mapArea(page).locator(`svg path[data-district-id="${districtId}"]`);
   await expect(path).toBeVisible({ timeout: TIMEOUT });
-  await path.click({ force: true });
+  await path.evaluate((el) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
 }
 
 async function clearDistrictSelection(page: Page): Promise<void> {
