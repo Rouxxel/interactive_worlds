@@ -13,6 +13,8 @@ import { PlanetLoadError } from "../../data/loadPlanet.ts";
 import type { PlanetLoadErrorKind } from "../../data/loadPlanet.ts";
 import { loadSubmap } from "../../data/loadSubmap.ts";
 import type { District, SubmapData, SubmapLayer, WorldData } from "../../data/schema.ts";
+import { appStore, useAppState } from "../../state/store.ts";
+import type { AppState, AppStore, SubmapState } from "../../state/store.ts";
 import ErrorState from "../../ui/ErrorState.tsx";
 import Tooltip from "../../ui/Tooltip.tsx";
 import ZoomControls from "../map/ZoomControls.tsx";
@@ -205,19 +207,43 @@ function UnverifiedBadge() {
   );
 }
 
+const selectSubmapState = (state: AppState) => state.submap;
+
+/**
+ * Validates the requested district/layer against a loaded sub-map and canonicalizes the result
+ * for the store/URL: a valid district implies its own layer, unknown ids fall back or drop out,
+ * and the default (first) layer is `null` so `urlSync` omits it.
+ */
+function canonicalizeSubmapState(submap: SubmapData, state: SubmapState): Pick<SubmapState, "districtId" | "layerId"> {
+  const district = state.districtId === null ? undefined : submap.byId.get(state.districtId);
+  let layerId: string | null;
+  if (district !== undefined) {
+    layerId = district.layer;
+  } else if (state.layerId !== null && submap.layers.some((layer) => layer.id === state.layerId)) {
+    layerId = state.layerId;
+  } else {
+    layerId = null;
+  }
+  if (layerId === submap.layers[0]?.id) layerId = null;
+  return { districtId: district?.id ?? null, layerId };
+}
+
 export interface SubmapOverlayProps {
   /** The loaded world; passed by App because PlanetDataContext is typed as the narrower PlanetData. */
   world: WorldData;
   domainId: string;
-  onClose: () => void;
+  /** Defaults to the app-wide store; tests pass their own. */
+  store?: AppStore;
 }
 
 /**
- * The sub-map dialog. Loading, errors and retry are inline; district and layer state is local
- * to this mounted overlay (URL state arrives with S-06). It traps focus while mounted, closes on
- * Escape or the close button with the 200 ms reverse animation, and returns focus to its opener.
+ * The sub-map dialog. Loading, errors and retry are inline; open, district and layer state live
+ * in the store so `urlSync` can share them. Once the lazy data pack arrives, unknown URL ids are
+ * canonicalized back into the store (and thereby dropped from the URL). The dialog traps focus
+ * while mounted, closes on Escape or the close button with the 200 ms reverse animation, and
+ * returns focus to its opener.
  */
-export default function SubmapOverlay({ world, domainId, onClose }: SubmapOverlayProps) {
+export default function SubmapOverlay({ world, domainId, store = appStore }: SubmapOverlayProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLElement>(null);
   const mapRef = useRef<HTMLDivElement>(null);
@@ -226,8 +252,7 @@ export default function SubmapOverlay({ world, domainId, onClose }: SubmapOverla
   const [attempt, setAttempt] = useState(0);
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
   const [closing, setClosing] = useState(false);
-  const [activeLayerId, setActiveLayerId] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const submapState = useAppState(selectSubmapState, store);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [pointer, setPointer] = useState<PointerPosition>(null);
   const [transform, setTransform] = useState<PanZoom>(IDENTITY);
@@ -259,11 +284,20 @@ export default function SubmapOverlay({ world, domainId, onClose }: SubmapOverla
   }, [world, domainId, attempt]);
 
   const submap = load.status === "ready" ? load.submap : null;
-  const activeLayer = useMemo(() => {
-    if (submap === null) return null;
-    const fallback = submap.layers[0]?.id ?? null;
-    return activeLayerId !== null && submap.layers.some((layer) => layer.id === activeLayerId) ? activeLayerId : fallback;
-  }, [submap, activeLayerId]);
+  const canonical = useMemo(
+    () => (submap === null ? null : canonicalizeSubmapState(submap, submapState)),
+    [submap, submapState],
+  );
+  const activeLayer = submap === null || canonical === null ? null : (canonical.layerId ?? submap.layers[0]?.id ?? null);
+  const selectedId = canonical?.districtId ?? null;
+
+  // District/layer ids cannot be validated until this lazy pack has loaded. Writing the canonical
+  // state back here keeps `urlSync` as the only module touching history while still dropping bad ids.
+  useEffect(() => {
+    if (canonical === null || !submapState.open) return;
+    if (canonical.districtId === submapState.districtId && canonical.layerId === submapState.layerId) return;
+    store.setSubmapState({ open: true, districtId: canonical.districtId, layerId: canonical.layerId });
+  }, [canonical, store, submapState]);
 
   const geometry = useMemo(
     () => (submap === null || activeLayer === null ? null : buildSubmapGeometry(submap, size, activeLayer)),
@@ -302,23 +336,26 @@ export default function SubmapOverlay({ world, domainId, onClose }: SubmapOverla
     return () => element.removeEventListener("wheel", onWheel);
   }, [zoomAtPoint]);
 
+  const closeSubmap = useCallback(() => store.closeSubmap(), [store]);
+
   const requestClose = useCallback(() => {
     if (closing) return;
     if (prefersReducedMotion()) {
-      onClose();
+      closeSubmap();
       return;
     }
     setClosing(true);
-  }, [closing, onClose]);
+  }, [closing, closeSubmap]);
 
   useEffect(() => {
     if (!closing) return;
-    const timer = setTimeout(onClose, CLOSE_MS);
+    const timer = setTimeout(closeSubmap, CLOSE_MS);
     return () => clearTimeout(timer);
-  }, [closing, onClose]);
+  }, [closing, closeSubmap]);
 
   // Initial focus goes to the dialog. On unmount it returns to the opener unless the user has
-  // deliberately moved it outside the dialog (the same rule as the inspector).
+  // deliberately moved it outside the dialog (the same rule as the inspector). A deep link has no
+  // opener, so it uses the inspector's OPEN DISTRICT MAP button as the specced fallback.
   useEffect(() => {
     const panel = panelRef.current;
     restoreFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -326,10 +363,14 @@ export default function SubmapOverlay({ world, domainId, onClose }: SubmapOverla
     return () => {
       const active = document.activeElement;
       const focusLeftBehind = active === null || active === document.body || panel?.contains(active) === true;
-      const opener = restoreFocusRef.current;
+      const recorded = restoreFocusRef.current;
+      const opener =
+        recorded?.dataset.openSubmap === domainId
+          ? recorded
+          : document.querySelector<HTMLElement>(`[data-open-submap="${domainId}"]`);
       if (opener?.isConnected && focusLeftBehind) opener.focus();
     };
-  }, []);
+  }, [domainId]);
 
   // Capture phase: this modal's Escape must not also close the inspector underneath.
   useEffect(() => {
@@ -370,16 +411,32 @@ export default function SubmapOverlay({ world, domainId, onClose }: SubmapOverla
 
   const selectLayer = useCallback(
     (layer: string) => {
-      if (layer === activeLayer) return;
-      setActiveLayerId(layer);
-      setSelectedId(null);
+      if (submap === null || layer === activeLayer) return;
+      const defaultLayer = submap.layers[0]?.id ?? null;
+      store.setSubmapLayer(layer === defaultLayer ? null : layer);
       setHoveredId(null);
       setPointer(null);
     },
-    [activeLayer],
+    [activeLayer, store, submap],
   );
 
-  const selectDistrict = useCallback((id: string | null) => setSelectedId(id), []);
+  const selectDistrict = useCallback(
+    (id: string | null) => {
+      if (id === null) {
+        store.selectDistrict(null);
+        return;
+      }
+      const district = submap?.byId.get(id);
+      if (submap === null || district === undefined) return;
+      const defaultLayer = submap.layers[0]?.id ?? null;
+      store.setSubmapState({
+        open: true,
+        districtId: id,
+        layerId: district.layer === defaultLayer ? null : district.layer,
+      });
+    },
+    [store, submap],
+  );
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
