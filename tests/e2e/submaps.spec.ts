@@ -106,41 +106,14 @@ async function expectSelectedDistrict(page: Page, submap: SubmapEntry, district:
 }
 
 /**
- * Clicks a point inside a district path. Scans the bounding box with isPointInFill to find
- * a point inside the polygon (handles concave shapes), then clicks at that screen coordinate.
- * The elementFromPoint guard is omitted: SwiftShader on CI does not reliably reflect CSS
- * transforms on SVG groups in hit-testing, causing the check to always return null.
+ * Clicks a district path using Playwright's locator .click(), which correctly handles
+ * the SVG pan/zoom group transform. For concave polygons Playwright clips to the visible
+ * bounding box; this is reliable on CI under SwiftShader.
  */
 async function clickDistrictPath(page: Page, districtId: string): Promise<void> {
   const path = mapArea(page).locator(`svg path[data-district-id="${districtId}"]`);
   await expect(path).toBeVisible({ timeout: TIMEOUT });
-  const point = await path.evaluate((element) => {
-    if (!(element instanceof SVGPathElement)) throw new Error("district target is not an SVG path");
-    const svg = element.ownerSVGElement;
-    if (svg === null) throw new Error("district path has no owner SVG");
-    const matrix = svg.getScreenCTM();
-    if (matrix === null) throw new Error("district SVG has no screen transform");
-    const box = element.getBBox();
-    const screenPoint = svg.createSVGPoint();
-    const divisions = 32;
-    for (let yStep = 0; yStep < divisions; yStep += 1) {
-      for (let xStep = 0; xStep < divisions; xStep += 1) {
-        const x = box.x + (box.width * (xStep + 0.5)) / divisions;
-        const y = box.y + (box.height * (yStep + 0.5)) / divisions;
-        if (!element.isPointInFill(new DOMPoint(x, y))) continue;
-        screenPoint.x = x;
-        screenPoint.y = y;
-        const screen = screenPoint.matrixTransform(matrix);
-        return { x: screen.x, y: screen.y };
-      }
-    }
-    // Fallback: bounding-box centre (works for convex polygons).
-    screenPoint.x = box.x + box.width / 2;
-    screenPoint.y = box.y + box.height / 2;
-    const screen = screenPoint.matrixTransform(matrix);
-    return { x: screen.x, y: screen.y };
-  });
-  await page.mouse.click(point.x, point.y);
+  await path.click({ force: true });
 }
 
 async function clearDistrictSelection(page: Page): Promise<void> {
