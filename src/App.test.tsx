@@ -336,4 +336,17 @@ describe("App", () => {
     }
   });
 
+  it("puts data-world on <html>: the default world while booting, then the loaded manifest's slug", async () => {
+    document.documentElement.dataset.world = "stale";
+    const load = deferred<WorldData>();
+    mockedLoad.mockReturnValue(load.promise);
+    act(() => root.render(<App />));
+    expect(document.documentElement.dataset.world).toBe("battleworld");
+
+    document.documentElement.dataset.world = "stale";
+    load.resolve(fakePlanet(["doomstadt"]));
+    await flush();
+    expect(globe()).not.toBeNull();
+    expect(document.documentElement.dataset.world).toBe(MANIFEST.slug);
+  });
 });

@@ -10,6 +10,7 @@ import Header from "./ui/Header.tsx";
 import Inspector from "./ui/Inspector.tsx";
 import LoadingState from "./ui/LoadingState.tsx";
 import { WorldManifestContext } from "./worlds/WorldContext.ts";
+import { DEFAULT_WORLD } from "./worlds/registry.ts";
 
 // three.js is ~250 KB gzip: keep the globe in its own lazily loaded chunk. The map is its own
 // chunk too, so a visitor only downloads the renderer they look at.
@@ -91,6 +92,17 @@ export function usePlanetData(): PlanetData {
   const data = useContext(PlanetDataContext);
   if (data === null) throw new Error("usePlanetData() used outside the loaded PlanetDataContext");
   return data;
+}
+
+/**
+ * Applies a world's theme (ARCHITECTURE.md §5.5): `src/themes/*.css` scope their token values by
+ * `[data-world="<slug>"]`, so the attribute sits on `<html>`. There it also reaches portals,
+ * overlays and the body background, and canvas/WebGL code that reads tokens through
+ * `getComputedStyle(document.documentElement)` sees the themed values. `index.html` ships
+ * `data-world` set to the default world, so the boot screen is themed before any script runs.
+ */
+export function applyWorldTheme(slug: string): void {
+  document.documentElement.dataset.world = slug;
 }
 
 type LoadState =
@@ -184,6 +196,11 @@ export default function App() {
 
   useEffect(preloadInitialView, []);
 
+  // Until a manifest has loaded (and after a failed load) the boot and error screens wear the default world's theme.
+  useEffect(() => {
+    if (load.status !== "ready") applyWorldTheme(DEFAULT_WORLD);
+  }, [load.status]);
+
   useEffect(() => {
     if (pending.current?.attempt !== attempt) {
       pending.current = { attempt, promise: loadWorld(world) };
@@ -191,7 +208,10 @@ export default function App() {
     let cancelled = false;
     pending.current.promise.then(
       (data) => {
-        if (!cancelled) setLoad({ status: "ready", data });
+        if (cancelled) return;
+        // Before the state update, so the views read the new world's tokens on their first render.
+        applyWorldTheme(data.manifest.slug);
+        setLoad({ status: "ready", data });
       },
       (error: unknown) => {
         if (cancelled) return;

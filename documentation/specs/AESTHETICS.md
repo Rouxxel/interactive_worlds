@@ -2,8 +2,8 @@
 
 > Status: **APPROVED (2026-12-20).** Values marked *(suggested)* were accepted as proposed and may be revised through Triage Mode. Split by F-13 (multi-world readiness): the rules every world shares stay here; each world's look moved to its own file, with nothing dropped.
 > Scope: the **shared** rules: layout, spacing scale, type scale, components, motion, the accessibility floor and the chrome rules. They bind every world and every UI issue.
-> **Per-world themes:** each world has a theme spec at `documentation/specs/worlds/<slug>/AESTHETICS.md` and a matching token file `src/themes/<theme>.css` (planned: F-16), which sets the design-token values under `[data-world="<slug>"]` (PRD "Delta: Multi-world readiness", ARCHITECTURE §5 "Worlds"). A theme supplies the intent, the palette values, the font families, its measured contrast and any extra Hard Don'ts; it never changes the structure below. Section numbers in the world files mirror this file.
-> **Worlds today:** [Battleworld, the "war-room" theme](worlds/battleworld/AESTHETICS.md). Its values still live in `src/index.css` until F-16 moves them to `src/themes/battleworld.css`.
+> **Per-world themes:** each world has a theme spec at `documentation/specs/worlds/<slug>/AESTHETICS.md` and a matching token file `src/themes/<theme>.css`, which sets the design-token values under `[data-world="<slug>"]` (on `<html>`) (PRD "Delta: Multi-world readiness", ARCHITECTURE §5 "Worlds"). A theme supplies the intent, the palette values, the font families, its measured contrast and any extra Hard Don'ts; it never changes the structure below. Section numbers in the world files mirror this file.
+> **Worlds today:** [Battleworld, the "war-room" theme](worlds/battleworld/AESTHETICS.md). Its values live in `src/themes/battleworld.css`.
 
 ## 1. Intent & Vibe
 - Each world's UI takes on the character of its own universe (PRD §3, "Per-universe UI themes"); the intent is written in the world's theme spec §1.
