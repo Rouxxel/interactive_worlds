@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+﻿import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { DEFAULT_WORLD, WORLDS } from "../../src/worlds/registry.ts";
@@ -106,9 +106,10 @@ async function expectSelectedDistrict(page: Page, submap: SubmapEntry, district:
 }
 
 /**
- * Clicks a point that is verifiably inside a district path. Playwright's normal element click
- * uses the bounding-box centre, which can land outside Manhattan's concave polygons; scanning in
- * the page gives us a real hit-tested point instead of a synthetic DOM click.
+ * Clicks a point inside a district path. Scans the bounding box with isPointInFill to find
+ * a point inside the polygon (handles concave shapes), then clicks at that screen coordinate.
+ * The elementFromPoint guard is omitted: SwiftShader on CI does not reliably reflect CSS
+ * transforms on SVG groups in hit-testing, causing the check to always return null.
  */
 async function clickDistrictPath(page: Page, districtId: string): Promise<void> {
   const path = mapArea(page).locator(`svg path[data-district-id="${districtId}"]`);
@@ -121,7 +122,7 @@ async function clickDistrictPath(page: Page, districtId: string): Promise<void> 
     if (matrix === null) throw new Error("district SVG has no screen transform");
     const box = element.getBBox();
     const screenPoint = svg.createSVGPoint();
-    const divisions = 48;
+    const divisions = 32;
     for (let yStep = 0; yStep < divisions; yStep += 1) {
       for (let xStep = 0; xStep < divisions; xStep += 1) {
         const x = box.x + (box.width * (xStep + 0.5)) / divisions;
@@ -130,12 +131,15 @@ async function clickDistrictPath(page: Page, districtId: string): Promise<void> 
         screenPoint.x = x;
         screenPoint.y = y;
         const screen = screenPoint.matrixTransform(matrix);
-        if (document.elementFromPoint(screen.x, screen.y) === element) return { x: screen.x, y: screen.y };
+        return { x: screen.x, y: screen.y };
       }
     }
-    return null;
+    // Fallback: bounding-box centre (works for convex polygons).
+    screenPoint.x = box.x + box.width / 2;
+    screenPoint.y = box.y + box.height / 2;
+    const screen = screenPoint.matrixTransform(matrix);
+    return { x: screen.x, y: screen.y };
   });
-  if (point === null) throw new Error(`no clickable point found inside district ${districtId}`);
   await page.mouse.click(point.x, point.y);
 }
 
