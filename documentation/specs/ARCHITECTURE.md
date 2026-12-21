@@ -181,7 +181,7 @@ Edit these serially. Never let two in-flight issues touch them at once:
 - `src/App.tsx`: the layout shell.
 - `src/index.css`: global tokens.
 - `vite.config.ts`, `eslint.config.js`, `tsconfig*.json`, `vitest.config.ts`, `playwright.config.ts`, `.github/workflows/ci.yml`: toolchain config.
-- `tools/trace/seeds.json` and `calibration.json`: shared by every trace run ((planned: F-18) per world in `tools/trace/worlds/<slug>/`).
+- `tools/trace/worlds/<slug>/seeds.json` and `calibration.json`: one pair per world; edits to one world's pair must land one at a time.
 
 ## 5. Worlds
 > Multi-world readiness (PRD "Delta: Multi-world readiness"). Specified by F-13; everything marked "(planned: F-xx)" is not built yet. Goal: adding a world is **data + one registry line + an optional theme**, with no change to views, UI components or tests.
@@ -242,10 +242,10 @@ export const DEFAULT_WORLD: WorldSlug = "battleworld";
 - `src/data/integrity.test.ts` iterates every registered world, reading legend size and tiny ids from that world's data (no hard-coded slugs or counts); `tests/e2e/domains.spec.ts` iterates every registered world.
 - The fixture world `tests/fixtures/worlds/sample/` (`world.json`, `domains.json`, `map.geojson`; 3–4 synthetic domains with original names) is injected through the test-only registry override in `src/worlds/registry.test.ts`. It proves a second world loads through `loadWorld`, renders in both views and passes integrity, with no code changes. It is never registered in production.
 
-### 5.7 Authoring tools per world (planned: F-18)
+### 5.7 Authoring tools per world
 - `npm run trace -- --world <slug> <calibrate|extract …>`; `--world` defaults to `battleworld`.
-- Inputs per world: `tools/trace/worlds/<slug>/calibration.json` and `seeds.json` (Battleworld's move there from `tools/trace/`).
-- Reference image: `documentation/references/<slug>.<ext>` (`jpeg`, `jpg` or `png`), local-only and git-ignored as now. `extract` writes drafts outside `public/`.
+- Inputs per world: `tools/trace/worlds/<slug>/calibration.json` and `seeds.json`.
+- Reference image: `documentation/references/<slug>.<ext>` (`jpeg`, `jpg` or `png`), local-only and git-ignored as now. `extract` writes drafts outside `public/`. A missing reference, seeds file or calibration exits `2` naming the expected file. The layout and the "tracing a new world" steps are in `tools/trace/README.md`.
 
 ### 5.8 What a new world adds, and what it must never change
 | A new world adds or changes | A new world must never change |
