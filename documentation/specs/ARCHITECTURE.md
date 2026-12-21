@@ -23,13 +23,15 @@ A static single-page app. One world data pack per world (today only `public/data
 │   └── data/battleworld/          # one folder per world: public/data/<slug>/ (§5)
 │       ├── world.json             # world manifest (§5 contract)
 │       ├── map.geojson            # domain geometry (RFC 7946, lon/lat)
-│       └── domains.json           # domain metadata + lore
+│       ├── domains.json           # domain metadata + lore
+│       └── submaps/manhattan/     # (planned: S-04) sub-map pack: submap.json + planar map.geojson (§6)
 ├── scripts/
 │   └── check-bundle-size.ts       # fails build if a chunk exceeds its gzip budget (TECH_STACK)
 ├── tools/trace/                   # dev-only authoring pipeline (never imported by src/)
 │   ├── worlds/battleworld/        # one folder per world: worlds/<slug>/
 │   │   ├── calibration.json       # pixel <-> lon/lat correction mesh (the reference grid defines lon/lat; see tools/trace/README.md)
-│   │   └── seeds.json             # one seed pixel (x,y) + fill tolerance per domain id
+│   │   ├── seeds.json             # one seed pixel (x,y) + fill tolerance per domain id
+│   │   └── submaps/manhattan.json # (planned: S-03) --submap crop rectangle, layers + seeds (§6.8)
 │   ├── trace.ts                   # JPEG -> per-domain masks -> contours -> draft GeoJSON; --world <slug> (default battleworld)
 │   ├── trace.test.ts              # unit tests on synthetic in-memory images
 │   ├── d3-geo-projection.d.ts     # minimal local typings (package ships none)
@@ -50,6 +52,8 @@ A static single-page app. One world data pack per world (today only `public/data
 │   │   ├── schema.ts              # zod schemas + inferred types (contract below), incl. WorldManifestSchema
 │   │   ├── loadPlanet.ts          # loadWorld(slug): fetch + validate + normalize (rewind) -> WorldData
 │   │   ├── loadPlanet.test.ts
+│   │   ├── loadSubmap.ts          # (planned: S-02) loadSubmap(world, domainId): lazy fetch + validate -> SubmapData (§6.4)
+│   │   ├── loadSubmap.test.ts     # (planned: S-02)
 │   │   ├── worldIntegrity.ts      # test-only integrity checks; reads theme palettes from src/themes/<theme>.css
 │   │   └── integrity.test.ts      # cross-file checks on every registered world pack
 │   ├── geo/                       # pure, framework-free, fully unit-tested
@@ -75,12 +79,16 @@ A static single-page app. One world data pack per world (today only `public/data
 │   │   │   ├── Markers3D.test.tsx
 │   │   │   ├── cameraFocus.ts     # eased camera move to a lon/lat (<= 800 ms)
 │   │   │   └── cameraFocus.test.ts
-│   │   └── map/                   # lazy chunk "map" (svg + d3-zoom)
-│   │       ├── MapView.tsx        # SVG, geoNaturalEarth1, d3-zoom 1x-8x, pan-to-domain
-│   │       ├── MapView.test.tsx
-│   │       ├── mapTransform.ts    # projection factory, cubic-bezier easing, d3-zoom binding
-│   │       ├── DomainPaths.tsx
-│   │       └── Markers2D.tsx
+│   │   ├── map/                   # lazy chunk "map" (svg + d3-zoom)
+│   │   │   ├── MapView.tsx        # SVG, geoNaturalEarth1, d3-zoom 1x-8x, pan-to-domain
+│   │   │   ├── MapView.test.tsx
+│   │   │   ├── mapTransform.ts    # projection factory, cubic-bezier easing, d3-zoom binding
+│   │   │   ├── DomainPaths.tsx
+│   │   │   ├── Markers2D.tsx
+│   │   │   └── ZoomControls.tsx   # +/- buttons (+ ZoomControls.test.tsx); reused by the sub-map overlay
+│   │   └── submap/                # (planned: S-05) lazy chunk "submap" (svg + d3-geo geoIdentity), §6.6
+│   │       ├── SubmapOverlay.tsx  # dialog panel / phone sheet: breadcrumb, layer toggle, district pane + list (+ test)
+│   │       └── SubmapPaths.tsx    # planar district paths, tiny-district markers, ghosted default-layer outline
 │   └── ui/
 │       ├── Header.tsx             # title from the manifest, WorldSwitcher, SearchBox trigger, ViewToggle
 │       ├── WorldSwitcher.tsx      # hidden while WORLDS.length < 2; names from WORLD_NAMES (+ WorldSwitcher.test.tsx)
@@ -96,8 +104,10 @@ A static single-page app. One world data pack per world (today only `public/data
 │       └── *.test.tsx             # further component tests
 ├── tests/e2e/
 │   ├── smoke.spec.ts              # load, both views render, toggle keeps selection
-│   └── domains.spec.ts            # every id reachable via list + deep link, for every registered world
+│   ├── domains.spec.ts            # every id reachable via list + deep link, for every registered world
+│   └── submaps.spec.ts            # (planned: S-06) every flagged domain's districts: open, click, list, layer, deep link, Esc
 ├── tests/fixtures/worlds/sample/  # synthetic test-only world: world.json, domains.json, map.geojson
+│                                  # (planned: S-02) + submaps/<domain-id>/ fixture sub-map
 └── documentation/
     ├── specs/                     # PRD, ARCHITECTURE, TECH_STACK, AESTHETICS (shared rules)
     │   └── worlds/<slug>/AESTHETICS.md  # per-world theme spec (battleworld exists)
@@ -107,13 +117,14 @@ A static single-page app. One world data pack per world (today only `public/data
 Unit tests sit next to the files they test (`*.test.ts(x)`). E2E tests live in `tests/e2e/`. `documentation/references/` holds local-only reference material: it is excluded from git, and only `tools/trace/` may read it.
 
 ## 2. Module Boundaries & Responsibilities
-- **Data (`src/data/`):** The only code that fetches. `loadWorld(slug): Promise<WorldData>` fetches and validates `world.json`, `domains.json` and `map.geojson` with zod, rewinds geometry, indexes domains by id, and rejects with a typed `PlanetLoadError` on failure (§5.3). It depends on `geo/winding` and the `src/worlds/registry.ts` slugs only.
+- **Data (`src/data/`):** The only code that fetches. `loadWorld(slug): Promise<WorldData>` fetches and validates `world.json`, `domains.json` and `map.geojson` with zod, rewinds geometry, indexes domains by id, and rejects with a typed `PlanetLoadError` on failure (§5.3). It depends on `geo/winding` and the `src/worlds/registry.ts` slugs only. (planned: S-02) `loadSubmap(world, domainId)` lazily fetches and validates one domain's sub-map the first time it opens (§6.4).
 - **Geo core (`src/geo/`):** Pure functions with no React, three or DOM, except `fillTexture.ts`, which needs a `CanvasRenderingContext2D`-compatible target that is passed in. This is the shared logic of both views:
   - `pickDomain` uses `geoContains` for polygons and `geoDistance` to the line for The Shield (tolerance in degrees, supplied by the caller from its CSS-px tolerance at the current zoom);
   - unclaimed land returns `null`.
-- **State (`src/state/`):** One store holding `{ view: "globe" | "map", selectedId: string | null, hoveredId: string | null }`, plus `select(id)`, `hover(id)` and `setView(v)`. `urlSync` is the only code touching `window.location` or `history`. Views and UI read and write the store and never talk to each other directly.
+- **State (`src/state/`):** One store holding `{ view: "globe" | "map", selectedId: string | null, hoveredId: string | null }`, plus `select(id)`, `hover(id)` and `setView(v)`. (planned: S-06) It gains the open sub-map state (open, district id, layer id; §6.7). `urlSync` is the only code touching `window.location` or `history`. Views and UI read and write the store and never talk to each other directly.
 - **Globe view (`src/views/globe/`):** Rendering and input for 3D. A raycast hit on the sphere gives a UV, then `uvToLonLat`, then `pickDomain`. Highlight is an overlay texture or shader uniform for the hovered or selected id; the base texture is never repainted on hover. `Markers3D` renders its labels as a DOM overlay above the canvas (`MarkerLayer`); an in-canvas `MarkerProjector` projects each anchor and writes the overlay element transforms every frame (`useFrame`), with no drei. Lazy-loaded; imports `three`, `three/addons`, `@react-three/fiber` and `geo/*`.
 - **Map view (`src/views/map/`):** Rendering and input for 2D. Each domain is an SVG `<path>` with `data-domain-id`, so hover and click come straight from the element and `pickDomain` serves tests and the Shield tolerance only. `projection.invert` exists for parity tests. `mapTransform.ts` holds the view-transform helpers: the projection factory (`createMapProjection`), cubic-bezier easing (`cubicBezier`, `easeOutExpoLike`), focus/interpolation transforms and the d3-zoom binding (`bindZoom`, 1×–8×). Lazy-loaded; must not import `three`.
+- **Sub-map overlay (`src/views/submap/`, planned: S-05):** The district-map dialog over the active view (§6.6). Planar SVG paths through d3 `geoIdentity`, with `data-district-id` on each path; it reuses `ZoomControls`. Lazy chunk "submap", mounted by `App` only while a sub-map is open; must not import `three` or the globe/map view modules (other than `ZoomControls`).
 - **UI (`src/ui/`):** DOM chrome. It may import `state/`, `data/` types and `ui/search.ts`, never `views/*`. `Inspector` and `DomainList` render from `PlanetData` plus the store only.
 - **App (`src/App.tsx`):** Loads the world (resolves it from `?world=` and the registry, calls `loadWorld`, provides the manifest through `WorldManifestContext`, and sets `data-world` on `<html>` from the manifest slug), owns loading and error states, lazy-mounts the active view with `React.lazy`, and wires `urlSync` at startup. It provides the loaded data through `PlanetDataContext`; components read it with `usePlanetData()` (both exported from `src/App.tsx`).
 - **Authoring tools (`tools/trace/`):** Dev-only Node scripts, which run through Node's built-in TypeScript type stripping. They output draft GeoJSON to stdout or to a file. A human hand-corrects the draft in geojson.io and then commits `public/data/<slug>/map.geojson` (`--world <slug>` picks the world, §5.7). `src/` never imports `tools/`.
@@ -140,6 +151,7 @@ export interface Domain {
   notableLocations?: string[];
   tiny?: boolean;                // true -> label marker with >= 44px hit target
   loreStatus: LoreStatus;
+  submap?: boolean;              // (planned: S-02) true <=> public/data/<slug>/submaps/<id>/ exists (§6)
 }
 
 export interface DomainsFile { planet: string; version: 1; domains: Domain[] }
@@ -166,6 +178,7 @@ export function pickDomain(p: { lon: number; lat: number }, data: PlanetData,
 
 // URL contract: ?domain=<Domain.id>&view=map  (view omitted = globe)
 //               + &world=<slug>  (world omitted = DEFAULT_WORLD; unknown slug dropped). See §5.4.
+//               + &submap=1&district=<District.id>&layer=<SubmapLayer.id>  (planned: S-06). See §6.7.
 ```
 **Geometry invariants (enforced by `src/data/integrity.test.ts` for every registered world; checks in `src/data/worldIntegrity.ts`):**
 - Claimed feature ids and `domains.json` ids are the same set, with no duplicates.
@@ -185,6 +198,7 @@ Edit these serially. Never let two in-flight issues touch them at once:
 - `src/index.css`: global tokens.
 - `vite.config.ts`, `eslint.config.js`, `tsconfig*.json`, `vitest.config.ts`, `playwright.config.ts`, `.github/workflows/ci.yml`: toolchain config.
 - `tools/trace/worlds/<slug>/seeds.json` and `calibration.json`: one pair per world; edits to one world's pair must land one at a time.
+- (planned: S-02…S-04) `public/data/<slug>/submaps/<domain-id>/` (`submap.json`, `map.geojson`) and `tools/trace/worlds/<slug>/submaps/<domain-id>.json`: one sub-map per issue; adding a sub-map also flips `submap: true` in that world's `domains.json`, so it serializes with other `domains.json` edits.
 
 ## 5. Worlds
 > Multi-world readiness (PRD "Delta: Multi-world readiness"). Specified by F-13 and built in F-14…F-20. Adding a world is **data + one registry entry (slug and name) + an optional theme**, with no change to views, UI components or tests.
@@ -261,3 +275,126 @@ export const DEFAULT_WORLD: WorldSlug = "battleworld";
 | `documentation/references/<slug>.<ext>` (local only, never committed) | `tools/trace/trace.ts`, other worlds' packs and themes, the shared `documentation/specs/AESTHETICS.md` |
 
 If adding a world seems to need a change in the right-hand column, that is a bug in the generic layer: raise it through Triage Mode instead of patching it inside the world's PR. A new theme needs no test or integrity-check change: the palette checks read the tokens from the theme file (§5.5). The step-by-step checklist is [`documentation/guides/adding-a-world.md`](../guides/adding-a-world.md).
+
+## 6. Sub-maps
+> PRD "Delta: Sub-maps" (approved 2026-12-21). Specified by S-01 and built in S-02…S-07; every part not built yet is marked "(planned: S-0x)". A sub-map is a flat 2D map of **one domain's districts**, opened from the inspector in an overlay panel (AESTHETICS §5 "Overlay panel"). It is generic: any world, any domain, added through **data only**. Districts are not domains: they never enter `domains.json`, the domain list, search, `?domain=` or the main globe and map.
+
+### 6.1 Data layout (planned: S-02; Manhattan pack planned: S-04)
+| Path | Contents |
+| --- | --- |
+| `public/data/<slug>/domains.json` | The owning domain carries `submap: true` (optional field, §3; absent = no sub-map) |
+| `public/data/<slug>/submaps/<domain-id>/submap.json` | `SubmapFile` (§6.2): layers and district entries |
+| `public/data/<slug>/submaps/<domain-id>/map.geojson` | Planar FeatureCollection (§6.3): one feature per district plus an optional `outline` per layer |
+| `tests/fixtures/worlds/sample/submaps/<domain-id>/` | The fixture world's synthetic sub-map (same two files; the sample `domains.json` sets the flag) |
+
+Battleworld ships one sub-map: `public/data/battleworld/submaps/manhattan/` (planned: S-04).
+
+### 6.2 `submap.json` contract (planned: S-02)
+```ts
+// src/data/schema.ts — SubmapFileSchema (zod/mini) is authoritative; these are the inferred types.
+export interface Domain { /* …§3… */ submap?: boolean }  // true <=> submaps/<id>/ exists
+
+export interface SubmapLayer {
+  id: string;                    // kebab-case slug, unique within the sub-map, e.g. "surface", "below"
+  name: string;                  // toggle label, e.g. "SURFACE"
+}
+
+export interface District {
+  id: string;                    // kebab-case slug, unique within the sub-map; equals its feature id
+  name: string;                  // display name, e.g. "New Attilan"
+  layer: string;                 // a SubmapLayer.id of this sub-map
+  universe?: string;             // source universe, e.g. "Earth-616"
+  summary: string;               // original prose, 40–120 words (same lore rules as Domain.summary)
+  tags?: string[];
+  color: string;                 // /^#[0-9a-f]{6}$/, from the world theme's domain palette, never the accent band
+  loreStatus: LoreStatus;        // "unverified" until the user reviews it
+  tiny?: boolean;                // true -> 44×44 label marker; only for districts < 2 % of their layer's area
+}
+
+export interface SubmapFile {
+  domainId: string;              // equals the folder name and a Domain.id with submap: true
+  name: string;                  // display name for the breadcrumb, e.g. "Manhattan"
+  layers: SubmapLayer[];         // ≥ 1; the FIRST layer is the default (shown first, omitted from the URL)
+  districts: District[];         // ≥ 1
+}
+
+export interface SubmapData extends SubmapFile {   // returned by loadSubmap (§6.4)
+  byId: ReadonlyMap<string, District>;
+  features: GeoJSON.FeatureCollection;             // planar, as authored (no rewinding)
+}
+```
+Manhattan (planned: S-04): layers `surface` (default) and `below`; districts `new-attilan` (surface, tiny), `manhattan-616` (surface), `manhattan-1610` (surface) and `monster-metropolis` (below, under the `manhattan-616` footprint).
+
+### 6.3 Planar geometry: `map.geojson` (planned: S-02)
+- GeoJSON FeatureCollection **shape**, but **not** RFC 7946 coordinates: positions are unitless planar `[x, y]` in a **0–1000 box**, x pointing right and **y pointing down** (image/SVG orientation). The trace tool scales the crop uniformly so its longer side spans 0–1000 (§6.7).
+- Features:
+  - `kind: "district"`: `Polygon | MultiPolygon`, `id` = `District.id`, `properties: { kind: "district", layer }`;
+  - `kind: "outline"` (optional, at most one per layer): `Polygon | MultiPolygon`, `id` = `outline-<layer-id>`, `properties: { kind: "outline", layer }`; the footprint of that layer, used for the ghosted outline (§6.6).
+- No spherical maths: geometry is never rewound and never passed to `geoArea`/`geoContains`. Area, overlap and adjacency are planar.
+- Rendering: d3 `geoIdentity().reflectY(false)` (y stays down) fitted to the panel with `fitExtent`, through `geoPath`. The projection is built per sub-map in the overlay, never in `src/geo/`.
+
+### 6.4 Loader: `loadSubmap(world, domainId)` (planned: S-02)
+- `loadSubmap(world: WorldData, domainId: string): Promise<SubmapData>` in `src/data/loadSubmap.ts`. It fetches `submap.json` and `map.geojson` from `public/data/<world.manifest.slug>/submaps/<domainId>/` the **first time** that sub-map opens (never at app start), validates both with `zod/mini` schemas and indexes districts by id. The result is cached per world and domain.
+- Rejects with the typed `PlanetLoadError` (§5.3) when:
+  - `domainId` is not a domain of `world`, or the domain has no `submap: true`;
+  - either file is missing or fails to fetch, or fails its schema;
+  - `submap.json` `domainId` differs from the requested id;
+  - district ids and district feature ids are not the same set, or contain duplicates;
+  - a district or an outline names a layer that is not in `layers`, or layer ids repeat.
+- The overlay shows a load failure as the inline error panel with a retry button (AESTHETICS §6 "Feedback").
+
+### 6.5 Integrity (planned: S-02)
+`src/data/integrity.test.ts` runs these checks (in `src/data/worldIntegrity.ts`) for **every registered world and every domain with `submap: true`**, the fixture world included:
+- district ids are unique and equal the district feature ids;
+- every district's and outline's layer exists in `layers`;
+- no two districts of the **same** layer overlap by more than 0.01 % of the smaller one's area (planar sampling); districts on different layers may overlap (BELOW sits under SURFACE);
+- neighbouring districts within a layer (borders within a small planar tolerance) have different colours;
+- colours are members of the world theme's `--color-domain-N` palette and outside its `accent` band (Battleworld: the red band 337°–27°); a theme without domain tokens gets only the generic checks (§5.5);
+- the domain has `submap: true` **if and only if** `public/data/<slug>/submaps/<domain-id>/` exists;
+- a `tiny` district covers under 2 % of the summed area of its layer's districts.
+
+### 6.6 Overlay UI (planned: S-05)
+- **Entry point:** `src/ui/Inspector.tsx` renders an "OPEN DISTRICT MAP" button under the title bar when the shown domain has `submap: true` (≥ 44×44, keyboard reachable, also after selection through a tiny-domain marker). It only writes the store (opens the sub-map); `ui/` still never imports `views/*`.
+- **Mounting:** `src/App.tsx` lazy-mounts `SubmapOverlay` with `React.lazy` while a sub-map is open, above the active view and the inspector. The view behind keeps its camera, zoom and selection.
+- **Module:** `src/views/submap/` (lazy chunk "submap"):
+  - `SubmapOverlay.tsx`: the dialog (`role="dialog"`, `aria-modal="true"`, labelled by the breadcrumb), focus trap, Esc/close, breadcrumb `<manifest.name> › <SubmapFile.name>` (uppercase), the layer toggle (only when `layers.length > 1`), the district info pane and the district list; calls `loadSubmap`;
+  - `SubmapPaths.tsx`: the SVG districts of the active layer, each a `<path data-district-id>` with hover (name tooltip) and click (select); tiny districts get the 44×44 label marker like `Markers2D`; on a non-default layer the default layer's `outline` (or, without one, its districts' outer border) is drawn ghosted underneath;
+  - zoom buttons reuse `src/views/map/ZoomControls.tsx` (bottom right).
+- **Focus:** on open, focus moves into the dialog; on close (Esc or the close button) it returns to the element that opened it, or to the inspector's button after a deep link.
+- **Imports:** `d3-geo` (`geoIdentity`, `geoPath`), `data/`, `state/`, `ui/` primitives and `ZoomControls`. Never `three`, never the globe or map view modules beyond `ZoomControls`.
+- **Budget:** the "submap" chunk is ≤ 15 KB gzip and the app shell grows by ≤ 2 KB (enforced by `scripts/check-bundle-size.ts` once the chunk exists; TECH_STACK budgets).
+
+### 6.7 State and URL (planned: S-06; S-05 keeps the state local first)
+- The store gains the open sub-map state: open or closed, the selected district id (or `null`) and the active layer id. Selecting another domain, switching world or closing clears it.
+- URL params, combined with `world`, `view` and `domain`:
+  - `submap=1` opens the overlay for the selected `domain`; it is dropped when that domain has no `submap: true`;
+  - `district=<District.id>` selects a district and **implies** `submap=1`; its layer becomes the active layer;
+  - `layer=<SubmapLayer.id>` picks the layer; the default (first) layer is omitted.
+  - Example: `?domain=manhattan&submap=1&layer=below&district=monster-metropolis`.
+- Closing removes `submap`, `district` and `layer`. Every update uses `history.replaceState`; an unknown district or layer is dropped silently. `urlSync` stays the only code touching `window.location`/`history`; unknown-id checks wait until the sub-map has loaded.
+
+### 6.8 Authoring: `trace --submap` (planned: S-03)
+- `npm run trace -- extract --world <slug> --submap <domain-id> --out <file>` reads the config `tools/trace/worlds/<slug>/submaps/<domain-id>.json`:
+  ```jsonc
+  {
+    "domainId": "manhattan",
+    "crop": { "x": 0, "y": 0, "width": 0, "height": 0 },     // rectangle in reference-image pixels (values illustrative)
+    "layers": [
+      { "id": "surface", "seeds": { "<district-id>": { "x": 0, "y": 0, "tolerance": 0 } } },
+      { "id": "below",   "seeds": { "<district-id>": { "x": 0, "y": 0, "tolerance": 0 } } }
+    ]
+  }
+  ```
+- It crops the reference, flood-fills from each seed while ignoring outline, label and arrow pixels (the F-23 masking), and scales the crop's pixels uniformly to the planar 0–1000 box (y down). No calibration mesh is used. It writes one feature per district plus one `outline` per layer (the union of that layer's districts) as a draft outside `public/` for hand correction.
+- A missing config or reference exits `2` naming the expected file, like §5.7. For Manhattan the crop is the reference's bottom-left inset: SURFACE c = Earth-1610 (yellow top), b = Earth-616 (red), a = New Attilan (small pale islet inside b); BELOW d = Monster Metropolis (the hanging cavern under b). The reference JPEG is never committed.
+
+### 6.9 What a new sub-map adds, and what it must never change
+| A new sub-map adds or changes | A new sub-map must never change |
+| --- | --- |
+| `public/data/<slug>/submaps/<domain-id>/submap.json` and `map.geojson` (add) | `src/views/**`, including `src/views/submap/**` |
+| `submap: true` on that domain in `public/data/<slug>/domains.json` (change) | `src/ui/**`, `src/state/**`, `src/geo/**`, `src/App.tsx` |
+| `tools/trace/worlds/<slug>/submaps/<domain-id>.json` (add) | `src/data/schema.ts`, `src/data/loadSubmap.ts`, `src/data/worldIntegrity.ts` |
+| A local-only reference crop or image (never committed) | Tests: `src/**/*.test.ts(x)`, `tests/e2e/**`, `tests/fixtures/**` (they iterate every flagged domain) |
+| | `tools/trace/trace.ts`, the theme files, other sub-maps and domains |
+
+If a sub-map seems to need a change in the right-hand column, raise it through Triage Mode. The steps will be in the guide's "Adding a sub-map" section (planned: S-07).
