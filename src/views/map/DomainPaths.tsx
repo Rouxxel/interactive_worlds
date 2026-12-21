@@ -145,11 +145,6 @@ const PLATE_HEIGHT_PX = 18;
 interface LabelsProps {
   anchors: readonly MapAnchor[];
   selectedId: string | null;
-  /**
-   * Ignored: names show only in the hover tooltip and on the selected region at every zoom (F-12).
-   * Kept so the current `MapView` call site still type-checks; drop it together with `zoomedIn` there.
-   */
-  showAll?: boolean;
 }
 
 /**
