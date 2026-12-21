@@ -145,47 +145,31 @@ const PLATE_HEIGHT_PX = 18;
 interface LabelsProps {
   anchors: readonly MapAnchor[];
   selectedId: string | null;
-  /** Unselected labels show only while this is true (they would crowd the map at low zoom). */
-  showAll: boolean;
+  /**
+   * Ignored: names show only in the hover tooltip and on the selected region at every zoom (F-12).
+   * Kept so the current `MapView` call site still type-checks; drop it together with `zoomedIn` there.
+   */
+  showAll?: boolean;
 }
 
 /**
- * Domain names in screen space (positioned by `placeAnchors`): `text` with a 3 px `bg` halo
- * via `paint-order: stroke`; the selected one on an `accent` plate in `text-on-accent`.
+ * The selected domain's name in screen space (positioned by `placeAnchors`), on an `accent`
+ * plate in `text-on-accent`. Other regions get no permanent label: their names show in the
+ * hover tooltip only, so labels never sit on top of neighbouring regions (F-12).
  */
-export const DomainLabels = memo(function DomainLabels({ anchors, selectedId, showAll }: LabelsProps) {
+export const DomainLabels = memo(function DomainLabels({ anchors, selectedId }: LabelsProps) {
+  const anchor = selectedId === null ? undefined : anchors.find((candidate) => candidate.id === selectedId);
+  const width = anchor === undefined ? 0 : anchor.name.length * MONO_GLYPH_PX + 2 * PLATE_PAD_X_PX;
   return (
     <g className="pointer-events-none font-mono text-mono uppercase" aria-hidden="true">
-      {anchors.map((anchor) => {
-        if (anchor.id === selectedId) {
-          const width = anchor.name.length * MONO_GLYPH_PX + 2 * PLATE_PAD_X_PX;
-          return (
-            <g key={anchor.id} data-label={anchor.id} data-anchor-x={anchor.x} data-anchor-y={anchor.y}>
-              <rect x={-width / 2} y={-PLATE_HEIGHT_PX / 2} width={width} height={PLATE_HEIGHT_PX} className="fill-accent" />
-              <text textAnchor="middle" dominantBaseline="central" className="fill-text-on-accent">
-                {anchor.name}
-              </text>
-            </g>
-          );
-        }
-        if (!showAll) return null;
-        return (
-          <text
-            key={anchor.id}
-            data-label={anchor.id}
-            data-anchor-x={anchor.x}
-            data-anchor-y={anchor.y}
-            textAnchor="middle"
-            dominantBaseline="central"
-            className="fill-text stroke-bg"
-            strokeWidth={3}
-            strokeLinejoin="round"
-            paintOrder="stroke"
-          >
+      {anchor !== undefined && (
+        <g key={anchor.id} data-label={anchor.id} data-anchor-x={anchor.x} data-anchor-y={anchor.y}>
+          <rect x={-width / 2} y={-PLATE_HEIGHT_PX / 2} width={width} height={PLATE_HEIGHT_PX} className="fill-accent" />
+          <text textAnchor="middle" dominantBaseline="central" className="fill-text-on-accent">
             {anchor.name}
           </text>
-        );
-      })}
+        </g>
+      )}
     </g>
   );
 });

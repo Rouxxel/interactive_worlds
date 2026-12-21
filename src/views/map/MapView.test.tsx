@@ -324,6 +324,35 @@ describe("MapView (real pack)", () => {
     expect(container.querySelector('path[data-wall-line="the-shield"]')?.getAttribute("stroke-width")).toBe("4");
   });
 
+  it("shows no region names without a selection at 1× or 4×, and exactly one (the selected) with one (F-12)", () => {
+    const mapView = container.querySelector<HTMLElement>('[data-testid="map-view"]')!;
+    const labels = () => [...container.querySelectorAll<SVGElement>("[data-label]")];
+    const markerIds = () => [...container.querySelectorAll<HTMLButtonElement>("button[data-marker]")].map((m) => m.dataset.marker).sort();
+    expect(zoomTransform(mapView).k).toBe(1);
+    expect(labels()).toHaveLength(0);
+    expect(markerIds()).toEqual([...TINY_IDS].sort());
+
+    const zoomIn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
+    while (zoomTransform(mapView).k < 4) {
+      act(() => {
+        zoomIn.click();
+      });
+    }
+    expect(zoomTransform(mapView).k).toBeGreaterThanOrEqual(4);
+    expect(labels()).toHaveLength(0);
+    expect(markerIds()).toEqual([...TINY_IDS].sort());
+
+    act(() => store.select("the-wastelands"));
+    expect(labels().map((label) => label.dataset.label)).toEqual(["the-wastelands"]);
+    expect(labels()[0].querySelector("rect")?.getAttribute("class")).toContain("fill-accent");
+    expect(labels()[0].querySelector("text")?.getAttribute("class")).toContain("fill-text-on-accent");
+    expect(labels()[0].closest('[aria-hidden="true"]')?.getAttribute("class")).toContain("pointer-events-none");
+    expect(markerIds()).toEqual([...TINY_IDS].sort());
+
+    act(() => store.select(null));
+    expect(labels()).toHaveLength(0);
+  });
+
   it("ignores clicks on unclaimed land, and clears the selection on water", () => {
     act(() => store.select("doomstadt"));
     click(container.querySelector("path[data-unclaimed-id]")!);
