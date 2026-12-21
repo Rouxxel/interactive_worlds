@@ -35,7 +35,7 @@
   --color-water: #050505;
   --color-graticule: #ffffff14;
   /* Domain fills (F-11): vivid multi-hue palette; no hue within ±25° of accent (337°–27°).
-     src/data/integrity.test.ts carries this palette as a literal: change both together. */
+     src/data/worldIntegrity.ts reads these tokens and --color-accent from this file. */
   --color-domain-1: #2b9440; /* green */
   --color-domain-2: #0e9470; /* emerald */
   --color-domain-3: #0e8f8f; /* teal */
