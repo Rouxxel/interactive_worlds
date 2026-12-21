@@ -25,8 +25,8 @@ A missing reference, seeds file, calibration or sub-map config stops the command
 
 The tool reads `documentation/references/<slug>.<ext>` (for Battleworld, `battleworld.jpeg`). That file is third-party artwork, kept only on the authoring machine; git ignores `documentation/references/`. Worktrees get a copy from `.factory/worktree-bootstrap.txt`.
 
-- Never commit it, never copy it into `src/` or `public/`, and never embed its pixels in any output.
-- The tool writes only numbers: fit parameters, pixel coordinates of grid intersections, and polygon coordinates.
+- Never commit it, never copy it into `src/` or `public/`, and never embed its pixels in any committed or shipped output.
+- Apart from the temporary review overlays below, the tool writes only numbers: fit parameters, pixel coordinates of grid intersections, and polygon coordinates.
 - Before every commit, check that no `.jpeg`/`.png` file is staged: `git diff --cached --name-only`.
 
 ## Authoring workflow
@@ -65,6 +65,27 @@ The tool reads `documentation/references/<slug>.<ext>` (for Battleworld, `battle
    - Keep `Feature.id` equal to the domain id.
    - geojson.io writes RFC 7946 winding. The app rewinds it on load, because d3-geo's spherical winding is the opposite one.
 5. **Commit the GeoJSON only:** save the corrected file as `public/data/<slug>/map.geojson` and commit it, along with the world's `seeds.json` and `calibration.json` if they changed. Draft outputs and the reference image stay uncommitted.
+
+## Geometry review overlays
+
+Whole-map overviews hide small geometry regressions. Before reviewing any PR that changes `public/data/<slug>/map.geojson`, render one close crop per changed feature:
+
+```sh
+npm run trace -- [--world <slug>] overlay [--base <git-ref>] --changed-only --out $TMP/<dir> [--margin <px>]
+```
+
+The command compares the working-tree `public/data/<slug>/map.geojson` with the same file at `--base` (default `origin/main`, read through `git show <base>:public/data/<slug>/map.geojson`). For v1 a feature is **changed** when its geometry is not exactly the same structure: object key order is ignored, but coordinate order and every number are significant. Added and removed features count as changed. Without `--changed-only` it renders every feature, which is occasionally useful for a full local review.
+
+Each output is `<feature-id>.png`:
+
+- the reference artwork cropped to the union of the feature's before and after lon/lat bounding boxes, plus `--margin` pixels (default 32), clamped to the image;
+- the base outline in thick red;
+- the working-tree outline in thin cyan over it;
+- the other working-tree feature outlines in thin white for context where they cross the crop.
+
+The crop uses the same calibration mesh as extraction (`lonLatToPixel`). It samples the bbox perimeter as well as the vertices because that mesh is not affine. Edge-split features can legitimately produce a very wide crop in v1.
+
+Overlay PNGs embed reference-artwork pixels. They are review artefacts only: `--out` is required, must be outside the repository (use a temp/scratch directory), and the files must never be committed or copied into `src/` or `public/`. The command refuses in-repository output directories.
 
 ## Sub-map extraction
 
@@ -160,7 +181,9 @@ Use it through `readCalibration()`, `pixelToLonLat(cal, [x, y])` and `lonLatToPi
 
 | File | Purpose |
 | --- | --- |
-| `trace.ts` | CLI entry (`--world`, `calibrate`, `extract`). Also exports `lonLatToPixel` / `pixelToLonLat` / `readCalibration`, the world helpers (`parseWorldArgs`, `worldPaths`, `findReference`), the image decoding (`loadRgba`, `decodePng`), the extraction core (`extractFeatures`, `traceWall`) and the sub-map extractor (`parseSubmapConfig`, `cropImage`, `extractSubmapFeatures`) |
+| `trace.ts` | CLI entry (`--world`, `calibrate`, `extract`, `overlay`). Also exports `lonLatToPixel` / `pixelToLonLat` / `readCalibration`, the world helpers (`parseWorldArgs`, `worldPaths`, `findReference`), the image decoding (`loadRgba`, `decodePng`), the extraction core (`extractFeatures`, `traceWall`) and the sub-map extractor (`parseSubmapConfig`, `cropImage`, `extractSubmapFeatures`) |
+| `overlay.ts` | Before/after geometry overlay renderer: git-base comparison, crop maths, thin neighbour context and PNG output |
+| `overlay.test.ts` | Unit tests for changed-feature detection, crop maths, raster colours and overlay argument parsing, on small synthetic images |
 | `worlds/<slug>/calibration.json` | Output of `calibrate`: the correction mesh, its checks, the crossings, and diagnostic projection fits |
 | `worlds/<slug>/seeds.json` | Seed pixels, colour tolerance and kind for every domain, unclaimed area and the wall, plus optional label-art masks (input of a whole-world `extract`) |
 | `worlds/<slug>/submaps/<domain-id>.json` | Crop rectangle, layer ids, district seed pixels/tolerances and optional label-arrow masks (input of `extract --submap`) |

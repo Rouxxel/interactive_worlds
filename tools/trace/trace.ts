@@ -16,10 +16,14 @@
 //   extract --submap <domain-id> [--out <path>]
 //                                    Crop a sub-map inset, grow its configured district seeds,
 //                                    and print a planar 0-1000 FeatureCollection (y down).
+//   overlay [--base <git-ref>] [--changed-only] --out <dir> [--margin <px>]
+//                                    Write temporary before/after reference-crop PNGs for
+//                                    geometry review (implemented in overlay.ts).
 //
-// The reference image is local-only material: the tool reads it but never copies, embeds or writes
-// any of its pixels.
+// The reference image is local-only material: the tool never copies, embeds or writes its pixels
+// into committed or shipped output. Overlay PNGs are temporary review crops written outside the repo.
 
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, extname, relative, resolve } from "node:path";
 import { inflateSync } from "node:zlib";
@@ -3393,6 +3397,7 @@ const USAGE = [
   "usage: npm run trace -- [--world <slug>] calibrate [--max-residual <px>]",
   "       npm run trace -- [--world <slug>] extract <id|--all> [--out <path>]",
   "       npm run trace -- [--world <slug>] extract --submap <domain-id> [--out <path>]",
+  "       npm run trace -- [--world <slug>] overlay [--base <git-ref>] [--changed-only] --out <dir> [--margin <px>]",
   `       --world defaults to ${DEFAULT_WORLD}`,
 ].join("\n");
 
@@ -3579,6 +3584,19 @@ function runExtract(paths: WorldPaths, rest: string[]): number {
   return 0;
 }
 
+/**
+ * overlay.ts imports the calibration/image machinery from this module, so it runs as a child
+ * entrypoint instead of forming a static module cycle. Argument validation still happens here first
+ * through the shared --world parser, and the child receives the canonical world flag.
+ */
+function runOverlayCommand(world: string, rest: string[]): number {
+  const result = spawnSync(process.execPath, [resolve(TOOL_DIR, "overlay.ts"), "--world", world, ...rest], {
+    stdio: "inherit",
+  });
+  if (result.error) throw result.error;
+  return result.status ?? 1;
+}
+
 function main(argv: string[]): number {
   const args = parseWorldArgs(argv);
   if ("error" in args) {
@@ -3589,6 +3607,7 @@ function main(argv: string[]): number {
   const [command, ...rest] = args.rest;
   if (command === "calibrate") return runCalibrate(paths, rest);
   if (command === "extract") return runExtract(paths, rest);
+  if (command === "overlay") return runOverlayCommand(args.world, rest);
   console.error(USAGE);
   return 2;
 }
