@@ -6,9 +6,9 @@ import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
-type ChunkKind = "shell" | "globe" | "map";
+type ChunkKind = "shell" | "globe" | "map" | "submap";
 
-const DEFAULT_BUDGETS_KB: Record<ChunkKind, number> = { shell: 110, globe: 280, map: 40 };
+const DEFAULT_BUDGETS_KB: Record<ChunkKind, number> = { shell: 110, globe: 280, map: 40, submap: 15 };
 const ASSETS_DIR = join(process.cwd(), "dist", "assets");
 
 function budgetFor(kind: ChunkKind): number {
@@ -25,6 +25,7 @@ function budgetFor(kind: ChunkKind): number {
 function classify(fileName: string): ChunkKind {
   if (fileName.startsWith("GlobeView")) return "globe";
   if (fileName.startsWith("MapView")) return "map";
+  if (fileName.startsWith("SubmapOverlay")) return "submap";
   return "shell";
 }
 

@@ -16,8 +16,10 @@ import { DEFAULT_WORLD } from "./worlds/registry.ts";
 // chunk too, so a visitor only downloads the renderer they look at.
 const loadGlobeView = () => import("./views/globe/GlobeView.tsx");
 const loadMapView = () => import("./views/map/MapView.tsx");
+const loadSubmapOverlay = () => import("./views/submap/SubmapOverlay.tsx");
 const GlobeView = lazy(loadGlobeView);
 const MapView = lazy(loadMapView);
+const SubmapOverlay = lazy(loadSubmapOverlay);
 const VIEW_COMPONENTS: Record<View, typeof GlobeView | typeof MapView> = { globe: GlobeView, map: MapView };
 
 /**
@@ -191,6 +193,8 @@ export default function App() {
   const [attempt, setAttempt] = useState(0);
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
   const [viewReady, setViewReady] = useState(false);
+  // S-05 keeps sub-map visibility in local React state; S-06 moves it into the store/URL.
+  const [submapDomainId, setSubmapDomainId] = useState<string | null>(null);
   // One request per attempt, even when StrictMode runs the effect twice.
   const pending = useRef<{ attempt: number; promise: Promise<WorldData> } | null>(null);
 
@@ -239,6 +243,7 @@ export default function App() {
 
   // A transition, so React may yield while it renders the panels that mount with it.
   const markViewReady = useCallback(() => startTransition(() => setViewReady(true)), []);
+  const closeSubmap = useCallback(() => setSubmapDomainId(null), []);
 
   return (
     <WorldManifestContext value={manifest}>
@@ -270,7 +275,15 @@ export default function App() {
         )}
         {data !== null && viewReady && (
           <PlanetDataContext value={data}>
-            <Inspector />
+            <Inspector onOpenSubmap={setSubmapDomainId} />
+          </PlanetDataContext>
+        )}
+        {/* Above the active view, header, list and inspector; the view behind stays mounted. */}
+        {data !== null && viewReady && submapDomainId !== null && (
+          <PlanetDataContext value={data}>
+            <Suspense fallback={null}>
+              <SubmapOverlay world={data} domainId={submapDomainId} onClose={closeSubmap} />
+            </Suspense>
           </PlanetDataContext>
         )}
       </div>
