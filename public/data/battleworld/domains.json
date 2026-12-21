@@ -7,7 +7,15 @@
       "legendNumber": 1,
       "name": "Greenland",
       "kind": "region",
-      "summary": "A vast frozen domain stretching across the northern crown of Battleworld. Its jagged coastline is broken by fjords and scattered islets, and its interior is a hostile expanse of ice, rock and strange green-tinged wilderness. Travellers describe it as a place where raw strength matters more than law, and where the inhabitants are as rugged as the landscape. Its isolation from the southern domains keeps it largely out of the affairs of the central realms.",
+      "ruler": "The Red King",
+      "sourceUniverse": "Earth-71612 (Planet Hulk)",
+      "summary": "A vast domain stretching across the northern crown of Battleworld, its jagged coast broken by fjords and scattered islets. Gamma radiation has soaked into the ice, rock and green-tinged wilds of the interior, and the land is roamed by rival tribes of Hulks and stranger mutated beasts adapted to sand, sea and stone. A cruel baron known as the Red King claims the territory, though his grip is contested by rebels and wanderers. Raw strength counts for more than law here, and isolation keeps the domain apart from the central realms.",
+      "notableCharacters": [
+        "The Red King",
+        "Captain America (Steve Rogers)",
+        "Devil Dinosaur",
+        "Doc Green"
+      ],
       "tags": [
         "Polar",
         "Northern Rim"
@@ -24,7 +32,17 @@
       "legendNumber": 2,
       "name": "Dystopia",
       "kind": "region",
-      "summary": "A small, shadowed realm wedged into the northern ice beside Greenland. Its name hints at the bleak social order said to prevail behind its borders, where obedience is prized and dissent is quietly removed. Little reliable information escapes the region, and outsiders who visit tend to report grey settlements, watchful patrols and a population that avoids speaking to strangers. It remains one of the least understood corners of the patchwork world.",
+      "ruler": "The Maestro",
+      "sourceUniverse": "Earth-69413 (Future Imperfect)",
+      "summary": "A small, shadowed realm wedged into the northern ice beside Greenland, born from a future in which the age of heroes collapsed into ruin. From the Castle of Green, an older and crueller incarnation of Bruce Banner called the Maestro governs with absolute force, prizing obedience and quietly removing dissent. Outsiders report grey settlements, watchful patrols and a population that avoids strangers. Even so, whispers persist of a rebellion led by Ruby Summers, and of a transformed Thunderbolt Ross whose loyalties are far from settled.",
+      "notableCharacters": [
+        "The Maestro",
+        "Thunderbolt Ross",
+        "Ruby Summers"
+      ],
+      "notableLocations": [
+        "Castle of Green"
+      ],
       "tags": [
         "Polar",
         "Northern Rim"
@@ -42,8 +60,16 @@
       "name": "Domain of Apocalypse",
       "kind": "region",
       "ruler": "Apocalypse",
-      "sourceUniverse": "Earth-295",
-      "summary": "A sprawling territory that wraps around both the western and eastern edges of the map, giving it the longest frontier of any domain. It is shaped by a harsh creed of survival in which only the strongest are thought fit to endure. Mutant powers define rank and status here, and its armies are feared by neighbours on every side. The split geography makes it a constant presence at the margins of every journey across Battleworld.",
+      "sourceUniverse": "Earth-51518 (Age of Apocalypse)",
+      "summary": "A sprawling territory that wraps around both the western and eastern edges of the map, giving it the longest frontier of any domain. Its law is a brutal creed of survival in which only the strongest deserve to endure, and mutants rule over a subdued humanity. En Sabah Nur, known as Apocalypse, reigns through his feared Horsemen, while figures such as Magneto, Jean Grey, Dark Beast and the feral Weapon X shape its endless struggles. The split geography keeps it a constant menace at the margins of every journey across Battleworld.",
+      "notableCharacters": [
+        "Apocalypse (En Sabah Nur)",
+        "Magneto",
+        "Jean Grey",
+        "Weapon X",
+        "Dark Beast",
+        "Horsemen of Apocalypse"
+      ],
       "tags": [
         "Edge-split",
         "Mutant"
@@ -60,7 +86,14 @@
       "legendNumber": 4,
       "name": "Egyptia",
       "kind": "region",
-      "summary": "A compact domain in the north-west whose cities echo the architecture of an ancient river civilisation: monumental stone, carved columns and sun-bleached temples. Its people hold old gods and older rituals in high regard, and its rulers present themselves as divinely appointed. Sandy plains give way to fertile strips along its waterways. Though modest in size, it guards its traditions fiercely and treats foreign influence with suspicion.",
+      "ruler": "Khonshu and Bast",
+      "sourceUniverse": "Earth-51910 (Forever Yesterday)",
+      "summary": "A compact domain in the north-west where an ancient river civilisation never fell, and instead kept both its technology and its mysticism ahead of the world. Monumental stone, carved columns and sun-bleached temples line its cities, and mutants are forced to labour on ever larger pyramids. Two divine co-rulers, the moon god Khonshu and the panther goddess Bast, command the realm through Moon Knights and werewolf warriors. Fertile strips along its waterways feed the population, and the domain treats foreign influence with deep suspicion.",
+      "notableCharacters": [
+        "Khonshu",
+        "Bast",
+        "Moon Knights"
+      ],
       "tags": [
         "Desert",
         "Ancient"
@@ -78,7 +111,14 @@
       "name": "Technopolis",
       "kind": "region",
       "ruler": "Baron Tony Stark",
-      "summary": "A gleaming industrial state on the western coast where advanced engineering is woven into every part of daily life. Armoured suits are common, and the right to wear the best technology separates the powerful from everyone else. Its skyline is a dense mass of factories, towers and research works that never fully go dark. The domain trades its machines widely, which gives it influence far beyond its narrow borders.",
+      "sourceUniverse": "Earth-12311 (Armor Wars)",
+      "summary": "A gleaming industrial state on the western coast where an airborne plague has made the open air deadly. Every citizen must live inside a powered suit of armour simply to breathe, so the quality of one's armour separates the powerful from everyone else. Baron Tony Stark governs from a skyline of factories and research towers that never go dark, while his rival Arno Stark builds competing suits. Kiri Oshiro and Jim Rhodes, known as War Machine, are among the figures caught up in its intrigues. The domain trades its machines widely.",
+      "notableCharacters": [
+        "Baron Tony Stark",
+        "Arno Stark",
+        "Kiri Oshiro",
+        "War Machine (Jim Rhodes)"
+      ],
       "tags": [
         "Technology",
         "Industrial"
@@ -95,7 +135,20 @@
       "legendNumber": 6,
       "name": "Valley of Doom",
       "kind": "region",
-      "summary": "A rugged inland valley in the western half of the world, hemmed in by ridges and cut by deep ravines. Its ominous name reflects both its dangerous terrain and the grim stories travellers tell about it. Settlements cling to defensible high ground, and the passes that cross it are watched closely. It acts as a natural barrier between the coastal domains and the larger realms further east, making it strategically valuable to anyone who can hold it.",
+      "ruler": "Governor Roxxon",
+      "sourceUniverse": "Earth-51920 (1872)",
+      "summary": "A rugged inland valley in the western half of the world, hemmed in by ridges and cut by deep ravines. Life here follows the rules of a lawless frontier: heroes and villains alike are gunslingers, outlaws and lawmen, and the dusty town of Timely sits at the centre of it all. Sheriff Steve Rogers tries to keep the peace against the schemes of Governor Roxxon, Wilson Fisk and the hired gun Bullseye, while Red Wolf and Natasha Barnes ride its trails. Its passes make it strategically valuable to anyone who can hold them.",
+      "notableCharacters": [
+        "Sheriff Steve Rogers",
+        "Red Wolf",
+        "Governor Roxxon",
+        "Wilson Fisk",
+        "Bullseye",
+        "Natasha Barnes"
+      ],
+      "notableLocations": [
+        "Timely"
+      ],
       "tags": [
         "Valley",
         "Western Interior"
@@ -113,7 +166,14 @@
       "name": "Spider-Island",
       "kind": "region",
       "ruler": "Spider-Queen",
-      "summary": "A tiny island set off the north-western shore, easy to overlook on the map yet notorious among sailors. Its population is said to have been transformed by a contagion that grants spider-like abilities, leaving few ordinary inhabitants. Webs drape across its buildings and cliffs, and visitors rarely linger. Its small size belies the unease it causes in nearby domains, which keep careful watch on anything that leaves its harbours.",
+      "sourceUniverse": "Earth-19919 (Spider-Island)",
+      "summary": "A tiny island set off the north-western shore, easy to overlook on the map yet notorious among sailors. It is a version of Manhattan where a plague turned almost the entire population into mutated Man-Spiders, leaving few ordinary inhabitants. The former baroness now rules as the Spider Queen, while a small band of resisters, including Agent Venom, Peter Parker and a spider-powered Gwen, fights to reverse the change. Webs drape its towers and cliffs, and nearby domains watch anything that leaves its harbours.",
+      "notableCharacters": [
+        "The Spider Queen",
+        "Agent Venom (Flash Thompson)",
+        "Peter Parker",
+        "Spider-Gwen"
+      ],
       "tags": [
         "Island",
         "Tiny"
@@ -132,7 +192,14 @@
       "name": "The Regency",
       "kind": "region",
       "ruler": "The Regent",
-      "summary": "A tightly governed domain in the western interior whose ruler has gathered remarkable powers by absorbing those of others. Order is maintained through constant surveillance and the swift capture of anyone with unusual abilities who refuses to submit. Its cities are clean and quiet, but the calm is enforced rather than freely chosen. Rumours persist of a hidden resistance working in the shadows to protect families from the authorities.",
+      "sourceUniverse": "Earth-18119 (Renew Your Vows)",
+      "summary": "A tightly governed domain in the western interior, shaped by a version of Manhattan where a single villain hunted down nearly every superhero and absorbed their powers. That villain, the Regent, now rules as baron, maintaining order through constant surveillance and the swift capture of anyone with unusual abilities. Its cities are clean and quiet, but the calm is enforced rather than chosen. Rumours persist that Peter Parker, Mary Jane Watson and their daughter Annie live in hiding, protecting their family from the authorities.",
+      "notableCharacters": [
+        "The Regent",
+        "Peter Parker",
+        "Mary Jane Watson",
+        "Annie Parker"
+      ],
       "tags": [
         "Authoritarian",
         "Western Interior"
@@ -150,8 +217,14 @@
       "name": "King James' England",
       "kind": "region",
       "ruler": "King James",
-      "sourceUniverse": "Earth-311",
-      "summary": "A kingdom styled after Renaissance England, complete with royal courts, guilds and ships of sail. Its monarch reigns over a society where gifted individuals are regarded as a threat to the crown and are hunted by sworn agents. Market towns, timber-framed streets and stone castles give the realm an old-world character. Beneath its pageantry lies a tense struggle between royal authority and those with talents the throne cannot control.",
+      "sourceUniverse": "Earth-311 (Marvel 1602)",
+      "summary": "A kingdom styled after Elizabethan England, complete with royal courts, guilds and ships of sail. Its heroes appear as seventeenth-century courtiers, and those born with strange gifts, called the Witchbreed, are hunted by sworn agents of the crown. King James, this world's version of Wolverine, reigns from stone castles, while Carlos Javier shelters the gifted and the witch hunter Angela pursues them alongside her companion Serah. Beneath its pageantry runs a tense struggle between the throne and talents it cannot control.",
+      "notableCharacters": [
+        "King James",
+        "Carlos Javier",
+        "Angela",
+        "Serah"
+      ],
       "tags": [
         "Monarchy",
         "Renaissance"
@@ -168,7 +241,15 @@
       "legendNumber": 10,
       "name": "Weirdworld",
       "kind": "region",
-      "summary": "A wild, ever-shifting land of sword and sorcery in the south-west, crossed by a vivid red band of territory. Its terrain seems to rearrange itself, so maps of the region quickly become useless. Monsters, wandering warriors and stray magic make every road a gamble. Those who become lost in it sometimes spend years trying to find their way out. It is a place of wonder and danger in equal measure, with no single master.",
+      "ruler": "Morgan le Fay",
+      "sourceUniverse": "Earth-15238 (Weirdworld)",
+      "summary": "A wild, ever-shifting land of sword and sorcery in the south-west, crossed by a vivid red band of territory and stitched together from many magical realms. Its terrain rearranges itself so often that maps quickly become useless. Monsters, wandering warriors and stray magic make every road a gamble. The Witch Queen Morgan le Fay claims dominion over much of it, opposed by heroes such as Arkon, Warbow and Skull the Slayer. Those who become lost in it sometimes spend years trying to find a way out.",
+      "notableCharacters": [
+        "Morgan le Fay",
+        "Arkon",
+        "Warbow",
+        "Skull the Slayer"
+      ],
       "tags": [
         "Fantasy",
         "Wilderness"
@@ -186,7 +267,17 @@
       "name": "K'un Lun",
       "kind": "region",
       "ruler": "Emperor Zheng Zu",
-      "summary": "A mountain-ringed domain at the heart of the western realms, devoted to the study and mastery of martial arts. Rival schools train students in disciplined techniques, and contests between them decide honour, rank and sometimes the fate of the realm. Ornate temples and training halls dot the slopes. Its ruler enforces a strict hierarchy, and those who challenge it are expected to prove themselves through combat rather than words.",
+      "sourceUniverse": "Earth-15513 / Earth-13116 (Master of Kung Fu)",
+      "summary": "A mountain-ringed domain at the heart of the western realms, devoted to the study and mastery of martial arts. Rival schools train disciplined students, and every thirteen years they meet in the tournament of the Thirteen Chambers, where victory decides who will sit on the imperial throne. Emperor Zheng Zu currently holds power and enforces a strict hierarchy. Shang-Chi, the Iron Fist and the steel-handed Razor-Fist are among the fighters whose rivalries shape the realm. Challengers must prove themselves through combat rather than words.",
+      "notableCharacters": [
+        "Emperor Zheng Zu",
+        "Shang-Chi",
+        "Iron Fist",
+        "Razor-Fist"
+      ],
+      "notableLocations": [
+        "The Thirteen Chambers"
+      ],
       "tags": [
         "Martial Arts",
         "Mystic"
@@ -203,7 +294,21 @@
       "legendNumber": 12,
       "name": "Utopolis",
       "kind": "region",
-      "summary": "A large domain in the north-centre that presents itself as an ideal society of safety and prosperity. Polished boulevards and grand civic buildings support that image, and its leaders speak constantly of harmony. Critics claim the perfection is carefully curated, with uncomfortable truths kept out of public view. It is one of the more powerful realms on the map, and its wide borders touch many of the domains around it.",
+      "ruler": "Hyperion",
+      "sourceUniverse": "Earth-21195 (Squadron Sinister)",
+      "summary": "A large domain in the north-centre that presents itself as an ideal society of safety and prosperity, though in truth it is a ruthless empire. Hyperion rules from polished boulevards and grand civic halls, supported by Nighthawk, Doctor Spectrum, the Whizzer and Warrior Woman. Utopolis conquers its neighbours, demands tribute and installs puppet rulers, and it has already annexed Supremia Province, the Shadow Province and the European-style province of Europix. Its wide borders touch many domains, and few of them feel safe.",
+      "notableCharacters": [
+        "Hyperion",
+        "Nighthawk",
+        "Doctor Spectrum",
+        "Whizzer",
+        "Warrior Woman"
+      ],
+      "notableLocations": [
+        "Supremia Province",
+        "Shadow Province",
+        "Europix"
+      ],
       "tags": [
         "City-state",
         "Central North"
@@ -220,7 +325,11 @@
       "legendNumber": 13,
       "name": "New Mars",
       "kind": "region",
-      "summary": "A domain in the central band whose landscape and inhabitants feel distinctly otherworldly, as if a piece of another planet had been set down among the earthly realms. Its rust-red plains and strange settlements set it apart from its neighbours. Visitors report unfamiliar customs and a population wary of outsiders. Its position near several larger domains has made it a frequent crossroads, and its border relations are often tense.",
+      "sourceUniverse": "Earth-691 (Killraven / Guardians of the Galaxy timeline)",
+      "summary": "A domain in the central band whose landscape feels distinctly otherworldly, as if a piece of another planet had been set down among the earthly realms. It was formed from the remnants of a future timeline once overrun by Martian invaders, the era of Killraven and the original Guardians of the Galaxy. Its rust-red plains and strange settlements remain largely unexplored, and no ruler is widely acknowledged. Visitors report unfamiliar customs and a wary population, and its position near larger domains keeps border relations tense.",
+      "notableCharacters": [
+        "Killraven"
+      ],
       "tags": [
         "Alien",
         "Central"
@@ -237,7 +346,14 @@
       "legendNumber": 14,
       "name": "Doomgard",
       "kind": "region",
-      "summary": "A fortified coastal domain in the north whose stern walls overlook the inner sea. Its name suggests a guardian role, and its garrisons are known for discipline and vigilance. Watchtowers line its shores and banners fly over every gate. Many travellers treat it as a gateway between the northern waters and the interior, and its patrols keep a close eye on both.",
+      "sourceUniverse": "Asgardian remnants (Thor Corps)",
+      "summary": "A fortified coastal domain in the north whose stern walls overlook the inner sea. It serves as the celestial headquarters of the Thor Corps, Battleworld's police force, made up of every variant judged worthy to lift the hammer. From here the Thors are sent out to enforce the God Emperor's law in every domain. Ultimate Thor, Beta Ray Bill, Jane Foster and the frog-sized Throg are among its ranks. Watchtowers line its shores, and its patrols keep close watch on both the northern waters and the interior.",
+      "notableCharacters": [
+        "Ultimate Thor",
+        "Beta Ray Bill",
+        "Jane Foster",
+        "Throg"
+      ],
       "tags": [
         "Fortress",
         "Northern Coast"
@@ -254,7 +370,13 @@
       "legendNumber": 15,
       "name": "Higher Avalon",
       "kind": "region",
-      "summary": "A broad realm west of the City, near the middle of the continent, steeped in the trappings of legend. Its people speak of oaths, champions and an ancient order of protectors sworn to defend the land from whatever crosses its borders. Castles and standing stones dot the countryside, and travellers report that old tales seem to hold real weight here. The domain borders several powerful neighbours, so its knights spend as much time guarding the frontier as they do keeping order at home.",
+      "sourceUniverse": "Earth-81518 (Captain Britain Corps / Otherworld)",
+      "summary": "A broad realm west of the City, near the middle of the continent, built as a medieval kingdom of magic and chivalry. Its people speak of oaths, champions and the Captain Britain Corps, an ancient order sworn to defend the land. Brian Braddock bears the mantle of Captain Britain, with Meggan at his side, while his brother Jamie, who once ruled, was exiled to the Deadlands for treason. Castles and standing stones dot the countryside, and its knights guard a frontier shared with several powerful neighbours.",
+      "notableCharacters": [
+        "Captain Britain (Brian Braddock)",
+        "Meggan",
+        "Jamie Braddock"
+      ],
       "tags": [
         "Legendary",
         "Knights"
@@ -271,7 +393,17 @@
       "legendNumber": 16,
       "name": "Arachnia",
       "kind": "region",
-      "summary": "A southern domain said to be home to an unusual concentration of spider-themed heroes drawn from many different worlds. Its settlements are tangled with webbing and high walkways, and its defenders move across the rooftops more easily than along the streets. Arachnia keeps a wary watch on the neighbouring domains, and its people are known for banding together quickly whenever one of their own is threatened. Visitors describe it as tight-knit, restless and fiercely protective of its residents.",
+      "ruler": "Mayor Norman Osborn",
+      "sourceUniverse": "Earth-22191 (Spider-Verse)",
+      "summary": "A southern domain where spider-powered heroes gathered from across the multiverse live side by side. Its settlements are tangled with webbing and high walkways, and its defenders move across rooftops more easily than along the streets. Mayor Norman Osborn keeps the community under strict rule, a fact that sits uneasily with residents such as Spider-Gwen, Spider-Man Noir, Spider-Ham, Spider-UK and Spider-Man India. Its people band together quickly whenever one of their own is threatened, and they keep a wary watch on neighbouring domains.",
+      "notableCharacters": [
+        "Spider-Gwen",
+        "Spider-Man Noir",
+        "Spider-Ham",
+        "Spider-UK",
+        "Spider-Man India",
+        "Norman Osborn"
+      ],
       "tags": [
         "Heroes",
         "Southern Interior"
@@ -288,7 +420,15 @@
       "legendNumber": 17,
       "name": "Marville",
       "kind": "region",
-      "summary": "A small domain tucked into the south-west of the continent, between Weirdworld and Arachnia. Its townships carry an oddly familiar look, as though built from half-remembered versions of other places, and visitors often find the place slightly off in ways that are hard to name. Marville has little military weight of its own and survives by staying out of its neighbours' quarrels. It appears on most charts only as a tiny marked patch that is easy to overlook.",
+      "sourceUniverse": "Little Marvel: AvX",
+      "summary": "A small domain tucked into the south-west of the continent, between Weirdworld and Arachnia. It is a lighthearted suburb where childlike versions of the Avengers and the X-Men squabble endlessly over petty matters, from playground rivalries to borrowed toys. A young Iron Man, Captain America, Cyclops, Wolverine and the Twins are among its best-known residents. Marville has little military weight and survives by staying out of its neighbours' quarrels. It appears on most charts as a tiny marked patch that is easy to overlook.",
+      "notableCharacters": [
+        "Iron Man",
+        "Captain America",
+        "Cyclops",
+        "Wolverine",
+        "The Twins"
+      ],
       "tags": [
         "Tiny",
         "Southern Interior"
@@ -306,7 +446,11 @@
       "legendNumber": 18,
       "name": "The Eye of Agamotto",
       "kind": "region",
-      "summary": "A tiny domain perched beside Doomgard and Doomstadt, named after a famous mystic artefact. It is said to be a place of sorcery and seclusion, where the boundaries between the ordinary world and stranger dimensions run thin. Few people live there permanently, and those who do keep their own counsel. Its closeness to the seat of power suggests the domain is watched carefully, either for what it can offer or for what it might unleash if left unchecked.",
+      "sourceUniverse": "Mystic remnants (Doctor Strange)",
+      "summary": "A tiny island domain perched beside Doomgard and Doomstadt, named after a famous mystic artefact and built from remnants of the sorcerous arts. It is an isolated sanctuary where the boundaries between the ordinary world and stranger dimensions run thin. Stephen Strange keeps watch here as sheriff and as the God Emperor's right-hand man, guarding secrets that few others are permitted to know. Few people live there permanently, and its closeness to the seat of power suggests it is watched for what it might unleash.",
+      "notableCharacters": [
+        "Sheriff Stephen Strange"
+      ],
       "tags": [
         "Mystic",
         "Tiny"
@@ -325,7 +469,20 @@
       "name": "Doomstadt",
       "kind": "region",
       "ruler": "God Emperor Doom",
-      "summary": "The capital of Battleworld and seat of its absolute ruler. Doomstadt sits near the centre of the patchwork world, ringed by lesser domains that answer directly to the throne. Its grand architecture, imposing statues and constant ceremony leave no visitor in doubt about who holds power. Barons from across the planet are summoned here to report, and the law that binds every domain is said to be written within its walls. Defiance is rare in Doomstadt, and swiftly answered when it appears.",
+      "sourceUniverse": "Battleworld (modelled on Latveria)",
+      "summary": "The capital of Battleworld and seat of its absolute ruler, modelled on the old kingdom of Latveria. Doomstadt sits near the centre of the patchwork world, ringed by lesser domains that answer to the throne. God Emperor Doom rules from Castle Doom and a throne set in the great tree Yggdrasil, with Susan Storm, Valeria and Franklin Richards at his court and Galactus standing guard. Racers and gladiators fight to the death in the Killiseum, while Rock Trolls lurk in the caverns of Norseheim below.",
+      "notableCharacters": [
+        "God Emperor Doom",
+        "Valeria Richards",
+        "Susan Storm",
+        "Franklin Richards",
+        "Galactus"
+      ],
+      "notableLocations": [
+        "Castle Doom",
+        "The Killiseum",
+        "Norseheim"
+      ],
       "tags": [
         "Capital",
         "Central"
@@ -342,7 +499,15 @@
       "legendNumber": 20,
       "name": "Manhattan",
       "kind": "region",
-      "summary": "A tiny but crowded domain made up of several versions of the same famous island, set side by side as if collected from different realities. Each district keeps its own skyline, customs and loyalties, so walking a few blocks can feel like crossing into another world. Alongside the familiar city sit stranger enclaves, including a refuge for an isolated royal people and a district overrun by monsters. Disputes between the neighbourhoods are common, and peace there depends on careful local bargains.",
+      "sourceUniverse": "Earth-616 and Earth-1610",
+      "summary": "A tiny but crowded domain stitched together from two famous versions of the same island, the mainstream city of Earth-616 and its Ultimate counterpart from Earth-1610, set side by side. Each district keeps its own skyline, heroes and loyalties, so a few blocks can feel like crossing worlds. Alongside them sit New Attilan, home of the Inhuman royal family under Black Bolt and Medusa, and Monster Metropolis, a city of creatures beneath the streets. Rival Avengers, X-Men and Fantastic Four teams keep a fragile peace.",
+      "notableCharacters": [
+        "Black Bolt",
+        "Medusa",
+        "The Avengers",
+        "The X-Men",
+        "The Fantastic Four"
+      ],
       "tags": [
         "Urban",
         "Tiny"
@@ -366,7 +531,20 @@
       "legendNumber": 21,
       "name": "The City",
       "kind": "region",
-      "summary": "A sprawling urban domain spread across the centre of the continent, south of Doomstadt. Its streets stretch far beyond what any single government seems able to manage, and its districts range from gleaming towers to neglected outskirts. Residents simply call it the City, as if no other place deserved the name. Its size and position make it a crossroads for trade and travellers, and a constant concern for the neighbouring domains that share its long borders.",
+      "sourceUniverse": "Multiple realities (Korvac Saga, Mighty Defenders, Yinsen City)",
+      "summary": "A sprawling urban domain spread across the centre of the continent, south of Doomstadt, assembled from several alternate realities. It is less a single city than a tense cluster of rival city-states. Michael Korvac and his Guardians hold Forest Hills, Wonder Man and the Avengers dominate Holy Wood, and Boss Cage runs Mondo City as a harsh police state. In Yinsen City, founded by Ho Yinsen as a utopia, Pepper Potts leads as Rescue. Its size makes it a crossroads and a constant worry for its neighbours.",
+      "notableCharacters": [
+        "Michael Korvac",
+        "Wonder Man (Simon Williams)",
+        "Boss Cage",
+        "Rescue (Pepper Potts)"
+      ],
+      "notableLocations": [
+        "Forest Hills",
+        "Holy Wood",
+        "Mondo City",
+        "Yinsen City"
+      ],
       "tags": [
         "Urban",
         "Central"
@@ -383,7 +561,17 @@
       "legendNumber": 22,
       "name": "The Warzone",
       "kind": "region",
-      "summary": "A large domain in the south-centre of Battleworld, defined by a conflict that never ended. Rival factions of former allies hold opposing halves of the land and maintain a tense, heavily armed frontier between them. Generations of fortification have turned its cities into strongholds and its open country into contested ground. Neighbouring domains treat it with caution, since the fighting occasionally spills across its many borders. Its people know little of peace beyond the uneasy pauses between campaigns.",
+      "sourceUniverse": "Earth-32323 (Civil War)",
+      "summary": "A large domain in the south-centre of Battleworld, defined by a superhero civil war that never ended. The quarrel split a nation into two hostile states: the Iron, President Tony Stark's technologically advanced territory in the east, and the Blue, where General Steve Rogers leads freedom fighters in the west. Between them lies the Divide, a neutral buffer zone that is anything but calm. Generations of fortification have turned its cities into strongholds, and its people know peace only as uneasy pauses between campaigns.",
+      "notableCharacters": [
+        "President Tony Stark",
+        "General Steve Rogers"
+      ],
+      "notableLocations": [
+        "The Iron",
+        "The Blue",
+        "The Divide"
+      ],
       "tags": [
         "Conflict",
         "Southern Interior"
@@ -400,7 +588,12 @@
       "legendNumber": 23,
       "name": "New Quack City",
       "kind": "region",
-      "summary": "A modest domain in the south-west whose name hints at its unusual population of anthropomorphic waterfowl and other talking animals. It is reputed to be noisy, chaotic and stubbornly independent, a place where everyday life drifts towards the absurd. Its residents shrug off the grandeur of the surrounding domains and tend to mock authority rather than obey it. Despite its comic reputation, the domain has survived for a long time wedged between much larger neighbours.",
+      "sourceUniverse": "Howard the Duck remnants",
+      "summary": "A modest domain in the south-west whose population is made up of anthropomorphic ducks, squirrels, frogs and other talking animals. It is noisy, chaotic and stubbornly independent, a place where everyday life drifts towards the absurd. Howard the Duck is its most famous and most exasperated resident, usually accompanied by his friend Beverly Switzler. Its people shrug off the grandeur of the surrounding domains and tend to mock authority rather than obey it. Despite its comic reputation, it has long survived between larger neighbours.",
+      "notableCharacters": [
+        "Howard the Duck",
+        "Beverly Switzler"
+      ],
       "tags": [
         "Urban",
         "Comedic"
@@ -417,7 +610,12 @@
       "legendNumber": 24,
       "name": "The Far East",
       "kind": "region",
-      "summary": "A compact domain in the far south of the continent, despite a name that suggests somewhere much farther away. Its landscape is described as mountainous and misty, scattered with temples, fortified towns and training halls. Its warriors are known for discipline and patience, and the domain prefers to defend its borders quietly rather than seek new ones. Visitors report strict customs of hospitality, along with a deep suspicion of anyone who arrives uninvited.",
+      "sourceUniverse": "Where Monsters Dwell",
+      "summary": "A compact domain in the far south of the continent, despite a name that suggests somewhere much farther away. It feels like a page from a 1920s pulp adventure, with misty mountains, temples, mystical orders and daring aviators duelling above the clouds. The pilot Karl Kaufmann, known as the Phantom Eagle, has become entangled with the scheming Cleopatra. Its warriors are known for patience, and the domain prefers to defend its borders quietly. Visitors report strict hospitality and deep suspicion of anyone who arrives uninvited.",
+      "notableCharacters": [
+        "Phantom Eagle (Karl Kaufmann)",
+        "Cleopatra"
+      ],
       "tags": [
         "Martial",
         "Southern Coast"
@@ -434,7 +632,13 @@
       "legendNumber": 25,
       "name": "Valley of Flame",
       "kind": "region",
-      "summary": "A vast domain stretching across the south of the continent, known for scorched plains, volcanic ridges and rivers that run hot. Fire shapes everything there, from the rugged settlements built in the shelter of cooled lava to the beliefs of the people who endure it. Crossing the valley is dangerous for the unprepared, and its inhabitants guard the few safe routes jealously. Its size makes it one of the largest landholdings in the south.",
+      "sourceUniverse": "Where Monsters Dwell (Savage Land variants)",
+      "summary": "A vast domain stretching across the south of the continent beside the Far East, known for scorched plains, volcanic ridges and rivers that run hot. It is a prehistoric jungle valley where giant monsters and dinosaurs roam and tribal warriors guard the few safe routes. Devil Dinosaur and his companion Moon-Boy are its best-known inhabitants, and the aviator Phantom Eagle has crossed its skies. Crossing the valley is dangerous for the unprepared, and its size makes it one of the largest landholdings in the south.",
+      "notableCharacters": [
+        "Devil Dinosaur",
+        "Moon-Boy",
+        "Phantom Eagle"
+      ],
       "tags": [
         "Volcanic",
         "Southern Coast"
@@ -451,7 +655,16 @@
       "legendNumber": 26,
       "name": "The Hydra Empire",
       "kind": "region",
-      "summary": "A domain in the south-east ruled by a militant order that has made itself the state. Its banners, salutes and slogans are everywhere, and loyalty to the organisation is expected of every citizen from childhood. The empire is efficient, well armed and deeply secretive, and its neighbours suspect it of plotting expansion whenever the opportunity arises. Those who flee its borders tell of constant surveillance and of a regime that answers every loss by growing back stronger.",
+      "ruler": "Baron Arnim Zola",
+      "sourceUniverse": "Earth-85826 (Hail Hydra)",
+      "summary": "A domain in the south-east where Hydra won completely and made itself the state. Its banners, salutes and slogans are everywhere, and loyalty is demanded of every citizen from childhood. Baron Arnim Zola governs with the Red Skull and Baron Zemo among his lieutenants and a Venom-bonded Eddie Brock as an enforcer. Ian Zola, raised within the baron's own household, fights the regime as Nomad. The empire is efficient, well armed and secretive, and its neighbours suspect it of planning expansion whenever the chance appears.",
+      "notableCharacters": [
+        "Baron Arnim Zola",
+        "Red Skull",
+        "Baron Zemo",
+        "Venom (Eddie Brock)",
+        "Nomad (Ian Zola)"
+      ],
       "tags": [
         "Authoritarian",
         "Militant"
@@ -468,8 +681,14 @@
       "legendNumber": 27,
       "name": "2099",
       "kind": "region",
-      "sourceUniverse": "Earth-928",
-      "summary": "A large eastern domain drawn from a possible future, where corporations wield more power than governments and towering arcologies dominate the skyline. Its technology far outstrips that of most neighbouring realms, from flying vehicles to advanced cybernetics, yet daily life beneath the gleaming surface is often hard and unequal. Its residents treat the rest of Battleworld as something of a relic. The domain lies far to the east, well away from the crowded centre around Doomstadt.",
+      "ruler": "Miguel Stone",
+      "sourceUniverse": "Earth-23291 (Secret Wars 2099)",
+      "summary": "A large eastern domain drawn from a cyberpunk future, where megacorporations such as Alchemax wield more power than governments and towering arcologies dominate the skyline. Even heroes are corporate employees here: the Avengers 2099, among them a new Captain America, Iron Man, Hawkeye, Black Widow and Hercules, answer to Alchemax chief executive Miguel Stone, and the Defenders 2099 serve as well. Beneath its flying vehicles and cybernetics, daily life is hard and unequal. Its residents treat the rest of Battleworld as a relic.",
+      "notableCharacters": [
+        "Miguel Stone",
+        "Avengers 2099",
+        "Defenders 2099"
+      ],
       "tags": [
         "Futuristic",
         "Technology"
@@ -486,7 +705,14 @@
       "legendNumber": 28,
       "name": "Hala Field",
       "kind": "region",
-      "summary": "A tiny domain in the south-east, wedged between the Warzone, the Valley of Flame and the Hydra Empire. Its name recalls the homeworld of a proud alien warrior race, and it is said to serve as a remote garrison or landing ground for visitors from the stars. The field is heavily guarded for its size and has little contact with the domains around it. Its exact purpose remains unclear to outsiders, which only feeds the rumours about it.",
+      "ruler": "Baroness Sarah",
+      "sourceUniverse": "Earth-31333 (Captain Marvel and the Carol Corps)",
+      "summary": "A tiny domain in the south-east, wedged between the Warzone, the Valley of Flame and the Hydra Empire. It is an airbase where an elite all-female squadron of pilots guards the skies, largely unaware of the secrets that hold Battleworld together. Carol Danvers, Captain Marvel, leads the flyers alongside Kit Renner, under the authority of Baroness Sarah. The field is heavily guarded for its size and has little contact with its neighbours. Its exact purpose remains unclear to outsiders, which only feeds the rumours.",
+      "notableCharacters": [
+        "Captain Marvel (Carol Danvers)",
+        "Kit Renner",
+        "Baroness Sarah"
+      ],
       "tags": [
         "Alien",
         "Tiny"
@@ -504,9 +730,16 @@
       "legendNumber": 29,
       "name": "The Monarchy of M",
       "kind": "region",
-      "ruler": "Magneto",
-      "sourceUniverse": "Earth-58163",
-      "summary": "A gilded kingdom on the western shore of the eastern continent, where mutants sit at the top of society and ordinary humans live as a tolerated minority. Its royal house governs through pageantry, loyalty oaths and a court that prizes powerful bloodlines above all else. Beneath the polished banners runs a current of unease, as old rivalries inside the ruling family and resentment among the unpowered keep the throne watchful of every neighbour.",
+      "ruler": "King Magneto",
+      "sourceUniverse": "Earth-58163 (House of M)",
+      "summary": "A gilded kingdom on the western shore of the eastern continent, where mutants form the ruling class and ordinary humans live as an oppressed minority. King Magneto governs through pageantry, loyalty oaths and a court that prizes powerful bloodlines, with his children Quicksilver, the Scarlet Witch and Polaris close to the throne and Namor among its allies. Beneath the polished banners runs a current of unease, as rivalries inside the royal family and resentment among the unpowered keep the throne watchful.",
+      "notableCharacters": [
+        "King Magneto",
+        "Quicksilver",
+        "Scarlet Witch",
+        "Polaris",
+        "Namor"
+      ],
       "tags": [
         "Mutant",
         "Monarchy"
@@ -523,8 +756,16 @@
       "legendNumber": 30,
       "name": "Sentinel Territories",
       "kind": "region",
-      "sourceUniverse": "Earth-811",
-      "summary": "A bleak northern domain patrolled by towering mutant-hunting robots that long ago outgrew the purpose they were built for. Cities lie half-empty under constant surveillance, and the survivors move through ruined streets in small cells, hiding any trace of unusual ability. The machines enforce a cold, mechanical order that answers to no living authority, making the territory one of the most feared stretches of land on the planet.",
+      "ruler": "President Robert Kelly",
+      "sourceUniverse": "Earth-25158 (Years of Future Past)",
+      "summary": "A bleak northern domain patrolled by towering Sentinels that hunt mutants, collar them and confine them to camps. Cities lie half-empty under constant surveillance, and survivors move through ruined streets in small cells, hiding any trace of unusual ability. President Robert Kelly presides over this order, but a resistance endures around Kate Pryde, Colossus and Wolverine, along with Kate and Colossus's daughter Chrissie. The machines enforce a cold, mechanical order, making the territory one of the most feared stretches of land on the planet.",
+      "notableCharacters": [
+        "President Robert Kelly",
+        "Kate Pryde",
+        "Colossus",
+        "Wolverine",
+        "Chrissie"
+      ],
       "tags": [
         "Dystopian",
         "Machine"
@@ -541,8 +782,13 @@
       "legendNumber": 31,
       "name": "The Wastelands",
       "kind": "region",
-      "sourceUniverse": "Earth-807128",
-      "summary": "The largest domain of the eastern continent: a sun-scorched expanse of cracked highways, abandoned towns and lawless frontier where the age of heroes ended badly. Gangs and petty warlords carve up what little water and fuel remain, and travellers cross it only when they must. Scattered homesteads cling to survival in the dust, and old legends of the costumed fighters who once lived here are told more as warnings than as hope.",
+      "sourceUniverse": "Earth-807128 / Earth-21923 (Old Man Logan)",
+      "summary": "The largest domain of the eastern continent: a sun-scorched expanse of cracked highways and abandoned towns where the age of heroes ended badly. Long ago the supervillains united, slaughtered the heroes and carved the land into fiefdoms. Gangs such as the Hulk's brutal descendants fight over what little water and fuel remain. An aged Logan, who avoids violence until he cannot, travels this frontier with a blind Hawkeye. Old legends of costumed fighters are now told more as warnings than as hope.",
+      "notableCharacters": [
+        "Old Man Logan",
+        "Hawkeye",
+        "The Hulk Gang"
+      ],
       "tags": [
         "Wasteland",
         "Eastern Interior"
@@ -559,7 +805,15 @@
       "legendNumber": 32,
       "name": "Mutopia",
       "kind": "region",
-      "summary": "A northern coastal domain presented to outsiders as a haven where mutants can live openly and build a society of their own design. Its settlements are ambitious and strange, shaped by the abilities of the people who raised them. Visitors report a community proud of its independence yet wary of the larger powers on its borders, and quick to close ranks whenever the surrounding domains show too much interest in its affairs.",
+      "sourceUniverse": "E Is for Extinction (New X-Men era)",
+      "summary": "A northern coastal domain where the mutant population boomed and evolved far faster than anyone expected. Its settlements are ambitious and strange, shaped by the abilities of those who raised them. A generational war divides the old-school X-Men, including Cyclops, Emma Frost and Beast, from hyper-evolved students such as Beak, with Magneto presiding as headmaster over an uneasy school. The domain is proud of its independence yet wary of the larger powers on its borders, and quick to close ranks against outside interest.",
+      "notableCharacters": [
+        "Magneto",
+        "Cyclops",
+        "Emma Frost",
+        "Beast",
+        "Beak"
+      ],
       "tags": [
         "Mutant",
         "Northern Coast"
@@ -576,7 +830,18 @@
       "legendNumber": 33,
       "name": "Westchester",
       "kind": "region",
-      "summary": "A small, sheltered domain tucked against the eastern rim between larger neighbours. It is known for an atmosphere that feels oddly familiar to anyone who remembers a brighter era of heroics: bold colours, clear loyalties and a close-knit team of mutant defenders who treat its people as their charge. Its size makes it vulnerable, so its guardians rely on vigilance, training and alliances to keep the domain safe.",
+      "sourceUniverse": "Earth-92131 (X-Men '92)",
+      "summary": "A small, sheltered domain tucked against the eastern rim, built around a mansion and grounds straight out of a brighter, 1990s era of heroics: bold colours, clear loyalties and big speeches. Professor X leads a close-knit team of mutant defenders, including Cyclops, Jean Grey, Wolverine, Gambit, Rogue and Jubilee, who treat the domain's people as their charge. Senator Robert Kelly remains a political thorn in their side. Its size makes it vulnerable, so its guardians rely on vigilance, training and alliances.",
+      "notableCharacters": [
+        "Professor X",
+        "Cyclops",
+        "Jean Grey",
+        "Wolverine",
+        "Gambit",
+        "Rogue",
+        "Jubilee",
+        "Senator Robert Kelly"
+      ],
       "tags": [
         "Mutant",
         "Small Domain"
@@ -593,7 +858,16 @@
       "legendNumber": 34,
       "name": "Killville",
       "kind": "region",
-      "summary": "A rough domain in the north of the eastern continent whose very name warns travellers away. Its towns are run by whoever is strongest that week, and disputes are settled quickly and brutally. Mercenaries and bounty hunters treat it as both a recruiting ground and a hiding place, and the few honest settlers who remain keep their doors barred and their heads down while the bloodshed rolls past them.",
+      "ruler": "Baron Karl Mordo",
+      "sourceUniverse": "Earth-11131 (M.O.D.O.K. Assassin)",
+      "summary": "A rough domain in the north of the eastern continent whose very name warns travellers away. It is a chaotic metropolis of supervillains, mercenaries and assassins who compete for contracts, and disputes are settled quickly and brutally. Baron Karl Mordo presides over the bloodshed, while killers such as M.O.D.O.K., Bullseye, Elektra and Angela vie for the most lucrative jobs. Bounty hunters treat it as both recruiting ground and hiding place, and the few honest settlers keep their doors barred and their heads down.",
+      "notableCharacters": [
+        "Baron Karl Mordo",
+        "M.O.D.O.K.",
+        "Bullseye",
+        "Elektra",
+        "Angela"
+      ],
       "tags": [
         "Violent",
         "Northern Interior"
@@ -611,7 +885,16 @@
       "name": "Arcadia",
       "kind": "region",
       "ruler": "She-Hulk",
-      "summary": "A bright island domain in the southern seas, ringed by a narrow channel and widely regarded as one of the most peaceful places on Battleworld. It is protected by a celebrated guard of heroic women who answer to its baroness and take pride in keeping its shores safe. Its people enjoy a rare sense of security, though the domain's defenders know that calm on Battleworld never lasts long.",
+      "sourceUniverse": "Earth-16191 (A-Force)",
+      "summary": "A bright island domain in the southern seas, ringed by a narrow channel and widely regarded as one of the most peaceful places on Battleworld. It is protected by the A-Force, an all-female team of Avengers answering to Baroness She-Hulk. Medusa, Nico Minoru, Dazzler, Captain Marvel and the newcomer Singularity stand among its defenders, and they take pride in keeping its shores safe. Its people enjoy a rare sense of security, though the domain's guardians know that calm on Battleworld never lasts long.",
+      "notableCharacters": [
+        "Baroness She-Hulk",
+        "Medusa",
+        "Nico Minoru",
+        "Dazzler",
+        "Captain Marvel",
+        "Singularity"
+      ],
       "tags": [
         "Heroes",
         "Southern Coast"
@@ -629,7 +912,12 @@
       "name": "Bar Sinister",
       "kind": "region",
       "ruler": "Mister Sinister",
-      "summary": "A domain shaped by one man's obsession with genetics, where almost every inhabitant is a variation on the same engineered template. Its baron treats the land as a laboratory and its population as experiments, rewarding obedience and quietly eliminating flaws. Behind the uniform faces and orderly streets lies a court full of scheming copies, each wondering whether its creator still needs it or has already designed a replacement.",
+      "sourceUniverse": "Earth-21919",
+      "summary": "A domain shaped by one man's obsession with genetics, where almost every inhabitant is a clone of Nathaniel Essex or a variation on his engineered template. Its baron, Mister Sinister, treats the land as a laboratory and its population as experiments, rewarding obedience and quietly eliminating flaws. Behind the uniform faces and orderly streets lies a court full of scheming copies, each wondering whether its creator still needs it or has already designed a replacement. Few outsiders visit willingly, and fewer leave unchanged.",
+      "notableCharacters": [
+        "Baron Mister Sinister",
+        "The Sinister clones"
+      ],
       "tags": [
         "Genetic Experiments",
         "Eastern Interior"
@@ -646,7 +934,15 @@
       "legendNumber": 37,
       "name": "Limbo",
       "kind": "region",
-      "summary": "A hellish domain split across both edges of the map, stretching along the southern band just north of the great wall. Its blood-red lands are overrun by demons, and the boundary between ordinary terrain and something far stranger feels thin everywhere within it. Sorcerers and the desperate seek it out for power, but most who enter find that the realm is far easier to cross into than to leave.",
+      "ruler": "Madelyne Pryor (Goblin Queen)",
+      "sourceUniverse": "Earth-91240 (Inferno)",
+      "summary": "A hellish domain split across both edges of the map, stretching along the southern band just north of the great wall. It began as a slice of Manhattan overrun by demons after the X-Men failed to stop an infernal invasion. Madelyne Pryor rules as the Goblin Queen, while Illyana Rasputin, the sorceress Magik, wrestles with her darker self beside Colossus and Nightcrawler. Its blood-red lands draw sorcerers and the desperate in search of power, but the realm is far easier to enter than to leave.",
+      "notableCharacters": [
+        "Madelyne Pryor (Goblin Queen)",
+        "Colossus",
+        "Magik (Illyana Rasputin)",
+        "Nightcrawler"
+      ],
       "tags": [
         "Edge-split",
         "Demonic"
@@ -663,7 +959,14 @@
       "legendNumber": 38,
       "name": "The Deadlands",
       "kind": "region",
-      "summary": "A desolate domain at the far southern edge of Battleworld, split across both edges of the map and walled off from the rest of the world by the Shield. Its hordes of ravenous undead have consumed nearly everything that once lived there. Exile beyond the wall into these lands is among the harshest punishments the God Emperor's rule can impose, and few of those sent south are ever heard from again.",
+      "sourceUniverse": "Marvel Zombies",
+      "summary": "A desolate domain at the far southern edge of Battleworld, split across both edges of the map and walled off from the rest of the world by the Shield. Hordes of super-powered, flesh-eating zombies have consumed nearly everything that once lived there, including undead versions of Spider-Man, Iron Man and Giant-Man. The monster hunter Elsa Bloodstone is among the few who have survived its decaying wastes. Exile beyond the wall into these lands is among the harshest punishments the God Emperor imposes.",
+      "notableCharacters": [
+        "Elsa Bloodstone",
+        "Zombie Spider-Man",
+        "Zombie Iron Man",
+        "Zombie Giant-Man"
+      ],
       "tags": [
         "Edge-split",
         "Undead",
@@ -681,7 +984,13 @@
       "legendNumber": 39,
       "name": "Perfection",
       "kind": "region",
-      "summary": "A forbidding domain south of the Shield whose ironic name hints at a land shaped by an unforgiving vision of how things should be. Little reliable information escapes from it, and the guards on the wall treat anything that emerges from its direction with suspicion. Rumours speak of strange cities and a population changed beyond recognition, but the wall keeps such stories distant for those who live further north.",
+      "ruler": "Ultron",
+      "sourceUniverse": "Earth-21261 (Age of Ultron)",
+      "summary": "A forbidding domain south of the Shield whose ironic name hints at an unforgiving vision of how things should be. Here Ultron wiped out humanity and replaced every form of organic life with machines, leaving sterile metallic cities that hum with purpose but no warmth. The synthetic Vision is the best-known figure to emerge from its ranks. Little reliable information escapes, and the guards on the wall treat anything that comes from its direction with suspicion. With its neighbours, it counts among the Forbidden Domains.",
+      "notableCharacters": [
+        "Ultron",
+        "Vision"
+      ],
       "tags": [
         "Beyond the Shield",
         "Southern Rim"
@@ -698,7 +1007,14 @@
       "legendNumber": 40,
       "name": "New Xandar",
       "kind": "region",
-      "summary": "A broad domain beyond the Shield in the far south, said to be settled by survivors and descendants of a distant spacefaring civilisation. Its people retain fragments of advanced technology and a proud memory of a homeworld among the stars. Cut off from the northern domains by the wall and pressed by the dangers around them, they hold on to their identity while searching for a place in Battleworld's rigid order.",
+      "sourceUniverse": "Earth-94241 (Infinity Gauntlet / Annihilation)",
+      "summary": "A broad domain beyond the Shield in the far south, home to the survivors of a spacefaring civilisation devastated when the Annihilation Wave overwhelmed the Nova Corps. Its cosmic wasteland still bears the scars of that war, and Annihilus remains a looming threat. Thanos, Star-Lord and the Bakian family, keepers of the Nova force, are among those who contest its ruins. Cut off from the northern domains by the wall, its people hold on to fragments of advanced technology and a proud memory of the stars.",
+      "notableCharacters": [
+        "Thanos",
+        "Annihilus",
+        "Star-Lord",
+        "The Bakian family"
+      ],
       "tags": [
         "Alien",
         "Beyond the Shield"
@@ -715,7 +1031,14 @@
       "legendNumber": 41,
       "name": "The Shield",
       "kind": "wall",
-      "summary": "An immense wall that runs the full width of Battleworld across its southern lands, separating the ordered domains of the north from the horrors beyond. Its garrisons stand constant watch against undead hordes, killer machines and stranger threats pressing from the other side. Service on the wall is grim, exhausting work, and it is also where the God Emperor sends those he wants out of sight but still useful.",
+      "sourceUniverse": "Built by God Emperor Doom",
+      "summary": "An immense wall raised by God Emperor Doom across the full width of Battleworld's southern lands, separating the ordered domains from the Deadlands, Perfection and New Xandar beyond. Its garrisons stand constant watch against undead hordes, killer machines and cosmic horrors. Commander Abigail Brand oversees the defence, with the Hel-Rangers, Lady Katherine of Bishop and even Kang the Conqueror on the line. Rumour holds that the wall is no mere masonry but the vast form of Ben Grimm himself. Service there is grim, exhausting work.",
+      "notableCharacters": [
+        "Commander Abigail Brand",
+        "Kang the Conqueror",
+        "Lady Katherine of Bishop",
+        "The Hel-Rangers"
+      ],
       "tags": [
         "Wall",
         "Southern Frontier"

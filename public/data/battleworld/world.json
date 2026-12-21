@@ -7,5 +7,31 @@
   "legendSize": 41,
   "defaultView": "globe",
   "theme": "battleworld",
-  "credits": "Unofficial fan recreation. Not affiliated with or endorsed by Marvel. Battleworld and the names of its domains belong to their respective owners. The map is an original vector recreation, and no Marvel artwork is included."
+  "credits": "Unofficial fan recreation. Not affiliated with or endorsed by Marvel. Battleworld and the names of its domains belong to their respective owners. The map is an original vector recreation, and no Marvel artwork is included.",
+  "rumouredRegions": [
+    {
+      "name": "Breakland",
+      "summary": "A domain said to have been wiped out thirty years ago, in the brief moment when the Shield fell."
+    },
+    {
+      "name": "Subterranea",
+      "summary": "The Mole Man's hidden underground kingdom, believed to lie somewhere close to the Shield."
+    },
+    {
+      "name": "Metropolitia",
+      "summary": "An industrial metropolis spoken of by travellers yet missing from every official chart."
+    },
+    {
+      "name": "Salvation",
+      "summary": "A secret sanctuary rumoured to shelter refugees in the borderlands between the Deadlands and Perfection."
+    },
+    {
+      "name": "Bug World",
+      "summary": "An insect-themed alternate New York whose whereabouts no one has confirmed."
+    },
+    {
+      "name": "Old Town",
+      "summary": "A shadowy, noir-tinged territory of rain-slick streets, trench coats and gangland deals."
+    }
+  ]
 }

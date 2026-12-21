@@ -4,10 +4,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import domainsRaw from "../../public/data/battleworld/domains.json?raw";
+import worldRaw from "../../public/data/battleworld/world.json?raw";
 import { PlanetDataContext } from "../App.tsx";
-import { DomainsFileSchema, type PlanetData } from "../data/schema.ts";
+import { DomainsFileSchema, WorldManifestSchema, type PlanetData, type WorldManifest } from "../data/schema.ts";
 import { createStore, type AppStore } from "../state/store.ts";
-import DomainList, { LIST_OPEN_QUERY, NO_MATCHES_TEXT } from "./DomainList.tsx";
+import { WorldManifestContext } from "../worlds/WorldContext.ts";
+import DomainList, { LIST_OPEN_QUERY, NO_MATCHES_TEXT, RUMOURED_HEADING } from "./DomainList.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -17,6 +19,7 @@ const PLANET: PlanetData = {
   byId: new Map(domains.map((domain) => [domain.id, domain])),
   features: { type: "FeatureCollection", features: [] },
 };
+const MANIFEST: WorldManifest = WorldManifestSchema.parse(JSON.parse(worldRaw));
 const collator = new Intl.Collator("en", { sensitivity: "base", numeric: true });
 
 function typeInto(input: HTMLInputElement, value: string) {
@@ -174,5 +177,54 @@ describe("DomainList", () => {
     render(true);
     typeInto(filter(), "doom");
     expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  describe("rumoured regions", () => {
+    const renderWithManifest = (manifest: WorldManifest | null) =>
+      act(() =>
+        root.render(
+          <WorldManifestContext value={manifest}>
+            <PlanetDataContext value={PLANET}>
+              <DomainList store={store} defaultOpen />
+            </PlanetDataContext>
+          </WorldManifestContext>,
+        ),
+      );
+    const group = () => container.querySelector<HTMLElement>("[data-rumoured]");
+
+    it("lists the manifest's rumoured regions after the domains, as plain text", () => {
+      renderWithManifest(MANIFEST);
+      const section = group();
+      expect(section).not.toBeNull();
+      const heading = section!.querySelector("h3");
+      expect(heading?.textContent).toBe(RUMOURED_HEADING);
+      const list = section!.querySelector("ul");
+      expect(list?.getAttribute("aria-labelledby")).toBe(heading?.id);
+      const names = [...section!.querySelectorAll("li")].map((li) => li.firstElementChild?.textContent);
+      expect(names).toEqual(MANIFEST.rumouredRegions?.map((region) => region.name));
+      expect(names).toHaveLength(6);
+
+      // After the domain rows, and never focusable or selectable.
+      const results = container.querySelector('ul[aria-label="Domain results"]')!;
+      expect(results.compareDocumentPosition(section!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(section!.querySelector("button, a, input, [tabindex], [role=option]")).toBeNull();
+      expect(section!.querySelector("[data-domain-id]")).toBeNull();
+    });
+
+    it("hides the group while a filter is typed", () => {
+      renderWithManifest(MANIFEST);
+      typeInto(filter(), "doom");
+      expect(group()).toBeNull();
+      typeInto(filter(), "");
+      expect(group()).not.toBeNull();
+    });
+
+    it("renders no group without a manifest or without rumoured regions", () => {
+      renderWithManifest(null);
+      expect(group()).toBeNull();
+      expect(container.textContent).not.toContain(RUMOURED_HEADING);
+      renderWithManifest({ ...MANIFEST, rumouredRegions: undefined });
+      expect(group()).toBeNull();
+    });
   });
 });

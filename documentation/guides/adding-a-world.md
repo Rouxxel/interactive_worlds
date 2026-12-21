@@ -84,7 +84,7 @@ The full workflow is in [`tools/trace/README.md`](../../tools/trace/README.md), 
 
 ## Step 4: Write `public/data/<slug>/world.json`
 
-`world.json` is the manifest, validated by `WorldManifestSchema` in `src/data/schema.ts`. Every field except `projection` is required, and every string must be non-empty.
+`world.json` is the manifest, validated by `WorldManifestSchema` in `src/data/schema.ts`. Every field except `projection` and `rumouredRegions` is required, and every string must be non-empty.
 
 | Field | Type | Rule | Battleworld value |
 | --- | --- | --- | --- |
@@ -98,6 +98,7 @@ The full workflow is in [`tools/trace/README.md`](../../tools/trace/README.md), 
 | `theme` | slug | The theme id: the file `src/themes/<theme>.css`. It may name an existing theme (Step 8) | `"battleworld"` |
 | `credits` | string | Reference and IP notice: unofficial, not affiliated, who owns the names, and that no artwork is included | see `public/data/battleworld/world.json` |
 | `projection` | object, optional | Reserved for 2D map projection hints. No view reads it yet, so leave it out | (absent) |
+| `rumouredRegions` | array, optional | Places named in the lore that have no geometry: `{ "name", "summary" }` objects. The domain list shows them as a text-only "Rumoured regions" group | see `public/data/battleworld/world.json` |
 
 The Battleworld manifest, as shipped:
 
@@ -155,6 +156,7 @@ The file is validated by `DomainsFileSchema` in `src/data/schema.ts`. Its top le
 | `tags` | yes | An array of non-empty strings. It may be empty |
 | `color` | yes | Lowercase `#rrggbb`. Regions use one of the theme's `domain-1…12` values, and walls use the theme's `accent` (see the colour rules below) |
 | `center` | yes | `{ "lat": …, "lon": … }` in degrees. Labels and focus use it. It must lie inside the region (for a MultiPolygon, inside one of its parts). For a wall it must lie within 1° of the line |
+| `notableCharacters` | no | An array of non-empty strings. The inspector shows them as a "Notable characters" row |
 | `notableLocations` | no | An array of non-empty strings |
 | `tiny` | no | `true` only for a region too small to click reliably: under 0.25 % of the sphere. Tiny domains get a 44 × 44 px label button in both views |
 | `loreStatus` | yes | `"unverified"` until a human has reviewed the summary, then `"verified"` |

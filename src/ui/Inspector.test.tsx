@@ -28,6 +28,7 @@ const FULL: Domain = {
   tags: ["Capital", "Central"],
   color: "#555555",
   center: { lat: 9.57, lon: 3.68 },
+  notableCharacters: ["God Emperor Doom", "Valeria Richards"],
   notableLocations: ["Castle Doom", "The Hall of Barons"],
   loreStatus: "unverified",
 };
@@ -152,9 +153,14 @@ describe("Inspector", () => {
     expect(title()?.parentElement?.className).toContain("bg-accent");
     expect(title()?.parentElement?.className).toContain("text-text-on-accent");
 
-    expect(rowLabels()).toEqual(["Ruler", "Source universe", "Tags"]);
+    expect(rowLabels()).toEqual(["Ruler", "Origin universe", "Notable characters", "Tags"]);
     expect(rowValue("Ruler")?.textContent).toBe("God Emperor Doom");
-    expect(rowValue("Source universe")?.textContent).toBe("Earth-616");
+    expect(rowValue("Origin universe")?.textContent).toBe("Earth-616");
+    const characters = rowValue("Notable characters")?.querySelector('ul[aria-label="Notable characters"]');
+    expect([...(characters?.querySelectorAll("li") ?? [])].map((li) => li.textContent)).toEqual([
+      "God Emperor Doom",
+      "Valeria Richards",
+    ]);
     const chips = [...container.querySelectorAll("[data-tag]")];
     expect(chips.map((chip) => chip.textContent)).toEqual(["Capital", "Central"]);
     expect(chips[0]?.className).toContain("border-accent");
@@ -178,6 +184,7 @@ describe("Inspector", () => {
 
     expect(title()?.textContent).toBe("The Shield");
     expect(rowLabels()).toEqual([]);
+    expect(container.querySelector('ul[aria-label="Notable characters"]')).toBeNull();
     expect(container.querySelector("[data-tag]")).toBeNull();
     expect(container.querySelector('[data-badge="unverified"]')).toBeNull();
     expect(container.textContent).not.toContain("UNVERIFIED INTEL");

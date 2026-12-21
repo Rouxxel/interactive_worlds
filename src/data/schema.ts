@@ -30,6 +30,8 @@ export const DomainSchema = z.object({
   tags: z.array(nonEmptyString),
   color: z.string().check(z.regex(COLOR_PATTERN)),
   center: LatLonSchema,
+  /** Optional lore: the domain's best-known figures, shown by the inspector when present. */
+  notableCharacters: z.optional(z.array(nonEmptyString)),
   notableLocations: z.optional(z.array(nonEmptyString)),
   tiny: z.optional(z.boolean()),
   loreStatus: LoreStatusSchema,
@@ -46,6 +48,9 @@ export const DomainsFileSchema = z.object({
 
 export const ViewKindSchema = z.enum(["globe", "map"]);
 
+/** A region named in the lore but without geometry: listed as text only, never selectable. */
+export const RumouredRegionSchema = z.object({ name: nonEmptyString, summary: nonEmptyString });
+
 export const WorldManifestSchema = z.object({
   slug,
   name: nonEmptyString,
@@ -58,6 +63,8 @@ export const WorldManifestSchema = z.object({
   credits: nonEmptyString,
   /** Optional 2D map projection hints; absent = the geoNaturalEarth1 defaults. */
   projection: z.optional(z.record(z.string(), z.unknown())),
+  /** Optional lore-only regions with no map geometry (the domain list's "Rumoured regions" group). */
+  rumouredRegions: z.optional(z.array(RumouredRegionSchema)),
 });
 
 // --- map.geojson (RFC 7946, coordinates [lon, lat] in degrees) ---
@@ -117,6 +124,7 @@ export const PlanetFeatureCollectionSchema = z.object({
 
 export type ViewKind = z.infer<typeof ViewKindSchema>;
 export type WorldManifest = z.infer<typeof WorldManifestSchema>;
+export type RumouredRegion = z.infer<typeof RumouredRegionSchema>;
 export type DomainKind = z.infer<typeof DomainKindSchema>;
 export type LoreStatus = z.infer<typeof LoreStatusSchema>;
 export type Domain = z.infer<typeof DomainSchema>;
