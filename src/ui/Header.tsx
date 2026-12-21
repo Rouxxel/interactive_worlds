@@ -4,6 +4,7 @@ import { PlanetDataContext } from "../App.tsx";
 import { useWorldManifest } from "../worlds/WorldContext.ts";
 import SearchBox from "./SearchBox.tsx";
 import ViewToggle from "./ViewToggle.tsx";
+import WorldSwitcher from "./WorldSwitcher.tsx";
 
 /** 8 px L-shaped corner strokes framing a panel (AESTHETICS §4). Decorative only. */
 function CornerBrackets() {
@@ -47,9 +48,10 @@ export interface HeaderProps {
 }
 
 /**
- * Top bar: 48 px on `surface` with a `border` bottom edge, title left; actions, the search box
- * and the view toggle right. The search box mounts once the planet is loaded: it reads the
- * domains from `PlanetDataContext` and renders nothing while that is still null. The title comes
+ * Top bar: 48 px on `surface` with a `border` bottom edge, title left; the world switcher (only
+ * once 2+ worlds are registered), actions, the search box and the view toggle right. The search
+ * box mounts once the planet is loaded: it reads the domains from `PlanetDataContext` and renders
+ * nothing while that is still null. The title comes
  * from the world's manifest (`WorldManifestContext`); before it loads, only the app name shows.
  */
 export default function Header({ actions }: HeaderProps) {
@@ -65,6 +67,8 @@ export default function Header({ actions }: HeaderProps) {
         {short}
       </h1>
       <div data-slot="header-actions" className="flex shrink-0 items-center gap-space-2">
+        {/* Renders nothing while only one world is registered, so the single-world header is unchanged. */}
+        <WorldSwitcher />
         {actions}
         {data !== null && <SearchBox domains={data.domains} />}
         <ViewToggle />
