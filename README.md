@@ -1,6 +1,6 @@
 # Interactive Worlds
 
-A fast, zero-sign-up web app for exploring fictional planets. Spin a 3D globe or flip to a flat 2D map, then click, search or deep-link to any domain to read its lore. v1 ships Battleworld (Secret Wars, 2015).
+A fast, zero-sign-up web app for exploring fictional planets. Spin a 3D globe or flip to a flat 2D map, then click, search or deep-link to any domain to read its lore. v1 ships Battleworld (Secret Wars, 2015). The app is multi-world ready: a new world is a data pack, one registry line and a theme, and a world switcher appears in the header once a second world is registered. See [Adding a world](documentation/guides/adding-a-world.md).
 
 ## Quickstart
 
@@ -27,6 +27,7 @@ The directory map and module contracts live in [`documentation/specs/ARCHITECTUR
 - [Architecture](documentation/specs/ARCHITECTURE.md): system design, directory map, module contracts
 - [Tech stack](documentation/specs/TECH_STACK.md): stack, dependencies, canonical commands
 - [Aesthetics](documentation/specs/AESTHETICS.md): visual language (palette, type, spacing, motion)
+- [Adding a world](documentation/guides/adding-a-world.md): step-by-step checklist for adding a new world (data pack, registry, theme, tests)
 
 ## License
 
