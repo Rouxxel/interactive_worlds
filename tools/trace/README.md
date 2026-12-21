@@ -15,10 +15,11 @@ Every command works on one world, chosen with `--world <slug>` (before or after 
 | Path | Role |
 | --- | --- |
 | `documentation/references/<slug>.jpeg` (or `.jpg`, `.png`; the first that exists) | The reference map. Local-only, never committed |
-| `tools/trace/worlds/<slug>/calibration.json` | Output of `calibrate`, input of `extract` |
-| `tools/trace/worlds/<slug>/seeds.json` | Hand-written input of `extract` |
+| `tools/trace/worlds/<slug>/calibration.json` | Output of `calibrate`, input of a whole-world `extract` |
+| `tools/trace/worlds/<slug>/seeds.json` | Hand-written input of a whole-world `extract` |
+| `tools/trace/worlds/<slug>/submaps/<domain-id>.json` | Crop rectangle, layers, seeds and label masks of one sub-map extraction |
 
-A missing reference, seeds file or calibration stops the command with exit code `2` and names the file it expected. PNG references must be 8-bit and non-interlaced (any colour type).
+A missing reference, seeds file, calibration or sub-map config stops the command with exit code `2` and names the file it expected. PNG references must be 8-bit and non-interlaced (any colour type).
 
 ## The reference image is local-only
 
@@ -64,6 +65,41 @@ The tool reads `documentation/references/<slug>.<ext>` (for Battleworld, `battle
    - Keep `Feature.id` equal to the domain id.
    - geojson.io writes RFC 7946 winding. The app rewinds it on load, because d3-geo's spherical winding is the opposite one.
 5. **Commit the GeoJSON only:** save the corrected file as `public/data/<slug>/map.geojson` and commit it, along with the world's `seeds.json` and `calibration.json` if they changed. Draft outputs and the reference image stay uncommitted.
+
+## Sub-map extraction
+
+A domain inset is flat artwork, not part of the calibrated oval. Extract it without seeds.json or calibration:
+
+```sh
+npm run trace -- [--world <slug>] extract --submap <domain-id> [--out <path>]
+```
+
+The command reads `tools/trace/worlds/<slug>/submaps/<domain-id>.json`:
+
+```jsonc
+{
+  "domainId": "manhattan",
+  "crop": { "x": 14, "y": 1574, "width": 647, "height": 497 }, // reference pixels
+  "layers": [
+    {
+      "id": "surface",
+      "seeds": {
+        "manhattan-616": { "x": 458, "y": 1705, "tolerance": 20 } // reference pixels
+      }
+    }
+  ],
+  "masks": [] // optional label/arrow polygons, also in reference pixels
+}
+```
+
+- Crop, seed and mask coordinates are all reference-image pixels. The extractor subtracts the crop offset itself; write seeds by reading the full reference, not by pre-cropping it.
+- Every district has one seed. All districts compete in one run, then `Feature.id` is the district id and `properties` is `{ "kind": "district", "layer": <layer id> }`.
+- The F-23 colour classification is reused, but the fill rules are stricter than on the whole-world map: unseeded scenic land (rock, stalactites and other artwork that is not a district) is never claimed. Dark outlines and label pixels may still join the district they border; `masks` force arrows and lettering to water first.
+- Coordinates are planar. The crop's longer side is scaled uniformly to span 0–1000, the shorter side keeps the same scale, and y points down. No graticule or calibration mesh is used.
+- After the district features, the extractor writes one `outline-<layer>` feature per layer from the raster union of that layer's districts. A Manhattan run therefore writes 4 districts plus 2 outlines.
+- The output is a draft for hand correction: write it outside `public/` and `src/` (or to stdout). The reference image and any local overlay crop stay uncommitted.
+
+For Battleworld's Manhattan inset the surface seeds are `manhattan-1610` (c, the yellow top), `manhattan-616` (b, the red body) and `new-attilan` (a, the pale islet inside b); the below seed is `monster-metropolis` (d, the hanging cavern under b).
 
 ## Extraction diagnostics
 
@@ -124,10 +160,11 @@ Use it through `readCalibration()`, `pixelToLonLat(cal, [x, y])` and `lonLatToPi
 
 | File | Purpose |
 | --- | --- |
-| `trace.ts` | CLI entry (`--world`, `calibrate`, `extract`). Also exports `lonLatToPixel` / `pixelToLonLat` / `readCalibration`, the world helpers (`parseWorldArgs`, `worldPaths`, `findReference`), the image decoding (`loadRgba`, `decodePng`) and the extraction core (`extractFeatures`, `traceWall`) |
+| `trace.ts` | CLI entry (`--world`, `calibrate`, `extract`). Also exports `lonLatToPixel` / `pixelToLonLat` / `readCalibration`, the world helpers (`parseWorldArgs`, `worldPaths`, `findReference`), the image decoding (`loadRgba`, `decodePng`), the extraction core (`extractFeatures`, `traceWall`) and the sub-map extractor (`parseSubmapConfig`, `cropImage`, `extractSubmapFeatures`) |
 | `worlds/<slug>/calibration.json` | Output of `calibrate`: the correction mesh, its checks, the crossings, and diagnostic projection fits |
-| `worlds/<slug>/seeds.json` | Seed pixels, colour tolerance and kind for every domain, unclaimed area and the wall, plus optional label-art masks (input of `extract`) |
-| `trace.test.ts` | Unit tests for the `--world` parsing, path resolution, PNG decoding and the extraction core, on small synthetic images (never the reference) |
+| `worlds/<slug>/seeds.json` | Seed pixels, colour tolerance and kind for every domain, unclaimed area and the wall, plus optional label-art masks (input of a whole-world `extract`) |
+| `worlds/<slug>/submaps/<domain-id>.json` | Crop rectangle, layer ids, district seed pixels/tolerances and optional label-arrow masks (input of `extract --submap`) |
+| `trace.test.ts` | Unit tests for the `--world` and extract argument parsing, path resolution, PNG decoding, the extraction core and the planar sub-map extraction, on small synthetic images (never the reference) |
 | `image-data.d.ts` | Declares the DOM `ImageData` subset that `@types/d3-array` (pulled in by `@types/d3-contour`) names, since `tsconfig.node.json` has no DOM lib |
 | `d3-geo-projection.d.ts` | Minimal local typings for the functions used from `d3-geo-projection`, which ships no types |
 | `README.md` | This workflow |

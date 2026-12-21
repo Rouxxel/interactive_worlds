@@ -13,6 +13,9 @@
 //   extract <id|--all> [--out <path>] Grow seeded colour masks (seeds.json) over the reference,
 //                                    trace and inverse-map their outlines, and print a draft
 //                                    RFC 7946 FeatureCollection (stdout, or --out outside public/).
+//   extract --submap <domain-id> [--out <path>]
+//                                    Crop a sub-map inset, grow its configured district seeds,
+//                                    and print a planar 0-1000 FeatureCollection (y down).
 //
 // The reference image is local-only material: the tool reads it but never copies, embeds or writes
 // any of its pixels.
@@ -47,6 +50,8 @@ export interface WorldPaths {
   dir: string;
   calibration: string;
   seeds: string;
+  /** tools/trace/worlds/<slug>/submaps/ */
+  submaps: string;
   /** documentation/references/<slug>.<ext> for every supported extension, in lookup order. */
   referenceCandidates: string[];
 }
@@ -58,6 +63,7 @@ export function worldPaths(slug: string, repoRoot = REPO_ROOT): WorldPaths {
     dir,
     calibration: resolve(dir, "calibration.json"),
     seeds: resolve(dir, "seeds.json"),
+    submaps: resolve(dir, "submaps"),
     referenceCandidates: REFERENCE_EXTENSIONS.map((ext) => resolve(repoRoot, "documentation/references", `${slug}.${ext}`)),
   };
 }
@@ -1470,6 +1476,8 @@ export interface ExtractOptions {
   simplifyDeg?: number;
   /** Longitudes within this many degrees of +-180 snap to +-180 (default 0.5). */
   edgeSnapDeg?: number;
+  /** Smallest contour ring kept, in the mapped coordinate system's square units (default 0.02). */
+  minRingArea?: number;
   /** Half-width of the wall band, in full-resolution pixels, kept out of land growth (default 14). */
   wallHalfWidthPx?: number;
   /** Label-art polygons in full-resolution pixels; pixels inside them count as water (default none). */
@@ -1500,6 +1508,19 @@ export interface ExtractOptions {
   gridLines?: Point[][];
   /** Half-width of the grid-line band, in full-resolution pixels (default 12). */
   gridBandPx?: number;
+  /**
+   * Mapped coordinates are planar units rather than lon/lat: do not clamp them to the degree
+   * ranges or snap x to +-180 (default false). Used by the sub-map extractor.
+   */
+  planar?: boolean;
+  /** Assign unseeded offshore islets to a nearby matching region (default true). */
+  assignIslets?: boolean;
+  /**
+   * Let border absorption continue through unlabelled land (default true). Sub-maps set this false:
+   * scenery that belongs to no district must not be claimed, while dark outlines and label pixels
+   * still join the district they border.
+   */
+  absorbLand?: boolean;
 }
 
 export interface ExtractedFeature {
@@ -2153,7 +2174,7 @@ function fillHoles(labels: Int32Array, w: number, h: number, maxPx: number): voi
  * `steps` away: the dark border lines, the wall band and the coast outlines go to the nearest
  * region, so neighbours share one border and no false water gap is left between them.
  */
-function absorbBorders(seg: Segmentation, labels: Int32Array, steps: number): void {
+function absorbBorders(seg: Segmentation, labels: Int32Array, steps: number, absorbLand = true): void {
   if (steps <= 0) return;
   const { w, cls } = seg;
   const n = labels.length;
@@ -2182,6 +2203,7 @@ function absorbBorders(seg: Segmentation, labels: Int32Array, steps: number): vo
       if (!onGrid(p, off, w, n)) continue;
       const q = p + off;
       if (labels[q] !== -1 || cls[q] === CLASS_WATER || cls[q] === CLASS_OUTSIDE || seg.wetGrid[q]) continue;
+      if (cls[q] === CLASS_LAND && !absorbLand) continue; // sub-map scenery belonging to no district
       if (cls[q] === CLASS_GRID && !seg.hasColour[q] && wet[q]) continue; // a grid line or label over water
       labels[q] = labels[p];
       dist[q] = dist[p] + 1;
@@ -2526,7 +2548,7 @@ function simplifySharedRing(
   const side: number[] = [];
   const m = pixels.length - 1; // the ring repeats its first vertex at the end
   for (let i = 0; i < m; i++) {
-    const [p] = toLonLatPath([pixels[i]], toLonLat, o.edgeSnapDeg);
+    const [p] = toCoordinatePath([pixels[i]], toLonLat, o.edgeSnapDeg, o.planar);
     if (!p) continue;
     const last = pts[pts.length - 1];
     if (last && last[0] === p[0] && last[1] === p[1]) continue;
@@ -2577,15 +2599,23 @@ function simplifyRing(ring: Ring, tolerance: number): Ring {
 
 const roundCoord = (v: number) => Math.round(v * 1e4) / 1e4;
 
-/** Full-resolution pixels -> rounded lon/lat (clamped, snapped to +-180), consecutive duplicates dropped. */
-function toLonLatPath(pixels: Point[], toLonLat: PixelToLonLat, edgeSnapDeg: number): Point[] {
+/**
+ * Full-resolution pixels -> rounded mapped coordinates, consecutive duplicates dropped. Lon/lat
+ * output is clamped to the degree ranges and snapped to +-180; planar output keeps its own units.
+ */
+function toCoordinatePath(pixels: Point[], toPoint: PixelToLonLat, edgeSnapDeg: number, planar = false): Point[] {
   const out: Point[] = [];
   for (const pixel of pixels) {
-    const ll = toLonLat(pixel);
+    const ll = toPoint(pixel);
     if (!ll) continue;
-    let lon = Math.max(-180, Math.min(180, ll[0]));
-    if (Math.abs(lon) > 180 - edgeSnapDeg) lon = Math.sign(lon) * 180;
-    const p: Point = [roundCoord(lon), roundCoord(Math.max(-90, Math.min(90, ll[1])))];
+    let x = ll[0];
+    let y = ll[1];
+    if (!planar) {
+      x = Math.max(-180, Math.min(180, x));
+      if (Math.abs(x) > 180 - edgeSnapDeg) x = Math.sign(x) * 180;
+      y = Math.max(-90, Math.min(90, y));
+    }
+    const p: Point = [roundCoord(x), roundCoord(y)];
     const last = out[out.length - 1];
     if (!last || last[0] !== p[0] || last[1] !== p[1]) out.push(p);
   }
@@ -2597,9 +2627,16 @@ const MIN_RING_DEG2 = 0.02;
 /** Regions under this many full-resolution pixels are flagged for a manual check. */
 const SMALL_REGION_PX = 4000;
 
+/** The raster shape `regionGeometry` needs; a full Segmentation satisfies it structurally. */
+interface RasterShape {
+  w: number;
+  h: number;
+  scale: number;
+}
+
 function regionGeometry(
   labels: Int32Array,
-  seg: Segmentation,
+  seg: RasterShape,
   k: number,
   toLonLat: PixelToLonLat,
   o: Required<ExtractOptions>,
@@ -2651,7 +2688,7 @@ function regionGeometry(
       const pixels = ring.map(([x, y]) => [(x + px0) * seg.scale, (y + py0) * seg.scale] as Point);
       let ll = simplifySharedRing(pixels, across, toLonLat, o);
       if (!ll) return;
-      if (ll.length < 4 || Math.abs(ringArea(ll)) < MIN_RING_DEG2) return;
+      if (ll.length < 4 || Math.abs(ringArea(ll)) < o.minRingArea) return;
       // A hole is only kept when its exterior survived.
       if (i > 0 && rings.length === 0) return;
       if ((i === 0) !== ringArea(ll) > 0) ll = ll.reverse();
@@ -2801,6 +2838,7 @@ const DEFAULT_EXTRACT: Required<ExtractOptions> = {
   holeMaxPx: 4000,
   simplifyDeg: 0.1,
   edgeSnapDeg: 0.5,
+  minRingArea: MIN_RING_DEG2,
   wallHalfWidthPx: 14,
   masks: [],
   absorbPx: 16,
@@ -2810,6 +2848,9 @@ const DEFAULT_EXTRACT: Required<ExtractOptions> = {
   isletMaxDeltaE: 30,
   gridLines: [],
   gridBandPx: 12,
+  planar: false,
+  assignIslets: true,
+  absorbLand: true,
 };
 
 /** Runs the whole extraction on an in-memory image; features come out in seed order. */
@@ -2834,9 +2875,9 @@ export function extractFeatures(
   const labels = openRegions(grown, w, h, o.openRadius);
   keepSeedComponents(labels, w, seedPixels);
   fillHoles(labels, w, h, o.holeMaxPx);
-  absorbBorders(seg, labels, Math.ceil(o.absorbPx / o.scale));
+  absorbBorders(seg, labels, Math.ceil(o.absorbPx / o.scale), o.absorbLand);
   fillEnclosedWater(seg, labels, o.lakeMaxPx / (o.scale * o.scale));
-  const islets = assignIslets(seg, labels, o, areas);
+  const islets = o.assignIslets ? assignIslets(seg, labels, o, areas) : [];
   fillHoles(labels, w, h, o.holeMaxPx);
   mergeSpecks(labels, w, SPECK_MAX_PX);
 
@@ -2850,7 +2891,7 @@ export function extractFeatures(
     let size: number;
     if (entry.kind === "wall") {
       const lines = (wallLines.get(entry.id) ?? [])
-        .map((line) => simplifyLine(toLonLatPath(line, toLonLat, o.edgeSnapDeg), o.simplifyDeg))
+        .map((line) => simplifyLine(toCoordinatePath(line, toLonLat, o.edgeSnapDeg, o.planar), o.simplifyDeg))
         .filter((line) => line.length >= 2);
       size = lines.reduce((s, l) => s + l.length, 0);
       geometry =
@@ -2877,6 +2918,203 @@ export function extractFeatures(
     stats.push({ id: entry.id, kind: entry.kind, size, parts, warnings });
   }
   return { collection: { type: "FeatureCollection", features }, stats, islets, labels, classes: seg.cls, width: w, height: h };
+}
+
+// --- sub-maps ----------------------------------------------------------------
+
+export interface SubmapCrop {
+  /** Rectangle in reference-image pixels. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface SubmapSeedConfig {
+  /** Seed pixel in reference-image coordinates (the crop offset is subtracted by the extractor). */
+  x: number;
+  y: number;
+  /** CIE76 delta E from the district's mean colour. */
+  tolerance: number;
+}
+
+export interface SubmapLayerConfig {
+  id: string;
+  /** District id -> its one seed. */
+  seeds: Record<string, SubmapSeedConfig>;
+}
+
+export interface SubmapConfig {
+  note?: string;
+  domainId: string;
+  crop: SubmapCrop;
+  layers: SubmapLayerConfig[];
+  /** Optional label/arrow polygons in reference pixels; their pixels count as water. */
+  masks?: LabelMask[];
+}
+
+export interface SubmapFeature {
+  type: "Feature";
+  id: string;
+  properties: { kind: "district" | "outline"; layer: string };
+  geometry: Polygon | MultiPolygon;
+}
+
+export interface SubmapExtractResult {
+  collection: { type: "FeatureCollection"; features: SubmapFeature[] };
+  stats: FeatureStats[];
+}
+
+/** Validates a tools/trace/worlds/<slug>/submaps/<domain-id>.json file. */
+export function parseSubmapConfig(value: unknown): SubmapConfig {
+  const fail = (msg: string): never => {
+    throw new Error(`submap config: ${msg}`);
+  };
+  if (typeof value !== "object" || value === null) fail("not an object");
+  const file = value as Partial<SubmapConfig>;
+  if (typeof file.domainId !== "string" || !SLUG_PATTERN.test(file.domainId)) fail("domainId must be a lowercase slug");
+  if (!file.crop) fail("crop is required");
+  const crop = file.crop as SubmapCrop;
+  if (!Number.isInteger(crop.x) || !Number.isInteger(crop.y) || crop.x < 0 || crop.y < 0) {
+    fail("crop x/y must be non-negative integer reference pixels");
+  }
+  if (!Number.isInteger(crop.width) || !Number.isInteger(crop.height) || crop.width < 1 || crop.height < 1) {
+    fail("crop width/height must be positive integer pixels");
+  }
+  if (!Array.isArray(file.layers) || file.layers.length === 0) fail("layers must be a non-empty array");
+  const layers = file.layers as SubmapLayerConfig[];
+  const layerIds = new Set<string>();
+  const districtIds = new Set<string>();
+  const finite = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+  for (const layer of layers) {
+    const name = typeof layer?.id === "string" ? layer.id : JSON.stringify(layer);
+    if (typeof layer?.id !== "string" || !SLUG_PATTERN.test(layer.id)) fail(`bad layer id ${name}`);
+    if (layerIds.has(layer.id)) fail(`duplicate layer id ${layer.id}`);
+    layerIds.add(layer.id);
+    if (typeof layer.seeds !== "object" || layer.seeds === null) fail(`${layer.id}: seeds must be an object`);
+    const entries = Object.entries(layer.seeds);
+    if (entries.length === 0) fail(`${layer.id}: seeds must not be empty`);
+    for (const [districtId, seed] of entries) {
+      if (!SLUG_PATTERN.test(districtId)) fail(`${layer.id}: bad district id ${districtId}`);
+      if (districtIds.has(districtId)) fail(`duplicate district id ${districtId}`);
+      districtIds.add(districtId);
+      if (!finite(seed?.x) || !finite(seed?.y)) fail(`${districtId}: seed x/y must be finite reference pixels`);
+      if (!finite(seed?.tolerance) || seed.tolerance <= 0) fail(`${districtId}: tolerance must be > 0`);
+    }
+  }
+  if (file.masks !== undefined) {
+    if (!Array.isArray(file.masks)) fail("masks must be an array");
+    const okPoint = (p: unknown) => Array.isArray(p) && p.length === 2 && p.every(finite);
+    file.masks.forEach((mask, i) => {
+      if (!Array.isArray(mask?.polygon) || mask.polygon.length < 3 || !mask.polygon.every(okPoint)) {
+        fail(`masks[${i}]: polygon must be an array of at least 3 [x, y] pixels`);
+      }
+    });
+  }
+  return file as SubmapConfig;
+}
+
+export function readSubmapConfig(path: string): SubmapConfig {
+  return parseSubmapConfig(JSON.parse(readFileSync(path, "utf8")));
+}
+
+/** Copies an axis-aligned crop out of a reference image. */
+export function cropImage(img: RgbaImage, crop: SubmapCrop): RgbaImage {
+  if (crop.x + crop.width > img.width || crop.y + crop.height > img.height) {
+    throw new Error(
+      `crop (${crop.x}, ${crop.y}, ${crop.width}x${crop.height}) extends outside the reference (${img.width}x${img.height})`,
+    );
+  }
+  const data = new Uint8Array(4 * crop.width * crop.height);
+  for (let y = 0; y < crop.height; y++) {
+    const src = 4 * ((crop.y + y) * img.width + crop.x);
+    const dst = 4 * y * crop.width;
+    for (let i = 0; i < 4 * crop.width; i++) data[dst + i] = img.data[src + i];
+  }
+  return { width: crop.width, height: crop.height, data };
+}
+
+/**
+ * Crop pixels -> planar coordinates: the crop's longer side spans 0-1000 and the other keeps the
+ * same scale. Image rows increase downward, so y already points down.
+ */
+export function planarPixelMapping(crop: SubmapCrop): PixelToLonLat {
+  const scale = 1000 / Math.max(crop.width, crop.height);
+  return ([x, y]) => [x * scale, y * scale];
+}
+
+/**
+ * Runs the F-23 colour extraction over a sub-map crop and returns planar district features plus
+ * one union outline per layer. Unlike the whole-world map, unseeded scenic land is not claimed:
+ * sub-map districts are exactly the seeded areas, while their dark outlines and label pixels are.
+ */
+export function extractSubmapFeatures(img: RgbaImage, config: SubmapConfig): SubmapExtractResult {
+  const cropped = cropImage(img, config.crop);
+  const entries: SeedEntry[] = [];
+  const layerOf = new Map<string, string>();
+  for (const layer of config.layers) {
+    for (const [districtId, seed] of Object.entries(layer.seeds)) {
+      const x = seed.x - config.crop.x;
+      const y = seed.y - config.crop.y;
+      if (x < 0 || y < 0 || x >= config.crop.width || y >= config.crop.height) {
+        throw new Error(`${districtId}: seed (${seed.x}, ${seed.y}) is outside the configured crop`);
+      }
+      entries.push({ id: districtId, kind: "region", tolerance: seed.tolerance, seeds: [[x, y]] });
+      layerOf.set(districtId, layer.id);
+    }
+  }
+  const masks = (config.masks ?? []).map((mask) =>
+    mask.polygon.map(([x, y]) => [x - config.crop.x, y - config.crop.y] as Point),
+  );
+  const toPlanar = planarPixelMapping(config.crop);
+  const options: ExtractOptions = {
+    scale: 1,
+    planar: true,
+    masks,
+    // Fine detail matters in a small inset: keep the opening small and simplify in planar units.
+    openRadius: 1,
+    simplifyDeg: 1,
+    edgeSnapDeg: 0,
+    minRingArea: 3,
+    // Outlines/labels may join their district, but unseeded scenery (rock, stalactites) may not.
+    // Dark stalactites classify as barrier pixels too, so even neutral fill/absorption stays short.
+    absorbPx: 2,
+    absorbLand: false,
+    fillNeutralSteps: 0,
+    fillLandSteps: 0,
+    lakeMaxPx: 0,
+    assignIslets: false,
+  };
+  const result = extractFeatures(cropped, entries, toPlanar, options);
+  const o: Required<ExtractOptions> = { ...DEFAULT_EXTRACT, ...options };
+  const features: SubmapFeature[] = result.collection.features.map((feature) => {
+    const layer = layerOf.get(feature.id);
+    if (!layer || (feature.geometry.type !== "Polygon" && feature.geometry.type !== "MultiPolygon")) {
+      throw new Error(`${feature.id}: sub-map extraction did not produce district polygon geometry`);
+    }
+    return { type: "Feature", id: feature.id, properties: { kind: "district", layer }, geometry: feature.geometry };
+  });
+
+  // A layer outline is traced from the union of its district labels, so shared internal borders do
+  // not become cracks in the footprint. This is raster union, not a geometric clipping operation.
+  const raster: RasterShape = { w: result.width, h: result.height, scale: 1 };
+  for (const layer of config.layers) {
+    const wanted = new Set<number>();
+    entries.forEach((entry, index) => {
+      if (layerOf.get(entry.id) === layer.id) wanted.add(index);
+    });
+    const union = new Int32Array(result.labels.length).fill(-1);
+    for (let p = 0; p < result.labels.length; p++) if (wanted.has(result.labels[p])) union[p] = 0;
+    const geometry = regionGeometry(union, raster, 0, toPlanar, o);
+    if (!geometry) throw new Error(`${layer.id}: no layer outline could be traced`);
+    features.push({
+      type: "Feature",
+      id: `outline-${layer.id}`,
+      properties: { kind: "outline", layer: layer.id },
+      geometry,
+    });
+  }
+  return { collection: { type: "FeatureCollection", features }, stats: result.stats };
 }
 
 // --- reference wiring -------------------------------------------------------
@@ -3085,6 +3323,7 @@ function printReport(cal: CalibrationFile): void {
 const USAGE = [
   "usage: npm run trace -- [--world <slug>] calibrate [--max-residual <px>]",
   "       npm run trace -- [--world <slug>] extract <id|--all> [--out <path>]",
+  "       npm run trace -- [--world <slug>] extract --submap <domain-id> [--out <path>]",
   `       --world defaults to ${DEFAULT_WORLD}`,
 ].join("\n");
 
@@ -3134,26 +3373,98 @@ function checkOutPath(path: string): string | null {
   return /^(public|src)(\/|$)/.test(rel) ? `refusing to write a draft into ${rel}; write it outside public/ and src/` : null;
 }
 
+export interface ExtractCommandArgs {
+  all: boolean;
+  id?: string;
+  submap?: string;
+  out?: string;
+}
+
+export type ParsedExtractArgs = ExtractCommandArgs | { error: string };
+
+/** Parses the mutually exclusive extract modes and the --out path. */
+export function parseExtractArgs(rest: string[]): ParsedExtractArgs {
+  const positional: string[] = [];
+  let all = false;
+  let submap: string | undefined;
+  let out: string | undefined;
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === "--all") {
+      if (all) return { error: "--all given more than once" };
+      all = true;
+      continue;
+    }
+    if (arg === "--out" || arg.startsWith("--out=")) {
+      if (out !== undefined) return { error: "--out given more than once" };
+      const value = arg === "--out" ? rest[++i] : arg.slice("--out=".length);
+      if (!value || value.startsWith("--")) return { error: "--out needs a path" };
+      out = value;
+      continue;
+    }
+    if (arg === "--submap" || arg.startsWith("--submap=")) {
+      if (submap !== undefined) return { error: "--submap given more than once" };
+      const value = arg === "--submap" ? rest[++i] : arg.slice("--submap=".length);
+      if (!value || value.startsWith("--")) return { error: "--submap needs a domain id" };
+      if (!SLUG_PATTERN.test(value)) return { error: `--submap: invalid slug "${value}" (lowercase letters, digits and hyphens)` };
+      submap = value;
+      continue;
+    }
+    if (arg.startsWith("--")) return { error: `unknown extract option ${arg}` };
+    positional.push(arg);
+  }
+  const modes = (all ? 1 : 0) + (submap ? 1 : 0) + (positional.length > 0 ? 1 : 0);
+  if (modes !== 1 || positional.length > 1) return { error: "choose exactly one of <id>, --all or --submap <domain-id>" };
+  return { all, id: positional[0], submap, out };
+}
+
+function writeFeatureCollection(out: string | undefined, features: unknown): void {
+  const json = `${JSON.stringify({ type: "FeatureCollection", features })}\n`;
+  if (out) writeFileSync(out, json);
+  else process.stdout.write(json);
+}
+
+function runExtractSubmap(paths: WorldPaths, domainId: string, out: string | undefined): number {
+  const configPath = resolve(paths.submaps, `${domainId}.json`);
+  if (!existsSync(configPath)) {
+    console.error(`no sub-map config for world "${paths.slug}": ${repoRel(configPath)} is missing; write it first (see tools/trace/README.md)`);
+    return 2;
+  }
+  const reference = requireReference(paths);
+  if (!reference) return 2;
+  const config = readSubmapConfig(configPath);
+  if (config.domainId !== domainId) {
+    console.error(`${repoRel(configPath)} is for domain "${config.domainId}", not "${domainId}"`);
+    return 2;
+  }
+  const result = extractSubmapFeatures(loadRgba(reference), config);
+  writeFeatureCollection(out, result.collection.features);
+  const outlines = result.collection.features.filter((f) => f.properties.kind === "outline").length;
+  console.error(
+    `extracted ${result.stats.length} districts plus ${outlines} outlines for sub-map ${domainId}${out ? ` -> ${out}` : ""}`,
+  );
+  for (const s of result.stats) {
+    const note = s.warnings.length > 0 ? `  CHECK: ${s.warnings.join("; ")}` : "";
+    console.error(`  ${s.id.padEnd(22)} ${String(s.size).padStart(7)} px, ${s.parts} part(s)${note}`);
+  }
+  return 0;
+}
+
 function runExtract(paths: WorldPaths, rest: string[]): number {
-  const outFlag = rest.indexOf("--out");
-  const out = outFlag >= 0 ? rest[outFlag + 1] : undefined;
-  if (outFlag >= 0 && !out) {
-    console.error("--out needs a path");
+  const args = parseExtractArgs(rest);
+  if ("error" in args) {
+    console.error(`${args.error}\n${USAGE}`);
     return 2;
   }
-  const positional = rest.filter((a, i) => !a.startsWith("--") && !(outFlag >= 0 && i === outFlag + 1));
-  const all = rest.includes("--all");
-  if (all === positional.length > 0 || positional.length > 1) {
-    console.error(USAGE);
-    return 2;
-  }
-  if (out) {
-    const refusal = checkOutPath(out);
+  if (args.out) {
+    const refusal = checkOutPath(args.out);
     if (refusal) {
       console.error(refusal);
       return 2;
     }
   }
+  if (args.submap) return runExtractSubmap(paths, args.submap, args.out);
+
   const missing: [string, string, string][] = [
     ["seeds", paths.seeds, "write it first (see tools/trace/README.md)"],
     ["calibration", paths.calibration, `run \`npm run trace -- --world ${paths.slug} calibrate\` first`],
@@ -3167,7 +3478,7 @@ function runExtract(paths: WorldPaths, rest: string[]): number {
   const reference = requireReference(paths);
   if (!reference) return 2;
   const seeds = readSeeds(paths.seeds);
-  const wanted = all ? null : positional[0];
+  const wanted = args.all ? null : args.id;
   if (wanted && !seeds.features.some((f) => f.id === wanted)) {
     console.error(`unknown id ${wanted}; seeds.json has: ${seeds.features.map((f) => f.id).join(", ")}`);
     return 2;
@@ -3184,15 +3495,13 @@ function runExtract(paths: WorldPaths, rest: string[]): number {
   }
   // Every region competes for pixels, so all seeds always run; a single id only filters the output.
   const features = result.collection.features.filter((f) => !wanted || f.id === wanted);
-  const json = `${JSON.stringify({ type: "FeatureCollection", features })}\n`;
-  if (out) writeFileSync(out, json);
-  else process.stdout.write(json);
+  writeFeatureCollection(args.out, features);
 
   const stats = result.stats.filter((s) => !wanted || s.id === wanted);
   const counts = new Map<FeatureKind, number>();
   for (const s of stats) counts.set(s.kind, (counts.get(s.kind) ?? 0) + 1);
   const summary = [...counts].map(([kind, n]) => `${n} ${kind}`).join(", ");
-  console.error(`extracted ${stats.length} features (${summary})${out ? ` -> ${out}` : ""}`);
+  console.error(`extracted ${stats.length} features (${summary})${args.out ? ` -> ${args.out}` : ""}`);
   for (const s of stats) {
     const unit = s.kind === "wall" ? "vertices" : `px at 1/${seeds.scale}`;
     const note = s.warnings.length > 0 ? `  CHECK: ${s.warnings.join("; ")}` : "";
