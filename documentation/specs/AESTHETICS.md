@@ -54,8 +54,8 @@ The UI chrome is black, grey, white and red only. Domain fills are the one excep
 | `domain-6` | `#3f57d6` | blue 230° | Valley of Flame, The Monarchy of M |
 | `domain-7` | `#6447c9` | indigo 253° | K'un Lun, Westchester |
 | `domain-8` | `#8b3fc4` | violet 274° | Lavender/violet: Higher Avalon, Bar Sinister |
-| `domain-9` | `#b13bb3` | purple 299° | Domain of Apocalypse, Spider-Island, The Regency, Killville |
-| `domain-10` | `#d2428f` | magenta 328° | Reference pinks: Utopolis, Doomstadt, New Quack City, Hala Field, New Xandar |
+| `domain-9` | `#b13bb3` | purple 299° | Domain of Apocalypse, The Regency, Killville |
+| `domain-10` | `#d2428f` | magenta 328° | Reference pinks: Utopolis, Doomstadt, New Quack City, Hala Field, New Xandar, Spider-Island |
 | `domain-11` | `#bd7a12` | amber 36° | Reference oranges/browns: Valley of Doom, Arachnia, Manhattan, The Wastelands, Perfection |
 | `domain-12` | `#7f9119` | olive 69° | Reference yellows: Egyptia, New Mars, The Eye of Agamotto, Sentinel Territories |
 
