@@ -2,7 +2,7 @@
 
 This guide records the measured values for every numeric criterion in PRD §4. It also gives the commands to repeat each measurement.
 
-The first part is the M4-06 baseline (2026-12-20). F-05 (2026-12-21) optimised the globe's start-up and re-measured Lighthouse; see "F-05 re-measurement" below. The PRD §4 table at the end holds the current values.
+The first part is the M4-06 baseline (2026-12-20). F-05 (2026-12-21) optimised the globe's start-up and re-measured Lighthouse; see "F-05 re-measurement" below. F-08 (2026-12-21) closed the remaining Time to Interactive gap; see "F-08 re-measurement". The PRD §4 table at the end holds the current values.
 
 ## Run details
 
@@ -111,7 +111,10 @@ The M4-06 diagnosis blamed parsing three.js. A trace showed otherwise: evaluatin
 
 The boot overlay now stays up until the globe's first complete frame (`ViewReadyGate` in `App.tsx`), so the page never shows an empty globe. Before/after screenshots (1440 × 900 and 375 × 812: plain, hover with tooltip, deep-linked selection, The Shield, and a close zoom across a tile edge) differ by at most 20/255 on fewer than 10 pixels. Picking goes through `tileUvToGlobal`, and a unit test checks it against the single sphere's UVs.
 
-### Why TTI stays above 2.5 s
+### Why TTI stayed above 2.5 s after F-05
+
+F-08 (below) resolved this.
+
 
 Lighthouse estimates TTI as a mix of two simulations (0.45 × optimistic + 0.55 × pessimistic). The pessimistic one counts every task that takes more than 50 ms at the 4× slowdown, which is 12.5 ms observed. On simulated 4G the globe chunk (258 KB) and the data (164 KB) arrive at about 4.3 s, so any such task after that point lands near 4.5 s. The optimistic estimate is about 0.8 s. Together they give the measured 2.9 s, even though Total Blocking Time is 32 ms.
 
@@ -127,6 +130,45 @@ Which of them crosses the line varies from run to run (one run in three reached 
 - moving the texture work off the main thread (OffscreenCanvas in a worker);
 - or a different criterion for "first interactive frame" (for example the boot overlay clearing).
 
+## F-08 re-measurement (globe Time to Interactive)
+
+| | |
+| --- | --- |
+| Date | 2026-12-21 |
+| Commit measured | branch `feat/F-08-globe-tti` (main `58cfd74` plus the F-08 changes) |
+| Baseline | `main` `58cfd74`, built and measured the same way right after the F-08 runs |
+| Config | `lighthouserc.json` (mobile preset, simulated throttling) with only the port changed, 5 runs each, Lighthouse 13.8.0, HeadlessChrome 159, benchmark index about 2,700 |
+| Production | `https://interactive-worlds-jet.vercel.app/`, read-only, 3 runs, `npx lighthouse` with the same categories. It serves `main` (before F-08); re-measure after merge. |
+
+### Results
+
+| Target | Performance (median) | Accessibility | TBT median | TTI (runs → median) |
+| --- | --- | --- | --- | --- |
+| Local preview, `main` before F-08 | 0.99 | 1.00 | 130 ms | 4.61 / 4.73 / 4.78 / 4.69 / 4.64 s → **4.69 s** |
+| Local preview, F-08 | 1.00 | 1.00 | 17 ms | 1.71 / 1.71 / 1.72 / 1.69 / 1.70 s → **1.71 s** |
+| Production URL, `main` before F-08 | 1.00 | 1.00 | 22 ms | 2.46 / 2.27 / 3.28 s → **2.46 s** |
+
+FCP and LCP stay at about 0.77 s locally (the boot overlay). `npx lhci autorun` passes its assertions with the F-08 build. The local `main` median (4.69 s) is higher than the 2.90 s recorded for F-05: this machine was shared with other builds during the day, and the baseline was measured under the same conditions as the F-08 runs.
+
+### What F-08 changed, and why
+
+Lighthouse's pessimistic TTI simulation ends at the last task over 12.5 ms observed (50 ms at the 4× slowdown) that depends on the globe download. F-08 removes every such task and lets the globe arrive earlier in the simulation:
+
+| Change | Where | Effect |
+| --- | --- | --- |
+| The fill texture is painted in a Web Worker on an OffscreenCanvas and returned as one `ImageBitmap` per tile | `textureWorker.ts`, `PlanetMesh.tsx` | no paint slices on the main thread; the old main-thread paint stays as the fallback (jsdom, browsers without OffscreenCanvas) |
+| Tile uploads wait for a GPU fence before the next one | `GlobeView.tsx` (`uploadPaced`) | removes a 30 ms stall when copies queue up |
+| The canvas gets its final drawing-buffer size before the WebGL context is created; three's extensions are enabled one per task before `new WebGLRenderer`; the pixel ratio is set with `setDrawingBufferSize` | `GlobeView.tsx` (`createRendererLater`) | the antialiased buffer is allocated once (no 10–30 ms resize), and the renderer's constructor no longer waits on `getExtension` round trips |
+| The highlight overlays and their sphere are built in short steps with the tiles, not in the planet's first render | `PlanetMesh.tsx` | the planet's first commit drops from about 16 ms to a few ms |
+| The scene components mount one task after the canvas | `GlobeView.tsx` (`MountInNextTask`) | R3F's root render inside React DOM's commit (13–16 ms) holds only R3F's set-up |
+| Warm-up draws each planet tile alone, one per frame | `GlobeView.tsx` (`drawPartAlone`) | each geometry upload gets a frame of its own |
+| The data is validated and rewound in separate tasks | `loadPlanet.ts` | no single long task while the globe chunk loads |
+| three.js core, the rest of three.js and R3F are separate chunks of the globe download | `vite.config.ts` (`codeSplitting.groups`) | the four globe chunks download in parallel; in the simulation the chunk that triggers the module evaluation arrives at about 2.4 s instead of 4.3 s |
+
+The globe download grows from 259.8 KB to 264.2 KB gzip in total (four chunks, each named `GlobeView-*` so the budget check classifies them as globe). Shell JS is unchanged at 94.4 KB plus a 0.4 KB `rolldown-runtime` chunk.
+
+Before/after screenshots (1440 × 900 with hover and tooltip, 375 × 812, and a deep-linked selection at both sizes) differ by at most 3/255 per channel. The e2e suite (138 tests) passes.
+
 ## Production bundle (gzip, enforced by `npm run build`)
 
 From `scripts/check-bundle-size.ts` at the measured commit:
@@ -135,7 +177,7 @@ From `scripts/check-bundle-size.ts` at the measured commit:
 | --- | --- | --- | --- | --- |
 | `index-*.js` | shell | 94.4 KB | 110 KB | PASS |
 | `Tooltip-*.js` | shell (shared) | 0.7 KB | 110 KB | PASS |
-| `GlobeView-*.js` | globe | 256.3 KB (258.6 KB after F-05) | 280 KB | PASS |
+| `GlobeView-*.js` | globe | 256.3 KB (258.6 KB after F-05; after F-08 four chunks: 10.8 + 54.8 + 97.7 + 100.9 = 264.2 KB) | 280 KB | PASS |
 | `MapView-*.js` | map | 20.9 KB | 40 KB | PASS |
 
 The shell total (index plus Tooltip) is 95.1 KB. CSS is 6.2 KB gzip. Lighthouse's network log for `/` shows the globe chunk loaded and the map chunk never requested. `smoke.spec.ts` ("loading / requests the globe chunk but never the map chunk") asserts the same.
@@ -160,13 +202,13 @@ SwiftShader (the software WebGL used in CI) gives frame rates that do not repres
 | All 41 domains reachable (click/tap in both views, search, list, deep link) | 41 / 41, automated | `tests/e2e/domains.spec.ts` checks all 41 ids from `domains.json` (globe deep link, keyboard list pick, map deep link); green in CI on main | PASS |
 | Data integrity: ids 1:1, winding (area < 2π sr), `center` inside the geometry (The Shield within 1°) | all pass in CI | `src/data/integrity.test.ts`, green in CI | PASS |
 | App shell JS budget (gzip) | ≤ 110 KB | 95.1 KB (index 94.4 + Tooltip 0.7) | PASS |
-| Globe view chunk (gzip) | ≤ 280 KB | 258.6 KB (F-05) | PASS |
+| Globe view chunk (gzip) | ≤ 280 KB | 264.2 KB in total over four parallel chunks (F-08) | PASS |
 | Map view chunk (gzip) | ≤ 40 KB | 20.9 KB | PASS |
 | Only the active view's chunk loads initially | globe only on `/` | Lighthouse network log and `smoke.spec.ts`: the map chunk is not requested | PASS |
-| Lighthouse Performance (mobile), local production preview | ≥ 85 | 100 (F-05; all runs). Was 80 at M4-06. | PASS |
+| Lighthouse Performance (mobile), local production preview | ≥ 85 | 100 (F-08 median; F-05 all runs 100). Was 80 at M4-06. | PASS |
 | Lighthouse Accessibility (mobile), local production preview | ≥ 95 | 100 (all runs) | PASS |
-| Lighthouse Performance and Accessibility on the production URL | ≥ 85 / ≥ 95 | 81 / 100 (median, `main` before F-05; runs 81 / 82 / 78) | **FAIL** until F-05 is deployed; re-measure after merge |
-| First interactive frame on simulated mobile 4G | < 2.5 s | Time to Interactive 2.90 s (F-05 median; 5.34 s at M4-06; production before F-05: 4.03 s). The map view's median is 1.4 s (diagnostic only). | **FAIL**: see "Why TTI stays above 2.5 s" |
+| Lighthouse Performance and Accessibility on the production URL | ≥ 85 / ≥ 95 | 100 / 100 (median of 3, `main` with F-05, measured during F-08; runs 98 / 100 / 100). Was 81 before F-05. | PASS; re-measure after F-08 is deployed |
+| First interactive frame on simulated mobile 4G | < 2.5 s | Time to Interactive 1.71 s (F-08 median of 5; `main` before F-08 4.69 s on the same machine; 2.90 s at F-05; 5.34 s at M4-06). Production before F-08: 2.46 s. The map view's median is 1.4 s (diagnostic only). | PASS |
 | 3D view fps on a desktop with integrated graphics, 10 s orbit | ≥ 55 fps | 58.2 / 58.4 / 58.8 fps (drag), 60.0 fps (auto-rotate), Iris Xe at 60 Hz | PASS |
 | Every interactive control keyboard-reachable with a visible focus indicator | focus ring 2 px (AESTHETICS §8) | `tests/e2e/a11y.spec.ts`: Tab order search → view toggle → domain list → inspector; every focused control has an outline ≥ 2 px (the toggle's ring is measured on its chip) | PASS |
 | Domain list and inspector work with a screen reader (roles and labels) | correct roles and labels | `a11y.spec.ts` checks the landmarks banner, main "Battleworld view", navigation "Domains", and the complementary inspector named by its title; Lighthouse Accessibility 100. No manual screen-reader pass was done. | PASS (automated); manual screen-reader check not done |

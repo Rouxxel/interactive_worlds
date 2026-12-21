@@ -3,7 +3,7 @@ import type { ThreeEvent } from "@react-three/fiber";
 import { geoPath } from "d3-geo";
 import type { GeoContext } from "d3-geo";
 import type { Feature } from "geojson";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CanvasTexture, PerspectiveCamera, SphereGeometry, SRGBColorSpace } from "three";
 import type { Mesh, MeshBasicMaterial, Texture } from "three";
 import { usePlanetData } from "../../App.tsx";
@@ -383,6 +383,40 @@ function createOverlay(maxAnisotropy: number, label: string): Overlay {
   return { ctx, map };
 }
 
+/** The two highlight overlays and the tessellated sphere they share (scaled to OVERLAY_RADIUS). */
+interface Highlights {
+  sphere: SphereGeometry;
+  selection: Overlay;
+  hover: Overlay;
+}
+
+/**
+ * One step per part of the highlights (sphere, selection overlay, hover overlay): each allocates
+ * a large canvas or buffer, too much for one task next to the planet's first commit. The last
+ * step hands the finished set to `onBuilt` (module-level: the steps fill in a shared object).
+ */
+function highlightSteps(maxAnisotropy: number, onBuilt: (highlights: Highlights) => void): (() => void)[] {
+  const parts: Partial<Highlights> = {};
+  return [
+    () => {
+      parts.sphere = new SphereGeometry(1, WIDTH_SEGMENTS, HEIGHT_SEGMENTS);
+    },
+    () => {
+      parts.selection = createOverlay(maxAnisotropy, "selection");
+    },
+    () => {
+      parts.hover = createOverlay(maxAnisotropy, "hover");
+      onBuilt(parts as Highlights);
+    },
+  ];
+}
+
+function disposeHighlights(highlights: Highlights | null): void {
+  highlights?.sphere.dispose();
+  highlights?.selection.map.dispose();
+  highlights?.hover.map.dispose();
+}
+
 /** Flags an overlay texture for re-upload after a repaint (module-level: it mutates the texture). */
 function markDirty(overlay: Overlay): void {
   overlay.map.needsUpdate = true;
@@ -412,24 +446,34 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
   const selectedId = useAppState(selectSelectedId);
   const hoveredId = useAppState(selectHoveredId);
 
-  // The tiles are built over a few tasks, then the effect below paints the fill and cuts it
-  // into them. Overlay meshes stay hidden while they show nothing, so their textures upload on
-  // first use.
+  // The highlights and the tiles are built over a few tasks, then the effect below paints the
+  // fill and cuts it into the tiles. Overlay meshes stay hidden while they show nothing, so
+  // their textures upload on first use.
   const [fill, setFill] = useState<Fill | null>(null);
+  const [highlights, setHighlights] = useState<Highlights | null>(null);
   useEffect(() => {
     const size = gl.capabilities.maxTextureSize >= TEXTURE_SIZE.width ? TEXTURE_SIZE : FALLBACK_TEXTURE_SIZE;
+    const maxAnisotropy = gl.capabilities.getMaxAnisotropy();
     const built: Fill = { size, tiles: [] };
-    const cancel = runInSlices(tileCreateSteps(built, gl.capabilities.getMaxAnisotropy()), () => setFill(built));
+    let builtHighlights: Highlights | null = null;
+    const steps = [
+      ...highlightSteps(maxAnisotropy, (done) => {
+        builtHighlights = done;
+      }),
+      ...tileCreateSteps(built, maxAnisotropy),
+    ];
+    const cancel = runInSlices(steps, () => {
+      setHighlights(builtHighlights);
+      setFill(built);
+    });
     return () => {
       cancel();
       disposeFill(built);
+      disposeHighlights(builtHighlights);
     };
   }, [gl]);
-  const selectionOverlay = useMemo(() => createOverlay(gl.capabilities.getMaxAnisotropy(), "selection"), [gl]);
-  const hoverOverlay = useMemo(() => createOverlay(gl.capabilities.getMaxAnisotropy(), "hover"), [gl]);
-  // One tessellated sphere for both overlays, scaled to OVERLAY_RADIUS.
-  const sphere = useMemo(() => new SphereGeometry(1, WIDTH_SEGMENTS, HEIGHT_SEGMENTS), []);
-  useEffect(() => () => sphere.dispose(), [sphere]);
+  const selectionOverlay = highlights?.selection ?? null;
+  const hoverOverlay = highlights?.hover ?? null;
 
   useEffect(() => {
     if (fill === null) return;
@@ -477,11 +521,9 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
   /** The domain the hover overlay currently shows (it keeps the last one while fading out). */
   const paintedHoverRef = useRef<string | null>(null);
 
-  useEffect(() => () => selectionOverlay.map.dispose(), [selectionOverlay]);
-  useEffect(() => () => hoverOverlay.map.dispose(), [hoverOverlay]);
-
   // Selection changes repaint the selection overlay instantly.
   useEffect(() => {
+    if (selectionOverlay === null) return;
     paintSelection(selectionOverlay.ctx, data, selectedId, highlight);
     markDirty(selectionOverlay);
   }, [selectionOverlay, data, highlight, selectedId]);
@@ -489,6 +531,7 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
   // Hover changes fade the hover overlay over 120 ms ease-out (AESTHETICS.md §6): a new domain
   // fades in from 0, leaving fades the last one out; instant under reduced motion.
   useEffect(() => {
+    if (hoverOverlay === null) return;
     const now = performance.now();
     const reducedMotion = getReducedMotionQuery()?.matches ?? false;
     if (hoveredId === null) {
@@ -566,18 +609,28 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
         ))}
       </group>
       {/* Hover under selection: the red wash covers the lightened selected domain. */}
-      <mesh ref={hoverMeshRef} geometry={sphere} scale={OVERLAY_RADIUS} raycast={() => null} renderOrder={1}>
-        <meshBasicMaterial
-          ref={hoverMaterialRef}
-          map={hoverOverlay.map}
-          transparent
-          depthWrite={false}
-          toneMapped={false}
-        />
-      </mesh>
-      <mesh geometry={sphere} scale={OVERLAY_RADIUS} visible={selectedId !== null} raycast={() => null} renderOrder={2}>
-        <meshBasicMaterial map={selectionOverlay.map} transparent depthWrite={false} toneMapped={false} />
-      </mesh>
+      {highlights !== null && (
+        <>
+          <mesh ref={hoverMeshRef} geometry={highlights.sphere} scale={OVERLAY_RADIUS} raycast={() => null} renderOrder={1}>
+            <meshBasicMaterial
+              ref={hoverMaterialRef}
+              map={highlights.hover.map}
+              transparent
+              depthWrite={false}
+              toneMapped={false}
+            />
+          </mesh>
+          <mesh
+            geometry={highlights.sphere}
+            scale={OVERLAY_RADIUS}
+            visible={selectedId !== null}
+            raycast={() => null}
+            renderOrder={2}
+          >
+            <meshBasicMaterial map={highlights.selection.map} transparent depthWrite={false} toneMapped={false} />
+          </mesh>
+        </>
+      )}
     </>
   );
 }
