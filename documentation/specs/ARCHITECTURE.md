@@ -187,7 +187,7 @@ Edit these serially. Never let two in-flight issues touch them at once:
 - `tools/trace/worlds/<slug>/seeds.json` and `calibration.json`: one pair per world; edits to one world's pair must land one at a time.
 
 ## 5. Worlds
-> Multi-world readiness (PRD "Delta: Multi-world readiness"). Specified by F-13 and built in F-14…F-20. Adding a world is **data + one registry line + an optional theme**, with no change to views, UI components or tests.
+> Multi-world readiness (PRD "Delta: Multi-world readiness"). Specified by F-13 and built in F-14…F-20. Adding a world is **data + one registry entry (slug and name) + an optional theme**, with no change to views, UI components or tests.
 
 ### 5.1 World pack: `public/data/<slug>/`
 | File | Contents |
@@ -219,6 +219,7 @@ export interface WorldManifest {
 ```ts
 export const WORLDS = ["battleworld"] as const;   // a new world adds exactly one entry here
 export type WorldSlug = (typeof WORLDS)[number];
+export const WORLD_NAMES: Readonly<Record<WorldSlug, string>> = { battleworld: "Battleworld" }; // = world.json name
 export const DEFAULT_WORLD: WorldSlug = "battleworld";
 ```
 - The only `src/` file a new world changes. Tests may inject extra worlds (the fixture world) only through a test-only registry override; production lists real worlds only.
@@ -253,7 +254,7 @@ export const DEFAULT_WORLD: WorldSlug = "battleworld";
 | A new world adds or changes | A new world must never change |
 | --- | --- |
 | `public/data/<slug>/world.json`, `domains.json`, `map.geojson` (add) | `src/views/**` (globe and map views) |
-| One entry in `src/worlds/registry.ts` (change) | `src/ui/**` (header, switcher, inspector, list, loading/error states) |
+| One entry in `src/worlds/registry.ts`: slug in `WORLDS`, name in `WORLD_NAMES` (change) | `src/ui/**` (header, switcher, inspector, list, loading/error states) |
 | `src/themes/<theme>.css` (add, optional: may reuse an existing theme id by adding its `[data-world="<slug>"]` selector); a new theme also adds its `@import` line to `src/index.css` (change) | `src/state/**`, `src/geo/**`, `src/App.tsx` |
 | `documentation/specs/worlds/<slug>/AESTHETICS.md` (add, with a new theme) | `src/data/schema.ts`, `src/data/loadPlanet.ts` (the loader) |
 | `tools/trace/worlds/<slug>/calibration.json`, `seeds.json` (add) | Tests: `src/**/*.test.ts(x)`, `tests/e2e/**`, `tests/fixtures/**` (they iterate every registered world) |

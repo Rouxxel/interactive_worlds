@@ -65,7 +65,7 @@ describe("WorldSwitcher", () => {
   describe("with one registered world", () => {
     it("is the production registry today", () => {
       expect(WORLDS).toHaveLength(1);
-      expect(REGISTERED_WORLDS).toEqual([{ slug: "battleworld", name: "BATTLEWORLD" }]);
+      expect(REGISTERED_WORLDS).toEqual([{ slug: "battleworld", name: "Battleworld" }]);
     });
 
     it("renders nothing by default", () => {

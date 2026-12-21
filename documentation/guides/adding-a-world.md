@@ -16,7 +16,7 @@ Two worked examples are used throughout:
 | Add (local only, never committed) | `documentation/references/<slug>.jpeg` (or `.jpg`, `.png`) |
 | Add | `tools/trace/worlds/<slug>/calibration.json`, `tools/trace/worlds/<slug>/seeds.json` |
 | Add | `public/data/<slug>/world.json`, `public/data/<slug>/domains.json`, `public/data/<slug>/map.geojson` |
-| Change: one entry | `src/worlds/registry.ts` (`WORLDS`) |
+| Change: two entries | `src/worlds/registry.ts` (`WORLDS` and `WORLD_NAMES`) |
 | Add a new theme, **or** change one selector line to reuse a theme | `src/themes/<theme>.css` |
 | Change: one `@import` line (new theme only) | `src/index.css` |
 | Add | `documentation/specs/worlds/<slug>/AESTHETICS.md` |
@@ -220,11 +220,18 @@ Geometry rules:
 
 ## Step 7: Register the world
 
-Add the slug to `WORLDS` in `src/worlds/registry.ts`. This is the only TypeScript change a world needs:
+Add the slug to `WORLDS` and its name to `WORLD_NAMES` in `src/worlds/registry.ts`. This is the only TypeScript change a world needs:
 
 ```ts
 export const WORLDS = ["battleworld", "new-world"] as const;
+
+export const WORLD_NAMES: Readonly<Record<WorldSlug, string>> = {
+  battleworld: "Battleworld",
+  "new-world": "New World",
+};
 ```
+
+- The name must equal `world.json` `name` exactly: `src/worlds/registry.test.ts` fails otherwise, and TypeScript fails if a slug has no name.
 
 - Leave `DEFAULT_WORLD` as `"battleworld"` unless the owner asks for a new default. If it does change, also change `data-world="battleworld"` on the `<html>` tag of `index.html` (`src/themes/themes.test.tsx` checks the two against each other), and the `theme-color` meta tag if the new theme's `bg` differs.
 - There is no runtime discovery: a pack in `public/data/` that is not in `WORLDS` is never loaded.
@@ -279,10 +286,8 @@ Palette rules for every theme:
 `WorldSwitcher` (`src/ui/WorldSwitcher.tsx`, rendered by `src/ui/Header.tsx`) shows nothing while fewer than two worlds are registered. It appears automatically in the header once `WORLDS` has two or more entries, with no code change:
 
 - The button shows the current world's `world.json` `name` once the world has loaded.
-- The menu lists every registered world as a `{ slug, name }` pair (`REGISTERED_WORLDS`). Its names are derived from the slug alone, upper-cased (`new-world` becomes `NEW-WORLD`), because showing every real name would mean fetching every world's `world.json` up front.
+- The menu lists every registered world as a `{ slug, name }` pair (`REGISTERED_WORLDS`), with the real names from `WORLD_NAMES` (Step 7), so no other world's `world.json` is fetched up front.
 - Picking a world navigates to `?world=<slug>` (the default world without the parameter), drops `?domain=` and keeps a valid `view`.
-
-The menu shows real names only if `Header.tsx` passes explicit pairs (`<WorldSwitcher worlds={[{ slug: "battleworld", name: "Battleworld" }, …]} />`), with each `name` equal to that world's `world.json` `name`. `src/ui/**` is on the never-change list, so do not make that edit inside a world's PR. Request it through triage.
 
 ## Step 10: Tests that pick the world up automatically
 
@@ -400,7 +405,7 @@ These parts are generic. If adding a world seems to need a change here, that is 
 - [ ] `public/data/<slug>/world.json` with every required field, `legendSize` equal to the domain count and `credits` filled in (Step 4).
 - [ ] `public/data/<slug>/domains.json`: `planet` is the slug, `version: 1`, legend numbers `1..legendSize`, original 40–120-word summaries, `loreStatus: "unverified"`, palette colours, walls in the accent, `tiny` only on small regions (Step 5).
 - [ ] `public/data/<slug>/map.geojson`: ids match the domains, three kinds only, antimeridian splits, walls as lines, `unclaimed-<n>` ids, no overlaps (Step 6).
-- [ ] `src/worlds/registry.ts`: one entry added to `WORLDS` (Step 7).
+- [ ] `src/worlds/registry.ts`: the slug added to `WORLDS` and its `world.json` `name` to `WORLD_NAMES` (Step 7).
 - [ ] Theme: the selector added to a reused theme, **or** a new `src/themes/<theme>.css` with every token and its `@import` in `src/index.css` (Step 8).
 - [ ] `documentation/specs/worlds/<slug>/AESTHETICS.md` written (Step 8).
 - [ ] `README.md` Disclaimer covers the new rights holder, if there is one.
