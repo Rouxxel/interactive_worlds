@@ -1521,6 +1521,12 @@ export interface ExtractOptions {
    * still join the district they border.
    */
   absorbLand?: boolean;
+  /**
+   * Replace masked pixels with the nearest unmasked land/water pixel (default false, preserving
+   * whole-world behaviour). Sub-maps use this because their arrows can cross district artwork:
+   * interior art samples the district around it, while exterior art samples the water.
+   */
+  inpaintMasks?: boolean;
 }
 
 export interface ExtractedFeature {
@@ -1754,6 +1760,60 @@ function segment(
       raw[3 * p + 2] = lab[2];
     }
   }
+
+  // Rasterize the configured label/arrow masks once, in the downsampled pixel grid. With
+  // inpainting enabled, each masked pixel copies the nearest unmasked land/water pixel before any
+  // further classification: arrow art inside a district becomes district-coloured, while exterior
+  // arrow art becomes water-coloured.
+  const masked = new Uint8Array(n);
+  for (const polygon of o.masks) {
+    const xs = polygon.map((pt) => pt[0]);
+    const ys = polygon.map((pt) => pt[1]);
+    const mx0 = Math.max(0, Math.floor(Math.min(...xs) / scale));
+    const mx1 = Math.min(w - 1, Math.ceil(Math.max(...xs) / scale));
+    const my0 = Math.max(0, Math.floor(Math.min(...ys) / scale));
+    const my1 = Math.min(h - 1, Math.ceil(Math.max(...ys) / scale));
+    for (let y = my0; y <= my1; y++) {
+      for (let x = mx0; x <= mx1; x++) {
+        const p = y * w + x;
+        if (cls[p] !== CLASS_OUTSIDE && pointInPolygon([x * scale + half, y * scale + half], polygon)) masked[p] = 1;
+      }
+    }
+  }
+  if (o.inpaintMasks) {
+    const sourceCls = cls.slice();
+    const sourceLo = lo.slice();
+    const sourceRaw = raw.slice();
+    const reach = Math.max(4, Math.ceil(12 / scale));
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p = y * w + x;
+        if (!masked[p]) continue;
+        let best = -1;
+        let bestD = Infinity;
+        for (let dy = -reach; dy <= reach; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= h) continue;
+          for (let dx = -reach; dx <= reach; dx++) {
+            const xx = x + dx;
+            if (xx < 0 || xx >= w) continue;
+            const q = yy * w + xx;
+            if (masked[q] || (sourceCls[q] !== CLASS_LAND && sourceCls[q] !== CLASS_WATER)) continue;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < bestD) {
+              bestD = d2;
+              best = q;
+            }
+          }
+        }
+        if (best < 0) continue;
+        cls[p] = sourceCls[best];
+        lo[p] = sourceLo[best];
+        for (let c = 0; c < 3; c++) raw[3 * p + c] = sourceRaw[3 * best + c];
+      }
+    }
+  }
+
   // The semi-transparent grid lines only lighten the land: find them as thin bright ridges in
   // min(R, G, B) across the line. Texture highlights caught too are harmless (grid pixels take the
   // blurred colour of the land around them).
@@ -1835,20 +1895,8 @@ function segment(
   for (let p = 0; p < n; p++) if (closed[p] && cls[p] === CLASS_GRID) cls[p] = CLASS_WATER;
   // Label art over water (pointer arrows with their outline and shadow) is grey and white, so the
   // colour test calls it land or grid and the nearest region grows along it: the masks make it water.
-  for (const polygon of o.masks) {
-    const xs = polygon.map((pt) => pt[0]);
-    const ys = polygon.map((pt) => pt[1]);
-    const mx0 = Math.max(0, Math.floor(Math.min(...xs) / scale));
-    const mx1 = Math.min(w - 1, Math.ceil(Math.max(...xs) / scale));
-    const my0 = Math.max(0, Math.floor(Math.min(...ys) / scale));
-    const my1 = Math.min(h - 1, Math.ceil(Math.max(...ys) / scale));
-    for (let y = my0; y <= my1; y++) {
-      for (let x = mx0; x <= mx1; x++) {
-        const p = y * w + x;
-        if (cls[p] !== CLASS_OUTSIDE && pointInPolygon([x * scale + half, y * scale + half], polygon)) cls[p] = CLASS_WATER;
-      }
-    }
-  }
+  // With inpainting the pixels have already been replaced instead, so there is no mask-shaped hole.
+  if (!o.inpaintMasks) for (let p = 0; p < n; p++) if (masked[p]) cls[p] = CLASS_WATER;
 
   // Box blur over land pixels only (summed-area tables), so water and grid never tint the land.
   // Grid pixels get the blurred colour of the land around them; with no land in reach they are
@@ -2851,6 +2899,7 @@ const DEFAULT_EXTRACT: Required<ExtractOptions> = {
   planar: false,
   assignIslets: true,
   absorbLand: true,
+  inpaintMasks: false,
 };
 
 /** Runs the whole extraction on an in-memory image; features come out in seed order. */
@@ -3083,6 +3132,7 @@ export function extractSubmapFeatures(img: RgbaImage, config: SubmapConfig): Sub
     // Dark stalactites classify as barrier pixels too, so even neutral fill/absorption stays short.
     absorbPx: 2,
     absorbLand: false,
+    inpaintMasks: true,
     fillNeutralSteps: 0,
     fillLandSteps: 0,
     lakeMaxPx: 0,

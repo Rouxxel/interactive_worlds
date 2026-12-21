@@ -81,6 +81,22 @@ function positionTuples(value: unknown): Point[] {
   return value.flatMap((entry) => positionTuples(entry));
 }
 
+function ringContains([px, py]: Point, ring: number[][]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** Point-in-polygon test for one planar Polygon coordinate array, holes excluded. */
+function polygonContains(point: Point, polygon: number[][][]): boolean {
+  if (!ringContains(point, polygon[0])) return false;
+  return !polygon.slice(1).some((hole) => ringContains(point, hole));
+}
+
 describe("extractFeatures", () => {
   const W = 200;
   const H = 100;
@@ -502,6 +518,30 @@ describe("extractSubmapFeatures", () => {
         expect(y).toBeLessThanOrEqual(500);
       }
     }
+  });
+
+  it("inpaints a masked arrow inside a district while leaving its exterior in water", () => {
+    const crossed = paint(100, 60, (x, y) => {
+      if (x >= 10 && x < 60 && y >= 10 && y < 50) {
+        if (x >= 40 && y >= 28 && y < 33) return y === 30 ? GREY : BLACK;
+        return RED;
+      }
+      if (x >= 60 && x < 90 && y >= 28 && y < 33) return y === 30 ? GREY : BLACK;
+      return WATER;
+    });
+    const crossedConfig: SubmapConfig = {
+      domainId: "test-domain",
+      crop: { x: 0, y: 0, width: 100, height: 60 },
+      layers: [{ id: "surface", seeds: { west: { x: 20, y: 30, tolerance: 14 } } }],
+      masks: [{ note: "crossing arrow", polygon: [[40, 27], [90, 27], [90, 33], [40, 33]] }],
+    };
+    const { collection } = extractSubmapFeatures(crossed, crossedConfig);
+    const [west] = collection.features;
+    if (west.geometry.type !== "Polygon") throw new Error("west should be one Polygon");
+    // This crop scales planar units by 10: x/y 55/30 inside the district is [550, 300].
+    expect(polygonContains([550, 300], west.geometry.coordinates)).toBe(true);
+    expect(polygonContains([750, 300], west.geometry.coordinates)).toBe(false);
+    expect(Math.max(...positionTuples(west.geometry.coordinates).map(([x]) => x))).toBeLessThan(650);
   });
 
   it("does not claim unseeded scenic land beyond a district's outline", () => {
