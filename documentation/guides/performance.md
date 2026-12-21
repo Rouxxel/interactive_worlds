@@ -135,20 +135,24 @@ Which of them crosses the line varies from run to run (one run in three reached 
 | | |
 | --- | --- |
 | Date | 2026-12-21 |
-| Commit measured | branch `feat/F-08-globe-tti` (main `58cfd74` plus the F-08 changes) |
-| Baseline | `main` `58cfd74`, built and measured the same way right after the F-08 runs |
-| Config | `lighthouserc.json` (mobile preset, simulated throttling) with only the port changed, 5 runs each, Lighthouse 13.8.0, HeadlessChrome 159, benchmark index about 2,700 |
+| Commit measured | branch `feat/F-08-globe-tti`, on `main` `58cfd74` (set A) and rebased on `main` `aa08e91` (set B) |
+| Baseline | `main` at the same commit, built and measured the same way right after the F-08 runs |
+| Config | `lighthouserc.json` (mobile preset, simulated throttling) with only the port changed, 5 runs each, Lighthouse 13.8.0, HeadlessChrome 159 |
 | Production | `https://interactive-worlds-jet.vercel.app/`, read-only, 3 runs, `npx lighthouse` with the same categories. It serves `main` (before F-08); re-measure after merge. |
 
 ### Results
 
-| Target | Performance (median) | Accessibility | TBT median | TTI (runs → median) |
-| --- | --- | --- | --- | --- |
-| Local preview, `main` before F-08 | 0.99 | 1.00 | 130 ms | 4.61 / 4.73 / 4.78 / 4.69 / 4.64 s → **4.69 s** |
-| Local preview, F-08 | 1.00 | 1.00 | 17 ms | 1.71 / 1.71 / 1.72 / 1.69 / 1.70 s → **1.71 s** |
-| Production URL, `main` before F-08 | 1.00 | 1.00 | 22 ms | 2.46 / 2.27 / 3.28 s → **2.46 s** |
+| Target | Benchmark index | Performance (median) | Accessibility | TBT median | TTI (runs → median) |
+| --- | --- | --- | --- | --- | --- |
+| A: local preview, `main` `58cfd74` | about 2,700 | 0.99 | 1.00 | 130 ms | 4.61 / 4.73 / 4.78 / 4.69 / 4.64 s → **4.69 s** |
+| A: local preview, F-08 | about 2,700 | 1.00 | 1.00 | 17 ms | 1.71 / 1.71 / 1.72 / 1.69 / 1.70 s → **1.71 s** |
+| B: local preview, `main` `aa08e91` (idle machine) | about 3,550 | 1.00 | 1.00 | 69 ms | 4.66 / 4.67 / 2.91 / 2.86 / 4.63 s → **4.63 s** |
+| B: local preview, F-08 (idle machine) | about 3,600 | 1.00 | 1.00 | 0 ms | 0.77 / 1.72 / 0.77 / 0.77 / 0.77 s → **0.77 s** |
+| Production URL, `main` before F-08 | – | 1.00 | 1.00 | 22 ms | 2.46 / 2.27 / 3.28 s → **2.46 s** |
 
-FCP and LCP stay at about 0.77 s locally (the boot overlay). `npx lhci autorun` passes its assertions with the F-08 build. The local `main` median (4.69 s) is higher than the 2.90 s recorded for F-05: this machine was shared with other builds during the day, and the baseline was measured under the same conditions as the F-08 runs.
+FCP and LCP stay at about 0.77 s locally (the boot overlay); in set B four of the five F-08 runs had no long task at all, so TTI equals FCP. `npx lhci autorun` passes its assertions with the F-08 build.
+
+The result depends on the machine's load, because Lighthouse measures task lengths on the real CPU and only then simulates the slowdown. With the machine busy with other builds (benchmark index about 2,000), a 3-run set of the rebased F-08 build gave 3.14 s: WebGL context creation (about 11 ms on an idle machine), the first `getExtension` call and the R3F root commit then each take 15–18 ms and cross the 12.5 ms line. Measure on an idle machine.
 
 ### What F-08 changed, and why
 
@@ -208,7 +212,7 @@ SwiftShader (the software WebGL used in CI) gives frame rates that do not repres
 | Lighthouse Performance (mobile), local production preview | ≥ 85 | 100 (F-08 median; F-05 all runs 100). Was 80 at M4-06. | PASS |
 | Lighthouse Accessibility (mobile), local production preview | ≥ 95 | 100 (all runs) | PASS |
 | Lighthouse Performance and Accessibility on the production URL | ≥ 85 / ≥ 95 | 100 / 100 (median of 3, `main` with F-05, measured during F-08; runs 98 / 100 / 100). Was 81 before F-05. | PASS; re-measure after F-08 is deployed |
-| First interactive frame on simulated mobile 4G | < 2.5 s | Time to Interactive 1.71 s (F-08 median of 5; `main` before F-08 4.69 s on the same machine; 2.90 s at F-05; 5.34 s at M4-06). Production before F-08: 2.46 s. The map view's median is 1.4 s (diagnostic only). | PASS |
+| First interactive frame on simulated mobile 4G | < 2.5 s | Time to Interactive 0.77 s on an idle machine and 1.71 s on a busier one (F-08 medians of 5; `main` before F-08 4.63 s and 4.69 s under the same conditions; 3.14 s for F-08 on a heavily loaded machine; 2.90 s at F-05; 5.34 s at M4-06). Production before F-08: 2.46 s. The map view's median is 1.4 s (diagnostic only). | PASS |
 | 3D view fps on a desktop with integrated graphics, 10 s orbit | ≥ 55 fps | 58.2 / 58.4 / 58.8 fps (drag), 60.0 fps (auto-rotate), Iris Xe at 60 Hz | PASS |
 | Every interactive control keyboard-reachable with a visible focus indicator | focus ring 2 px (AESTHETICS §8) | `tests/e2e/a11y.spec.ts`: Tab order search → view toggle → domain list → inspector; every focused control has an outline ≥ 2 px (the toggle's ring is measured on its chip) | PASS |
 | Domain list and inspector work with a screen reader (roles and labels) | correct roles and labels | `a11y.spec.ts` checks the landmarks banner, main "Battleworld view", navigation "Domains", and the complementary inspector named by its title; Lighthouse Accessibility 100. No manual screen-reader pass was done. | PASS (automated); manual screen-reader check not done |
