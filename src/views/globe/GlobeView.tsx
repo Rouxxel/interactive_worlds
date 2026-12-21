@@ -1,5 +1,5 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   BufferGeometry,
   Color,
@@ -9,8 +9,8 @@ import {
   PerspectiveCamera,
   Vector3,
 } from "three";
-import type { Camera } from "three";
-import { usePlanetData } from "../../App.tsx";
+import type { Camera, WebGLRenderer } from "three";
+import { usePlanetData, ViewReadyGateContext } from "../../App.tsx";
 import { lonLatToVec3 } from "../../geo/coords.ts";
 import type { LonLat } from "../../geo/coords.ts";
 import type { FillPalette } from "../../geo/fillTexture.ts";
@@ -43,6 +43,12 @@ export const GRATICULE_RADIUS = 1.0015;
 const PULSE_RADIUS_PX = 6;
 /** Side of the pulse's SVG box: fits the ring at 8× (96 px) plus its stroke. */
 const PULSE_BOX_PX = 104;
+
+/**
+ * The scene parts after the planet (graticule, borders, The Shield) mount one per task, so no
+ * single React commit builds the whole scene at once.
+ */
+const SCENE_STAGES = 3;
 
 type PointerPosition = { x: number; y: number } | null;
 
@@ -255,11 +261,69 @@ function useCameraFocus(): void {
   });
 }
 
-interface GlobeProps {
-  onPointer: (position: PointerPosition) => void;
+/**
+ * Holds back rendering until `ready` (every scene part mounted and the fill texture painted),
+ * then compiles all shaders with `compileAsync` (KHR_parallel_shader_compile, where available,
+ * compiles them off the main thread) before the first frame. Without it the first frame
+ * waits for the GPU driver to link every program, one long main-thread task. `onDrawn` fires
+ * once the first frame is out. Rendering is taken over with a priority-1 frame callback, which
+ * runs after every other one, as R3F's own render would.
+ */
+function useWarmStart(ready: boolean, onDrawn: () => void): void {
+  const gl = useThree((state) => state.gl);
+  const scene = useThree((state) => state.scene);
+  const camera = useThree((state) => state.camera);
+  const [compiled, setCompiled] = useState(false);
+  const drawnRef = useRef(false);
+
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    gl.compileAsync(scene, camera)
+      .catch(() => undefined) // a failed warm-up only means the first frame compiles them itself
+      .then(() => {
+        if (!cancelled) setCompiled(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, gl, scene, camera]);
+
+  useFrame((state) => {
+    if (!compiled) return;
+    state.gl.render(state.scene, state.camera);
+    if (drawnRef.current) return;
+    drawnRef.current = true;
+    setTimeout(onDrawn, 0);
+  }, 1);
 }
 
-const Globe = memo(function Globe({ onPointer }: GlobeProps) {
+/**
+ * Production builds skip three's shader error checks: reading the program info log right after
+ * a parallel compile blocks the main thread until the driver finishes (over 100 ms on ANGLE /
+ * D3D11). Development keeps them, so a broken shader still reports its log.
+ */
+function disableShaderErrorChecks({ gl }: { gl: WebGLRenderer }): void {
+  gl.debug.checkShaderErrors = import.meta.env.DEV;
+}
+
+interface GlobeProps {
+  onPointer: (position: PointerPosition) => void;
+  /** Called once the first frame of the complete globe is drawn. */
+  onDrawn: () => void;
+}
+
+const Globe = memo(function Globe({ onPointer, onDrawn }: GlobeProps) {
+  const [stage, setStage] = useState(0);
+  const [textureReady, setTextureReady] = useState(false);
+  useEffect(() => {
+    if (stage >= SCENE_STAGES) return;
+    const timer = setTimeout(() => setStage(stage + 1), 0);
+    return () => clearTimeout(timer);
+  }, [stage]);
+  const markTextureReady = useCallback(() => setTextureReady(true), []);
+  useWarmStart(stage >= SCENE_STAGES && textureReady, onDrawn);
+
   const autoRotate = useOrbitControls();
   useCameraFocus();
   // Any selection (globe, list, search, deep link) holds auto-rotate off, so it never turns
@@ -270,10 +334,15 @@ const Globe = memo(function Globe({ onPointer }: GlobeProps) {
 
   return (
     <>
-      <PlanetMesh palette={colors.palette} highlight={colors.highlight} onPointer={onPointer} />
-      <Graticule color={colors.graticule.color} opacity={colors.graticule.opacity} />
-      <BorderLines color={colors.border} />
-      <ShieldWall color={colors.accent} />
+      <PlanetMesh
+        palette={colors.palette}
+        highlight={colors.highlight}
+        onPointer={onPointer}
+        onTextureReady={markTextureReady}
+      />
+      {stage >= 1 && <Graticule color={colors.graticule.color} opacity={colors.graticule.opacity} />}
+      {stage >= 2 && <BorderLines color={colors.border} />}
+      {stage >= 3 && <ShieldWall color={colors.accent} />}
     </>
   );
 });
@@ -378,6 +447,17 @@ export default function GlobeView() {
   const [markers] = useState(() => new MarkerRegistry());
   const [pulses] = useState(() => new MarkerRegistry());
 
+  // Keep the boot overlay up until the first frame is drawn (see `useWarmStart`).
+  const gate = useContext(ViewReadyGateContext);
+  const releaseRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (gate === null) return;
+    const release = gate.hold();
+    releaseRef.current = release;
+    return release;
+  }, [gate]);
+  const markDrawn = useCallback(() => releaseRef.current?.(), []);
+
   // The canvas never re-renders for pointer moves; only the tooltip does.
   const canvas = useMemo(
     () => (
@@ -386,14 +466,15 @@ export default function GlobeView() {
         camera={{ position: [0, 0, CAMERA_DISTANCE], fov: DEFAULT_FOV_DEG, near: 0.1, far: 100 }}
         // A click on empty space (no globe under the cursor, no drag) clears the selection.
         onPointerMissed={() => appStore.select(null)}
+        onCreated={disableShaderErrorChecks}
       >
-        <Globe onPointer={setPointer} />
+        <Globe onPointer={setPointer} onDrawn={markDrawn} />
         {/* After Globe, so its frame callback sees the camera after controls and focus moved it. */}
         <MarkerProjector registry={markers} />
         <PulseProjector registry={pulses} />
       </Canvas>
     ),
-    [markers, pulses],
+    [markers, pulses, markDrawn],
   );
 
   return (

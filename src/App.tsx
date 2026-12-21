@@ -12,9 +12,68 @@ import LoadingState from "./ui/LoadingState.tsx";
 
 // three.js is ~250 KB gzip: keep the globe in its own lazily loaded chunk. The map is its own
 // chunk too, so a visitor only downloads the renderer they look at.
-const GlobeView = lazy(() => import("./views/globe/GlobeView.tsx"));
-const MapView = lazy(() => import("./views/map/MapView.tsx"));
+const loadGlobeView = () => import("./views/globe/GlobeView.tsx");
+const loadMapView = () => import("./views/map/MapView.tsx");
+const GlobeView = lazy(loadGlobeView);
+const MapView = lazy(loadMapView);
 const VIEW_COMPONENTS: Record<View, typeof GlobeView | typeof MapView> = { globe: GlobeView, map: MapView };
+
+/**
+ * Starts downloading the chunk of the view the URL asks for (`?view=`, else the globe), so it
+ * loads in parallel with the planet data instead of after it. `lazy()` later reuses the same
+ * module request. A failed download is ignored here: the view's Suspense load reports it.
+ */
+function preloadInitialView(): void {
+  const view = new URLSearchParams(window.location.search).get("view");
+  const load = view === "map" ? loadMapView : loadGlobeView;
+  load().catch(() => undefined);
+}
+
+/**
+ * Lets a view keep the boot overlay up after it has mounted, until it has drawn its first
+ * frame (the globe compiles its shaders and paints its texture over several tasks first).
+ * `hold()` returns the matching release; the overlay leaves once the view has mounted and
+ * every hold is released.
+ */
+export interface ViewReadyGate {
+  hold(): () => void;
+}
+
+export const ViewReadyGateContext = createContext<ViewReadyGate | null>(null);
+
+class ReadyGate implements ViewReadyGate {
+  private holds = 0;
+  private mounted = false;
+  private readonly onReady: () => void;
+
+  constructor(onReady: () => void) {
+    this.onReady = onReady;
+  }
+
+  hold(): () => void {
+    this.holds += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.holds -= 1;
+      this.check();
+    };
+  }
+
+  markMounted(): void {
+    this.mounted = true;
+    this.check();
+  }
+
+  // Checked again a microtask later: StrictMode releases and re-takes a hold in one go.
+  private check(): void {
+    if (!this.mounted || this.holds > 0) return;
+    queueMicrotask(() => {
+      if (this.mounted && this.holds === 0) this.onReady();
+    });
+  }
+}
 
 /** AESTHETICS §6: the view toggle crossfades over 250 ms (the `duration-250` class below). */
 export const VIEW_CROSSFADE_MS = 250;
@@ -37,9 +96,25 @@ type LoadState =
   | { status: "ready"; data: PlanetData }
   | { status: "error"; kind: PlanetLoadErrorKind };
 
-/** Mounted next to the view inside its Suspense boundary: fires once the view chunk has rendered. */
-function OnMounted({ onMounted }: { onMounted: () => void }) {
-  useEffect(onMounted, [onMounted]);
+/**
+ * One view layer: the view plus a sibling that tells the gate once the view chunk has rendered.
+ * `onMounted` fires when that has happened and the view released every hold on the gate.
+ */
+function ViewLayer({ Component, onMounted }: { Component: (typeof VIEW_COMPONENTS)[View]; onMounted: () => void }) {
+  const [gate] = useState(() => new ReadyGate(onMounted));
+  return (
+    <ViewReadyGateContext value={gate}>
+      <Suspense fallback={null}>
+        <Component />
+        <OnMounted gate={gate} />
+      </Suspense>
+    </ViewReadyGateContext>
+  );
+}
+
+/** Mounted after the view inside its Suspense boundary, so its effect runs once the view chunk has rendered. */
+function OnMounted({ gate }: { gate: ReadyGate }) {
+  useEffect(() => gate.markMounted(), [gate]);
   return null;
 }
 
@@ -85,10 +160,7 @@ function ViewStage({ onMounted }: { onMounted: () => void }) {
           outgoing ? "pointer-events-none opacity-0" : "opacity-100 starting:opacity-0"
         }`}
       >
-        <Suspense fallback={null}>
-          <Component />
-          <OnMounted onMounted={onMounted} />
-        </Suspense>
+        <ViewLayer Component={Component} onMounted={onMounted} />
       </div>
     );
   });
@@ -101,6 +173,8 @@ export default function App() {
   const [viewReady, setViewReady] = useState(false);
   // One request per attempt, even when StrictMode runs the effect twice.
   const pending = useRef<{ attempt: number; promise: Promise<PlanetData> } | null>(null);
+
+  useEffect(preloadInitialView, []);
 
   useEffect(() => {
     if (pending.current?.attempt !== attempt) {

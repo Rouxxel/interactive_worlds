@@ -9,7 +9,7 @@ import type { MeshBasicMaterial } from "three";
 import { usePlanetData } from "../../App.tsx";
 import type { PlanetData } from "../../data/schema.ts";
 import { uvToLonLat } from "../../geo/coords.ts";
-import { paintFillTexture, textureProjection } from "../../geo/fillTexture.ts";
+import { fillTextureSteps, textureProjection } from "../../geo/fillTexture.ts";
 import type { FillPalette } from "../../geo/fillTexture.ts";
 import { pickDomain } from "../../geo/pick.ts";
 import { appStore, useAppState } from "../../state/store.ts";
@@ -24,6 +24,12 @@ const FALLBACK_TEXTURE_SIZE = { width: 2048, height: 1024 } as const;
 const OVERLAY_SIZE = { width: 2048, height: 1024 } as const;
 /** Just above the base sphere and below the borders (1.002). */
 const OVERLAY_RADIUS = 1.001;
+
+/**
+ * Longest stretch of texture painting per task, in ms. Lighthouse's mobile run slows the CPU
+ * 4×, so this stays under its 50 ms long-task line even when one step overruns it a little.
+ */
+const PAINT_SLICE_MS = 8;
 
 /** Sphere tessellation: enough segments that the silhouette stays round at the closest zoom. */
 const WIDTH_SEGMENTS = 128;
@@ -66,6 +72,41 @@ interface PlanetMeshProps {
   highlight: HighlightPalette;
   /** Cursor position (client px) while a mouse or pen hovers the globe, `null` when it leaves. */
   onPointer?: (position: { x: number; y: number } | null) => void;
+  /** Called once the fill texture is fully painted (it is painted over several tasks). */
+  onTextureReady?: () => void;
+}
+
+/**
+ * Runs `steps` in order, as many per task as fit in `sliceMs`, yielding to the browser between
+ * tasks; calls `onDone` after the last one. Returns a function that cancels the remaining steps.
+ */
+export function runInSlices(steps: readonly (() => void)[], onDone: () => void, sliceMs = PAINT_SLICE_MS): () => void {
+  let index = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const run = () => {
+    const deadline = performance.now() + sliceMs;
+    do {
+      const step = steps[index];
+      if (step === undefined) break;
+      step();
+      index += 1;
+    } while (performance.now() < deadline);
+    if (index < steps.length) timer = setTimeout(run, 0);
+    else onDone();
+  };
+  timer = setTimeout(run, 0);
+  return () => clearTimeout(timer);
+}
+
+interface FillTexture {
+  ctx: CanvasRenderingContext2D;
+  map: CanvasTexture;
+  size: { width: number; height: number };
+}
+
+/** Flags the fill texture for upload once its paint finished (module-level: it mutates the texture). */
+function markTextureDirty(texture: FillTexture): void {
+  texture.map.needsUpdate = true;
 }
 
 const selectSelectedId = (state: AppState) => state.selectedId;
@@ -217,10 +258,10 @@ function setCursor(element: HTMLElement, cursor: string): void {
 /**
  * The unit sphere wearing the planet's fill texture (ARCHITECTURE.md §2), plus two transparent
  * highlight spheres just above it (hover, fading over 120 ms, under selection). The base
- * texture is painted once; hover and selection only repaint their overlay. Pointer input
+ * texture is painted once (spread over short tasks); hover and selection only repaint their overlay. Pointer input
  * raycasts the base sphere: UV → lon/lat → `pickDomain`.
  */
-export function PlanetMesh({ palette, highlight, onPointer }: PlanetMeshProps) {
+export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: PlanetMeshProps) {
   const data = usePlanetData();
   const gl = useThree((state) => state.gl);
   const camera = useThree((state) => state.camera);
@@ -228,20 +269,28 @@ export function PlanetMesh({ palette, highlight, onPointer }: PlanetMeshProps) {
   const selectedId = useAppState(selectSelectedId);
   const hoveredId = useAppState(selectHoveredId);
 
-  const texture = useMemo(() => {
+  // The canvas is created blank here; the effect below paints it over several short tasks.
+  const fill = useMemo((): FillTexture => {
     const size = gl.capabilities.maxTextureSize >= TEXTURE_SIZE.width ? TEXTURE_SIZE : FALLBACK_TEXTURE_SIZE;
     const canvas = document.createElement("canvas");
     canvas.width = size.width;
     canvas.height = size.height;
     const ctx = canvas.getContext("2d");
     if (ctx === null) throw new Error("2D canvas context unavailable for the globe texture");
-    paintFillTexture(ctx, data, { ...size, palette });
-
     const map = new CanvasTexture(canvas);
     map.colorSpace = SRGBColorSpace;
     map.anisotropy = gl.capabilities.getMaxAnisotropy();
-    return map;
-  }, [data, gl, palette]);
+    return { ctx, map, size };
+  }, [gl]);
+  const texture = fill.map;
+
+  useEffect(() => {
+    const steps = fillTextureSteps(fill.ctx, data, { ...fill.size, palette });
+    return runInSlices(steps, () => {
+      markTextureDirty(fill);
+      onTextureReady?.();
+    });
+  }, [fill, data, palette, onTextureReady]);
 
   const selectionOverlay = useMemo(() => createOverlay(gl.capabilities.getMaxAnisotropy(), "selection"), [gl]);
   const hoverOverlay = useMemo(() => createOverlay(gl.capabilities.getMaxAnisotropy(), "hover"), [gl]);
