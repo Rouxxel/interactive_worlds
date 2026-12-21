@@ -15,7 +15,7 @@
 
 /* `static` emits every token as a variable, so canvas/SVG code can read them at runtime. */
 @theme static {
-  /* §2 Colour palette: black, grey, white and red only. Default Tailwind hues are removed. */
+  /* §2 Colour palette: the chrome is black, grey, white and red only; domain fills are vivid. Default Tailwind hues are removed. */
   --color-*: initial;
   --color-bg: #0a0a0a;
   --color-surface: #141414;
@@ -34,14 +34,19 @@
   --color-ring: #e10600;
   --color-water: #050505;
   --color-graticule: #ffffff14;
-  --color-domain-1: #2b2b2b;
-  --color-domain-2: #353535;
-  --color-domain-3: #404040;
-  --color-domain-4: #4a4a4a;
-  --color-domain-5: #555555;
-  --color-domain-6: #606060;
-  --color-domain-7: #6b6b6b;
-  --color-domain-8: #767676;
+  /* Domain fills (§2): vivid multi-hue palette; no hue within ±25° of accent (337°–27°). */
+  --color-domain-1: #2b9440; /* green */
+  --color-domain-2: #0e9470; /* emerald */
+  --color-domain-3: #0e8f8f; /* teal */
+  --color-domain-4: #1890b4; /* cyan */
+  --color-domain-5: #2b7bd4; /* azure */
+  --color-domain-6: #3f57d6; /* blue */
+  --color-domain-7: #6447c9; /* indigo */
+  --color-domain-8: #8b3fc4; /* violet */
+  --color-domain-9: #b13bb3; /* purple */
+  --color-domain-10: #d2428f; /* magenta */
+  --color-domain-11: #bd7a12; /* amber */
+  --color-domain-12: #7f9119; /* olive */
   --color-domain-border: #d9d9d9;
   --color-unclaimed: #1a1a1a;
   --color-unclaimed-hatch: #2e2e2e;
