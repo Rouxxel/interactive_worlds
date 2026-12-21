@@ -12,7 +12,7 @@
         "Polar",
         "Northern Rim"
       ],
-      "color": "#2b2b2b",
+      "color": "#2b9440",
       "center": {
         "lat": 76,
         "lon": 0
@@ -29,7 +29,7 @@
         "Polar",
         "Northern Rim"
       ],
-      "color": "#4a4a4a",
+      "color": "#0e8f8f",
       "center": {
         "lat": 66.13,
         "lon": 31.6
@@ -48,7 +48,7 @@
         "Edge-split",
         "Mutant"
       ],
-      "color": "#6b6b6b",
+      "color": "#b13bb3",
       "center": {
         "lat": 0.49,
         "lon": -159.55
@@ -65,7 +65,7 @@
         "Desert",
         "Ancient"
       ],
-      "color": "#353535",
+      "color": "#7f9119",
       "center": {
         "lat": 39.13,
         "lon": -136.05
@@ -83,7 +83,7 @@
         "Technology",
         "Industrial"
       ],
-      "color": "#555555",
+      "color": "#2b7bd4",
       "center": {
         "lat": -2.48,
         "lon": -129
@@ -100,7 +100,7 @@
         "Valley",
         "Western Interior"
       ],
-      "color": "#767676",
+      "color": "#bd7a12",
       "center": {
         "lat": 21.61,
         "lon": -123.38
@@ -118,7 +118,7 @@
         "Island",
         "Tiny"
       ],
-      "color": "#404040",
+      "color": "#b13bb3",
       "center": {
         "lat": 37.84,
         "lon": -108.54
@@ -137,7 +137,7 @@
         "Authoritarian",
         "Western Interior"
       ],
-      "color": "#606060",
+      "color": "#b13bb3",
       "center": {
         "lat": 5.22,
         "lon": -105.56
@@ -156,7 +156,7 @@
         "Monarchy",
         "Renaissance"
       ],
-      "color": "#2b2b2b",
+      "color": "#0e9470",
       "center": {
         "lat": 23.44,
         "lon": -86.58
@@ -173,7 +173,7 @@
         "Fantasy",
         "Wilderness"
       ],
-      "color": "#4a4a4a",
+      "color": "#1890b4",
       "center": {
         "lat": -18,
         "lon": -64.15
@@ -191,7 +191,7 @@
         "Martial Arts",
         "Mystic"
       ],
-      "color": "#6b6b6b",
+      "color": "#6447c9",
       "center": {
         "lat": 5.06,
         "lon": -88.27
@@ -208,7 +208,7 @@
         "City-state",
         "Central North"
       ],
-      "color": "#353535",
+      "color": "#d2428f",
       "center": {
         "lat": 17.81,
         "lon": -55.25
@@ -225,7 +225,7 @@
         "Alien",
         "Central"
       ],
-      "color": "#555555",
+      "color": "#7f9119",
       "center": {
         "lat": -21.51,
         "lon": -29.06
@@ -242,7 +242,7 @@
         "Fortress",
         "Northern Coast"
       ],
-      "color": "#767676",
+      "color": "#2b9440",
       "center": {
         "lat": 26.91,
         "lon": -31.75
@@ -259,7 +259,7 @@
         "Legendary",
         "Knights"
       ],
-      "color": "#2b2b2b",
+      "color": "#8b3fc4",
       "center": {
         "lat": -0.33,
         "lon": -30.6
@@ -276,7 +276,7 @@
         "Heroes",
         "Southern Interior"
       ],
-      "color": "#353535",
+      "color": "#bd7a12",
       "center": {
         "lat": -31.71,
         "lon": -47.68
@@ -293,7 +293,7 @@
         "Tiny",
         "Southern Interior"
       ],
-      "color": "#404040",
+      "color": "#0e9470",
       "center": {
         "lat": -41.86,
         "lon": -51.36
@@ -311,7 +311,7 @@
         "Mystic",
         "Tiny"
       ],
-      "color": "#4a4a4a",
+      "color": "#7f9119",
       "center": {
         "lat": 25.05,
         "lon": -21.65
@@ -330,7 +330,7 @@
         "Capital",
         "Central"
       ],
-      "color": "#555555",
+      "color": "#d2428f",
       "center": {
         "lat": 9.57,
         "lon": 3.68
@@ -347,7 +347,7 @@
         "Urban",
         "Tiny"
       ],
-      "color": "#606060",
+      "color": "#bd7a12",
       "center": {
         "lat": 10.44,
         "lon": -11.76
@@ -371,7 +371,7 @@
         "Urban",
         "Central"
       ],
-      "color": "#6b6b6b",
+      "color": "#2b7bd4",
       "center": {
         "lat": -7.64,
         "lon": -9.31
@@ -388,7 +388,7 @@
         "Conflict",
         "Southern Interior"
       ],
-      "color": "#767676",
+      "color": "#2b9440",
       "center": {
         "lat": -28.05,
         "lon": 16.09
@@ -405,7 +405,7 @@
         "Urban",
         "Comedic"
       ],
-      "color": "#2b2b2b",
+      "color": "#d2428f",
       "center": {
         "lat": -42.63,
         "lon": -37.43
@@ -422,7 +422,7 @@
         "Martial",
         "Southern Coast"
       ],
-      "color": "#353535",
+      "color": "#bd7a12",
       "center": {
         "lat": -47.48,
         "lon": -26.03
@@ -439,7 +439,7 @@
         "Volcanic",
         "Southern Coast"
       ],
-      "color": "#404040",
+      "color": "#3f57d6",
       "center": {
         "lat": -49.65,
         "lon": 0.02
@@ -456,7 +456,7 @@
         "Authoritarian",
         "Militant"
       ],
-      "color": "#4a4a4a",
+      "color": "#bd7a12",
       "center": {
         "lat": -42.01,
         "lon": 36.93
@@ -474,7 +474,7 @@
         "Futuristic",
         "Technology"
       ],
-      "color": "#555555",
+      "color": "#1890b4",
       "center": {
         "lat": 1.54,
         "lon": 78.26
@@ -491,7 +491,7 @@
         "Alien",
         "Tiny"
       ],
-      "color": "#606060",
+      "color": "#d2428f",
       "center": {
         "lat": -45.17,
         "lon": 52.41
@@ -511,7 +511,7 @@
         "Mutant",
         "Monarchy"
       ],
-      "color": "#404040",
+      "color": "#3f57d6",
       "center": {
         "lat": 14.96,
         "lon": 46.42
@@ -529,7 +529,7 @@
         "Dystopian",
         "Machine"
       ],
-      "color": "#606060",
+      "color": "#7f9119",
       "center": {
         "lat": 31.36,
         "lon": 89.21
@@ -547,7 +547,7 @@
         "Wasteland",
         "Eastern Interior"
       ],
-      "color": "#767676",
+      "color": "#bd7a12",
       "center": {
         "lat": -9.45,
         "lon": 124.54
@@ -564,7 +564,7 @@
         "Mutant",
         "Northern Coast"
       ],
-      "color": "#2b2b2b",
+      "color": "#2b9440",
       "center": {
         "lat": 28.83,
         "lon": 119.4
@@ -581,7 +581,7 @@
         "Mutant",
         "Small Domain"
       ],
-      "color": "#353535",
+      "color": "#6447c9",
       "center": {
         "lat": 21.13,
         "lon": 145.64
@@ -598,7 +598,7 @@
         "Violent",
         "Northern Interior"
       ],
-      "color": "#6b6b6b",
+      "color": "#b13bb3",
       "center": {
         "lat": 29.53,
         "lon": 57.78
@@ -616,7 +616,7 @@
         "Heroes",
         "Southern Coast"
       ],
-      "color": "#404040",
+      "color": "#2b7bd4",
       "center": {
         "lat": -56.44,
         "lon": 95.88
@@ -634,7 +634,7 @@
         "Genetic Experiments",
         "Eastern Interior"
       ],
-      "color": "#4a4a4a",
+      "color": "#8b3fc4",
       "center": {
         "lat": -31.77,
         "lon": 87.05
@@ -651,7 +651,7 @@
         "Edge-split",
         "Demonic"
       ],
-      "color": "#555555",
+      "color": "#0e9470",
       "center": {
         "lat": -53.92,
         "lon": 140.94
@@ -669,7 +669,7 @@
         "Undead",
         "Beyond the Shield"
       ],
-      "color": "#606060",
+      "color": "#7f9119",
       "center": {
         "lat": -79,
         "lon": 127.38
@@ -686,7 +686,7 @@
         "Beyond the Shield",
         "Southern Rim"
       ],
-      "color": "#6b6b6b",
+      "color": "#bd7a12",
       "center": {
         "lat": -78.25,
         "lon": -83.67
@@ -703,7 +703,7 @@
         "Alien",
         "Beyond the Shield"
       ],
-      "color": "#767676",
+      "color": "#d2428f",
       "center": {
         "lat": -73.5,
         "lon": 12.61

@@ -17,10 +17,39 @@ const WALL_CENTER_TOLERANCE_DEG = 1;
 const OVERLAP_TEST_TIMEOUT_MS = 60_000; // grid sampling grows with the pack (about 5 s for 14 domains)
 const SUMMARY_WORDS = { min: 40, max: 120 };
 const LEGEND_SIZE = 41;
-const NEIGHBOUR_DISTANCE_DEG = 0.2; // borders this close count as shared for the tone rule
+const NEIGHBOUR_DISTANCE_DEG = 0.2; // borders this close count as shared for the colour rule
+/** AESTHETICS.md §2 red band: no domain fill within this many degrees of hue of `accent`. */
+const RED_BAND_DEG = 25;
 /** PRD §2 tiny domains: exactly these carry `tiny: true`. */
 const TINY_IDS = ["spider-island", "marville", "the-eye-of-agamotto", "manhattan", "hala-field"];
 const DEG = Math.PI / 180;
+
+/**
+ * The `domain-1…12` fill tokens of src/index.css (AESTHETICS.md §2), in token order. Kept as a
+ * literal because Vitest stubs every CSS import (even `?raw`) to "": change both together.
+ */
+const DOMAIN_PALETTE = [
+  "#2b9440", "#0e9470", "#0e8f8f", "#1890b4", "#2b7bd4", "#3f57d6",
+  "#6447c9", "#8b3fc4", "#b13bb3", "#d2428f", "#bd7a12", "#7f9119",
+];
+/** The `accent` token: selection, the selection pulse and The Shield. */
+const ACCENT = "#e10600";
+
+/** HSL hue (degrees, 0–360) of a `#rrggbb` colour; greys report 0. */
+function hueOf(hex: string): number {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const max = Math.max(r, g, b);
+  const delta = max - Math.min(r, g, b);
+  if (delta === 0) return 0;
+  const sector = max === r ? ((g - b) / delta + 6) % 6 : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
+  return sector * 60;
+}
+
+/** Shortest distance between two hues on the colour wheel. */
+function hueDistance(a: number, b: number): number {
+  const d = Math.abs(a - b) % 360;
+  return Math.min(d, 360 - d);
+}
 
 /** PRD §2 legend slugs, indexed by `legendNumber - 1`. */
 const PRD_SLUGS = [
@@ -274,6 +303,34 @@ describe("Battleworld data pack: lore fields", () => {
     for (const domain of domains) {
       expect(["unverified", "verified"], domain.id).toContain(domain.loreStatus);
     }
+  });
+});
+
+describe("Battleworld data pack: colours (AESTHETICS.md §2)", () => {
+  const regions = domains.filter((d) => d.kind === "region");
+
+  it("defines a palette of at least 12 domain tokens, none of them in the red band", () => {
+    expect(DOMAIN_PALETTE.length).toBeGreaterThanOrEqual(12);
+    expect(new Set(DOMAIN_PALETTE).size).toBe(DOMAIN_PALETTE.length);
+    for (const token of DOMAIN_PALETTE) {
+      expect(hueDistance(hueOf(token), hueOf(ACCENT)), token).toBeGreaterThan(RED_BAND_DEG);
+    }
+  });
+
+  it("colours every region with a domain palette token", () => {
+    for (const domain of regions) expect(DOMAIN_PALETTE, domain.id).toContain(domain.color.toLowerCase());
+  });
+
+  it(`never fills a region with a hue within ${RED_BAND_DEG}° of the accent (red stays exclusive)`, () => {
+    for (const domain of regions) {
+      expect(hueDistance(hueOf(domain.color), hueOf(ACCENT)), domain.id).toBeGreaterThan(RED_BAND_DEG);
+    }
+  });
+
+  it("draws the wall in the accent colour", () => {
+    const walls = domains.filter((d) => d.kind === "wall");
+    expect(walls.map((d) => d.id)).toEqual(["the-shield"]);
+    for (const wall of walls) expect(wall.color.toLowerCase(), wall.id).toBe(ACCENT);
   });
 });
 
