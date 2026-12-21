@@ -37,4 +37,13 @@ All commands run from the repo root. On this Windows machine under Git Bash, cal
 - **E2E:** `npm run test:e2e` (= `playwright test`; starts `vite preview --port 4197 --strictPort` itself). First run on a machine: `npx playwright install chromium`.
 - **Data trace (authoring, local only):** `npm run trace -- [--world <slug>] calibrate` and `npm run trace -- [--world <slug>] extract <id|--all> [--out <path>]` (`--world` defaults to `battleworld`). Requires `documentation/references/<slug>.(jpeg|jpg|png)` on disk; per-world inputs live in `tools/trace/worlds/<slug>/`.
 - **Lighthouse (on demand):** `npx lhci autorun --collect.url=<deployed-url>`
-- **CI (GitHub Actions, every PR and push to `main`):** `npm ci` → `npm run lint` → `npm run typecheck` → `npm test` → `npm run build` → `npx playwright install --with-deps chromium` → `npm run test:e2e`
+- **CI (GitHub Actions, every PR and push to `main`):** three jobs, detailed in §3. The single required status is still `ci`.
+
+## 3. CI Layout
+CI runs on every PR and push to `main`. The branch rules and the factory hub watch one status, `ci`, which is an aggregate job rather than a test runner.
+
+- **`checks`** is the fast gate for everything except e2e: `npm ci` → `npm run lint` → `npm run typecheck` → `npm test` → `npm run build` (including the bundle-size budgets). It uploads `dist/` as a short-lived artifact so the application is built exactly once per run.
+- **`e2e`** is a matrix of 4 shards with `fail-fast: false`. Each shard installs dependencies, downloads the same `dist/` artifact, sets `E2E_PREBUILT=1`, caches Chromium under a key containing the exact `@playwright/test` version, and runs `npx playwright test --shard=<N>/4`. A failed shard uploads its own HTML report artifact.
+- **`ci`** `needs: [checks, e2e]` and runs with `if: always()`. It succeeds only when both upstream jobs succeed, so one failing shard turns the required status red even while the other shards continue to completion.
+
+Local e2e runs are unchanged: `E2E_PREBUILT` is unset, so `npm run test:e2e` still builds before starting `vite preview`. Every e2e test still runs on every PR; sharding changes only which runner executes each test, never whether it runs.

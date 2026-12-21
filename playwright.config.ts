@@ -25,7 +25,10 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `npm run build && npx vite preview --port ${PORT} --strictPort`,
+    // CI e2e shards set E2E_PREBUILT=1 and serve the dist/ artifact from the `checks` job.
+    command: process.env.E2E_PREBUILT
+      ? `npx vite preview --port ${PORT} --strictPort`
+      : `npm run build && npx vite preview --port ${PORT} --strictPort`,
     url: BASE_URL,
     reuseExistingServer: !process.env.CI,
     timeout: 180_000,
