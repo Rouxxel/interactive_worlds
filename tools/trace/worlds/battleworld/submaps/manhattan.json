@@ -21,7 +21,7 @@
   "masks": [
     { "note": "label c over Manhattan Earth-1610", "polygon": [[263, 1661], [293, 1661], [293, 1692], [263, 1692]] },
     { "note": "label b over Manhattan Earth-616", "polygon": [[412, 1701], [443, 1701], [443, 1733], [412, 1733]] },
-    { "note": "arrow and label a pointing at New Attilan", "polygon": [[411, 1751], [583, 1751], [583, 1767], [617, 1767], [617, 1780], [583, 1780], [583, 1769], [431, 1769], [411, 1780]] },
-    { "note": "arrow and label d pointing at Monster Metropolis", "polygon": [[437, 1933], [453, 1933], [538, 1971], [565, 1963], [575, 1999], [545, 2003], [528, 1989], [445, 1955]] }
+    { "note": "exterior arrow shaft and label a pointing at New Attilan", "polygon": [[550, 1751], [583, 1751], [583, 1767], [617, 1767], [617, 1780], [583, 1780], [583, 1769], [550, 1769]] },
+    { "note": "label d pointing at Monster Metropolis", "polygon": [[538, 1971], [565, 1963], [575, 1999], [545, 2003]] }
   ]
 }
