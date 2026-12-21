@@ -186,6 +186,9 @@ describe("map vs the floating header (F-06)", () => {
     { width: 1280, height: 720 },
     { width: 1440, height: 760 },
     { width: 1024, height: 600 },
+    // The user's window in the F-06 report, and another short one: height-limited fits.
+    { width: 1024, height: 441 },
+    { width: 1280, height: 500 },
   ];
 
   /**
