@@ -1,14 +1,15 @@
 import { createContext, lazy, startTransition, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { loadPlanet, PlanetLoadError, type PlanetLoadErrorKind } from "./data/loadPlanet.ts";
-import type { PlanetData } from "./data/schema.ts";
+import { loadWorld, PlanetLoadError, type PlanetLoadErrorKind } from "./data/loadPlanet.ts";
+import type { PlanetData, WorldData } from "./data/schema.ts";
 import { appStore, useAppState } from "./state/store.ts";
 import type { AppState, View } from "./state/store.ts";
-import { startUrlSync } from "./state/urlSync.ts";
+import { resolveWorld, startUrlSync } from "./state/urlSync.ts";
 import DomainList from "./ui/DomainList.tsx";
 import ErrorState from "./ui/ErrorState.tsx";
 import Header from "./ui/Header.tsx";
 import Inspector from "./ui/Inspector.tsx";
 import LoadingState from "./ui/LoadingState.tsx";
+import { WorldManifestContext } from "./worlds/WorldContext.ts";
 
 // three.js is ~250 KB gzip: keep the globe in its own lazily loaded chunk. The map is its own
 // chunk too, so a visitor only downloads the renderer they look at.
@@ -20,7 +21,8 @@ const VIEW_COMPONENTS: Record<View, typeof GlobeView | typeof MapView> = { globe
 
 /**
  * Starts downloading the chunk of the view the URL asks for (`?view=`, else the globe), so it
- * loads in parallel with the planet data instead of after it. `lazy()` later reuses the same
+ * loads in parallel with the planet data instead of after it. The world's `defaultView` is not
+ * known yet (it arrives with the manifest); a wrong guess only costs an early chunk download. `lazy()` later reuses the same
  * module request. A failed download is ignored here: the view's Suspense load reports it.
  */
 function preloadInitialView(): void {
@@ -93,7 +95,7 @@ export function usePlanetData(): PlanetData {
 
 type LoadState =
   | { status: "loading" }
-  | { status: "ready"; data: PlanetData }
+  | { status: "ready"; data: WorldData }
   | { status: "error"; kind: PlanetLoadErrorKind };
 
 /**
@@ -166,19 +168,25 @@ function ViewStage({ onMounted }: { onMounted: () => void }) {
   });
 }
 
-/** Layout shell: loads the planet, then the view fills the viewport on `bg`; the chrome floats over it. */
+/**
+ * Layout shell: resolves the world from `?world=` (unknown slugs fall back to the default), loads
+ * it, then the view fills the viewport on `bg`; the chrome floats over it. The manifest is provided through
+ * `WorldManifestContext`, so no component names a world itself.
+ */
 export default function App() {
+  // Resolved once; switching worlds (F-19) will change it.
+  const [world] = useState(resolveWorld);
   const [attempt, setAttempt] = useState(0);
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
   const [viewReady, setViewReady] = useState(false);
   // One request per attempt, even when StrictMode runs the effect twice.
-  const pending = useRef<{ attempt: number; promise: Promise<PlanetData> } | null>(null);
+  const pending = useRef<{ attempt: number; promise: Promise<WorldData> } | null>(null);
 
   useEffect(preloadInitialView, []);
 
   useEffect(() => {
     if (pending.current?.attempt !== attempt) {
-      pending.current = { attempt, promise: loadPlanet("battleworld") };
+      pending.current = { attempt, promise: loadWorld(world) };
     }
     let cancelled = false;
     pending.current.promise.then(
@@ -193,15 +201,16 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [attempt]);
+  }, [attempt, world]);
 
   const data = load.status === "ready" ? load.data : null;
+  const manifest = data?.manifest ?? null;
 
   // The URL is authoritative at startup, so sync starts right after the load, before anything else sets state.
   useEffect(() => {
     if (data === null) return;
-    return startUrlSync(appStore, new Set(data.byId.keys()));
-  }, [data]);
+    return startUrlSync(appStore, new Set(data.byId.keys()), { world, defaultView: data.manifest.defaultView });
+  }, [data, world]);
 
   const retry = useCallback(() => {
     setLoad({ status: "loading" });
@@ -212,37 +221,39 @@ export default function App() {
   const markViewReady = useCallback(() => startTransition(() => setViewReady(true)), []);
 
   return (
-    <div className="relative h-dvh w-full overflow-hidden bg-bg text-text">
-      <main className="absolute inset-0" aria-label="Battleworld view">
-        {data !== null && (
+    <WorldManifestContext value={manifest}>
+      <div className="relative h-dvh w-full overflow-hidden bg-bg text-text">
+        <main className="absolute inset-0" aria-label={manifest === null ? "World view" : `${manifest.name} view`}>
+          {data !== null && (
+            <PlanetDataContext value={data}>
+              <ViewStage onMounted={markViewReady} />
+            </PlanetDataContext>
+          )}
+          {/* One boot overlay across both waits (data, then the view chunk), so the typing never restarts. */}
+          {load.status !== "error" && !viewReady && <LoadingState domainCount={data?.domains.length ?? null} />}
+          {load.status === "error" && <ErrorState kind={load.kind} onRetry={retry} />}
+        </main>
+        <div className="absolute inset-x-0 top-0 z-10">
           <PlanetDataContext value={data}>
-            <ViewStage onMounted={markViewReady} />
-          </PlanetDataContext>
-        )}
-        {/* One boot overlay across both waits (data, then the view chunk), so the typing never restarts. */}
-        {load.status !== "error" && !viewReady && <LoadingState domainCount={data?.domains.length ?? null} />}
-        {load.status === "error" && <ErrorState kind={load.kind} onRetry={retry} />}
-      </main>
-      <div className="absolute inset-x-0 top-0 z-10">
-        <PlanetDataContext value={data}>
-          <Header />
-        </PlanetDataContext>
-      </div>
-      {/* Outside the view's Suspense boundary (it never waits for three.js), but only once the boot overlay is gone. */}
-      {/* Left panel under the header, below the header's z-10 (its narrow search results drop over it)
-          and the inspector's z-20; mounted with the inspector once the boot overlay is gone. */}
-      {data !== null && viewReady && (
-        <div className="absolute top-header left-0 z-[5]">
-          <PlanetDataContext value={data}>
-            <DomainList />
+            <Header />
           </PlanetDataContext>
         </div>
-      )}
-      {data !== null && viewReady && (
-        <PlanetDataContext value={data}>
-          <Inspector />
-        </PlanetDataContext>
-      )}
-    </div>
+        {/* Outside the view's Suspense boundary (it never waits for three.js), but only once the boot overlay is gone. */}
+        {/* Left panel under the header, below the header's z-10 (its narrow search results drop over it)
+            and the inspector's z-20; mounted with the inspector once the boot overlay is gone. */}
+        {data !== null && viewReady && (
+          <div className="absolute top-header left-0 z-[5]">
+            <PlanetDataContext value={data}>
+              <DomainList />
+            </PlanetDataContext>
+          </div>
+        )}
+        {data !== null && viewReady && (
+          <PlanetDataContext value={data}>
+            <Inspector />
+          </PlanetDataContext>
+        )}
+      </div>
+    </WorldManifestContext>
   );
 }

@@ -1,17 +1,18 @@
 import type { PlanetLoadErrorKind } from "../data/loadPlanet.ts";
 
+// No world name here: a failed load has no manifest to name the world from (ARCHITECTURE.md §5.4).
 const MESSAGES: Record<PlanetLoadErrorKind, { title: string; body: string }> = {
   network: {
     title: "SIGNAL LOST",
-    body: "The Battleworld data could not be downloaded. Check your connection and try again.",
+    body: "The world data could not be downloaded. Check your connection and try again.",
   },
   parse: {
     title: "CORRUPTED TRANSMISSION",
-    body: "The Battleworld data arrived but could not be read.",
+    body: "The world data arrived but could not be read.",
   },
   schema: {
     title: "DATA CONTRACT VIOLATION",
-    body: "The Battleworld data does not match the expected format.",
+    body: "The world data does not match the expected format.",
   },
 };
 

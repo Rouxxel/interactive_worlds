@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createStore } from "./store.ts";
-import { startUrlSync } from "./urlSync.ts";
+import type { WorldSlug } from "../worlds/registry.ts";
+import { resolveWorld, startUrlSync } from "./urlSync.ts";
 
 const VALID = new Set(["doomstadt", "limbo", "the-shield"]);
 
@@ -126,5 +127,67 @@ describe("startUrlSync", () => {
     store.setView("globe");
     expect(pushSpy).not.toHaveBeenCalled();
     expect(replaceSpy.mock.calls.length).toBeGreaterThan(0);
+  });
+  it("applies the world's defaultView when the URL has none, and never writes it", () => {
+    setUrl("?domain=limbo");
+    const store = createStore();
+    stop = startUrlSync(store, VALID, { defaultView: "map" });
+    expect(store.getSnapshot().view).toBe("map");
+    expect(replaceSpy).not.toHaveBeenCalled();
+    store.setView("globe");
+    expect(window.location.search).toBe("?domain=limbo&view=globe");
+    store.setView("map");
+    expect(window.location.search).toBe("?domain=limbo");
+  });
+
+  it("omits the default world and writes a non-default one", () => {
+    setUrl("?world=battleworld&domain=limbo");
+    stop = startUrlSync(createStore(), VALID, { world: "battleworld" });
+    expect(window.location.search).toBe("?domain=limbo");
+    stop();
+    // A second registered world is simulated: the registry lists real worlds only.
+    stop = startUrlSync(createStore(), VALID, { world: "sample" as WorldSlug });
+    expect(window.location.search).toBe("?domain=limbo&world=sample");
+  });
+});
+
+describe("resolveWorld", () => {
+  let replaceSpy: MockInstance<History["replaceState"]>;
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/");
+    replaceSpy = vi.spyOn(window.history, "replaceState");
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function at(url: string): void {
+    window.history.replaceState(null, "", url);
+    replaceSpy.mockClear();
+  }
+
+  it("returns the default world without touching a URL that has no ?world=", () => {
+    at("/?domain=limbo");
+    expect(resolveWorld()).toBe("battleworld");
+    expect(replaceSpy).not.toHaveBeenCalled();
+  });
+
+  it("selects ?world=battleworld and omits the default from the URL", () => {
+    at("/?world=battleworld&view=map#info");
+    expect(resolveWorld()).toBe("battleworld");
+    expect(window.location.search).toBe("?view=map");
+    expect(window.location.hash).toBe("#info");
+  });
+
+  it("drops an unknown slug with replaceState and falls back to the default", () => {
+    at("/?debug=1&world=nope&domain=limbo#x");
+    const pushSpy = vi.spyOn(window.history, "pushState");
+    expect(resolveWorld()).toBe("battleworld");
+    expect(window.location.search).toBe("?debug=1&domain=limbo");
+    expect(window.location.hash).toBe("#x");
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(pushSpy).not.toHaveBeenCalled();
   });
 });

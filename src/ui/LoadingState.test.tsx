@@ -1,6 +1,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { WorldManifest } from "../data/schema.ts";
+import { WorldManifestContext } from "../worlds/WorldContext.ts";
 import LoadingState, { BOOT_CHAR_MS, BOOT_LINE_ACQUIRING, bootLineDomains } from "./LoadingState.tsx";
 
 // React only enables act() warnings-free rendering when this flag is set.
@@ -63,5 +65,25 @@ describe("LoadingState", () => {
     const status = container.querySelector('[role="status"]');
     expect(status?.querySelector(".sr-only")?.textContent).toBe(`${BOOT_LINE_ACQUIRING}. DOMAINS: 41`);
     expect(status?.querySelector('[aria-hidden="true"]')).not.toBeNull();
+  });
+  it("falls back to a generic boot line, with no world name, while the manifest is unknown", () => {
+    mockReducedMotion(true);
+    act(() => root.render(<LoadingState domainCount={null} />));
+    expect(BOOT_LINE_ACQUIRING).toBe("ACQUIRING WORLD…");
+    expect(line(0)).toBe("ACQUIRING WORLD…");
+  });
+
+  it("types the manifest's bootLine once the manifest is in", () => {
+    mockReducedMotion(true);
+    const manifest = { bootLine: "ACQUIRING SAMPLE…" } as WorldManifest;
+    act(() =>
+      root.render(
+        <WorldManifestContext value={manifest}>
+          <LoadingState domainCount={4} />
+        </WorldManifestContext>,
+      ),
+    );
+    expect(line(0)).toBe("ACQUIRING SAMPLE…");
+    expect(line(1)).toBe("DOMAINS: 4");
   });
 });
