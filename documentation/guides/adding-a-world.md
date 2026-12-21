@@ -414,3 +414,152 @@ These parts are generic. If adding a world seems to need a change here, that is 
 - [ ] No file on the never-change list touched.
 - [ ] `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` and the e2e tests pass. Both views checked in the browser (Step 11).
 - [ ] PR opened with this checklist, no images staged, CI green (Step 12).
+
+---
+
+## Adding a sub-map
+
+A sub-map is a flat 2D district map for one domain, opened from the inspector. It lives entirely in `public/data/<world-slug>/submaps/<domain-id>/` and is wired through data only — no code changes needed once the data files are in place.
+
+### Prerequisites
+- The domain is already in `domains.json` with a kebab-case `id`.
+- A reference image of the domain's internal geography exists at `documentation/references/<slug>-<domain-id>.<ext>` (local only, never committed).
+
+### Step 1 — Flag the domain
+
+In `public/data/<slug>/domains.json`, add `"submap": true` to the domain entry:
+
+```json
+{ "id": "manhattan", "submap": true, … }
+```
+
+### Step 2 — Write the sub-map config (`submap.json`)
+
+Create `public/data/<slug>/submaps/<domain-id>/submap.json`:
+
+```json
+{
+  "domainId": "manhattan",
+  "name": "Manhattan",
+  "layers": [
+    { "id": "surface", "name": "SURFACE" },
+    { "id": "below",   "name": "BELOW"   }
+  ],
+  "districts": [
+    {
+      "id":          "manhattan-616",
+      "name":        "Manhattan (Earth-616)",
+      "layer":       "surface",
+      "universe":    "Earth-616",
+      "summary":     "Original summary, 40–120 words, not copied from wikis.",
+      "color":       "#2b7cb8",
+      "loreStatus":  "unverified"
+    }
+  ]
+}
+```
+
+Rules:
+- `domainId` matches the domain's `id` slug exactly.
+- `layers[0]` is the default layer; it is omitted from the URL.
+- Each district `id` is a unique kebab-case slug within the sub-map.
+- Neighbouring districts (sharing a border in the GeoJSON) must differ in `color`.
+- Nothing in the sub-map uses the `accent` red (`#e10600`).
+- `tiny: true` on districts whose bounding box is below the 44 px hit-target threshold (same rule as domains).
+- `loreStatus: "unverified"` on every new entry; flip to `"verified"` after the user reviews the content.
+
+### Step 3 — Trace the planar geometry
+
+Add a crop config at `tools/trace/worlds/<slug>/submaps/<domain-id>.json`:
+
+```json
+{
+  "crop": { "x": 1420, "y": 740, "width": 460, "height": 340 },
+  "layers": ["surface", "below"],
+  "seeds": [
+    { "id": "manhattan-616", "layer": "surface", "pixel": [220, 170], "tolerance": 20 },
+    { "id": "below",         "layer": "below",   "pixel": [220, 300], "tolerance": 20 }
+  ]
+}
+```
+
+Then run:
+
+```
+npm run trace -- extract --world <slug> --submap <domain-id> --out /tmp/<domain-id>.geojson
+```
+
+Inspect the draft in [geojson.io](https://geojson.io) next to the reference crop. Hand-correct until the polygons look right, then save to `public/data/<slug>/submaps/<domain-id>/map.geojson`.
+
+### Step 4 — Write the planar GeoJSON (`map.geojson`)
+
+The file is a GeoJSON `FeatureCollection` with planar coordinates in a 0–1000 box (y pointing down). Each feature is either a district or a layer outline:
+
+```json
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "manhattan-616",
+      "properties": { "kind": "district", "layer": "surface" },
+      "geometry": { "type": "Polygon", "coordinates": [[ [100,100],[900,100],[900,900],[100,900],[100,100] ]] }
+    },
+    {
+      "type": "Feature",
+      "id": "outline-surface",
+      "properties": { "kind": "outline", "layer": "surface" },
+      "geometry": { "type": "MultiPolygon", "coordinates": [ [ [ [100,100],[900,100],[900,900],[100,900],[100,100] ] ] ] }
+    }
+  ]
+}
+```
+
+Invariants (enforced by the integrity suite):
+- Every district `id` in `submap.json` has a matching feature with `kind: "district"`.
+- Outline feature ids follow the pattern `outline-<layer-id>`.
+- All coordinates are in `[0, 1000]`.
+- District polygons for the same layer do not overlap.
+
+### Step 5 — Run the integrity suite
+
+```
+npx vitest run src/data src/worlds
+```
+
+The existing `worldIntegrity` checks now cover your sub-map. Fix any failures before continuing.
+
+### Step 6 — Dry run with the fixture sub-map
+
+The `tests/fixtures/worlds/sample/submaps/glasswater/` fixture is a minimal working example (two layers, four districts). If you are unsure whether your sub-map is wired correctly, model it on that fixture first.
+
+### Step 7 — Verify end to end
+
+```
+npm run build && npm run test:e2e
+```
+
+The `submaps.spec.ts` suite loops over every world and every `submap: true` domain automatically, so your new sub-map is covered without editing any test file.
+
+### Candidate sub-maps (Battleworld)
+
+The following domains have detailed insets in the reference that could become sub-maps once their own reference images are available:
+
+| Domain id | Inset label | Districts |
+|---|---|---|
+| `utopolis` | 12A–C | Three sub-districts |
+| `doomstadt` | 19A–B | Upper and Lower Doomstadt |
+| `the-city` | 21A–D | Four neighbourhoods |
+| `the-warzone` | 22A–C | Three fronts |
+
+Each needs its own reference image before tracing can begin.
+
+### Sub-map checklist
+
+- [ ] `"submap": true` added to `domains.json` for the target domain (Step 1).
+- [ ] `public/data/<slug>/submaps/<domain-id>/submap.json` written with layers and districts (Step 2).
+- [ ] `tools/trace/worlds/<slug>/submaps/<domain-id>.json` written and `npm run trace -- extract … --out /tmp/…` exits 0 (Step 3).
+- [ ] `public/data/<slug>/submaps/<domain-id>/map.geojson` hand-corrected and committed (Step 4).
+- [ ] `npx vitest run src/data src/worlds` exits 0 (Step 5).
+- [ ] `npm run build && npm run test:e2e` exits 0 — the submaps suite covers your new sub-map automatically (Step 7).
+- [ ] PR opened, no reference images staged, CI green.
