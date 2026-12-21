@@ -1,10 +1,12 @@
-// The only module that fetches planet data: fetch -> parse -> validate -> rewind -> index.
+// The only module that fetches world data: fetch -> parse -> validate -> check world rules -> rewind -> index.
 import * as z from "zod/mini";
 import { rewindForD3 } from "../geo/winding";
-import { DomainsFileSchema, PlanetFeatureCollectionSchema, SLUG_PATTERN } from "./schema";
-import type { Domain, PlanetData } from "./schema";
+import { isWorldSlug, type WorldSlug } from "../worlds/registry";
+import { DomainsFileSchema, PlanetFeatureCollectionSchema, SLUG_PATTERN, WorldManifestSchema } from "./schema";
+import type { Domain, DomainsFile, PlanetData, WorldData, WorldManifest } from "./schema";
 
-export type PlanetSlug = "battleworld";
+/** Old name of `WorldSlug`, kept with the `loadPlanet` alias until F-15. */
+export type PlanetSlug = WorldSlug;
 export type PlanetLoadErrorKind = "network" | "parse" | "schema";
 
 export class PlanetLoadError extends Error {
@@ -55,22 +57,67 @@ function indexById(domains: Domain[], url: string): ReadonlyMap<string, Domain> 
   return byId;
 }
 
-/** Loads and validates `public/data/<slug>/`. Rejects with a `PlanetLoadError`. */
-export async function loadPlanet(slug: PlanetSlug): Promise<PlanetData> {
-  if (!SLUG_PATTERN.test(slug)) {
-    throw new PlanetLoadError("schema", `"${slug}" is not a valid planet slug`);
+function checkWorldRules(slug: WorldSlug, manifest: WorldManifest, file: DomainsFile, urls: { manifest: string; domains: string }): void {
+  if (manifest.slug !== slug) {
+    throw new PlanetLoadError("schema", `${urls.manifest} declares slug "${manifest.slug}", expected "${slug}"`);
+  }
+  if (file.planet !== slug) {
+    throw new PlanetLoadError("schema", `${urls.domains} declares planet "${file.planet}", expected "${slug}"`);
+  }
+  if (file.domains.length !== manifest.legendSize) {
+    throw new PlanetLoadError(
+      "schema",
+      `${urls.manifest} declares legendSize ${manifest.legendSize}, but ${urls.domains} lists ${file.domains.length} domains`,
+    );
+  }
+  const seen = new Set<number>();
+  for (const domain of file.domains) {
+    if (domain.legendNumber > manifest.legendSize) {
+      throw new PlanetLoadError(
+        "schema",
+        `${urls.domains}: "${domain.id}" has legendNumber ${domain.legendNumber}, above legendSize ${manifest.legendSize}`,
+      );
+    }
+    if (seen.has(domain.legendNumber)) {
+      throw new PlanetLoadError("schema", `${urls.domains} uses legendNumber ${domain.legendNumber} more than once`);
+    }
+    seen.add(domain.legendNumber);
+  }
+}
+
+/**
+ * Loads and validates the world pack `public/data/<slug>/` (`world.json`, `domains.json`,
+ * `map.geojson`). Rejects with a `PlanetLoadError` (ARCHITECTURE.md §5.3).
+ */
+export async function loadWorld(slug: WorldSlug): Promise<WorldData> {
+  if (!isWorldSlug(slug) || !SLUG_PATTERN.test(slug)) {
+    throw new PlanetLoadError("schema", `"${String(slug)}" is not a registered world`);
   }
   const base = `${import.meta.env.BASE_URL}data/${slug}/`;
+  const manifestUrl = `${base}world.json`;
   const domainsUrl = `${base}domains.json`;
   const mapUrl = `${base}map.geojson`;
 
-  const [domainsJson, mapJson] = await Promise.all([fetchJson(domainsUrl), fetchJson(mapUrl)]);
-  const { domains } = validate(DomainsFileSchema, domainsJson, domainsUrl);
+  const [manifestJson, domainsJson, mapJson] = await Promise.all([
+    fetchJson(manifestUrl),
+    fetchJson(domainsUrl),
+    fetchJson(mapUrl),
+  ]);
+  const manifest = validate(WorldManifestSchema, manifestJson, manifestUrl);
+  const domainsFile = validate(DomainsFileSchema, domainsJson, domainsUrl);
   const features = validate(PlanetFeatureCollectionSchema, mapJson, mapUrl);
+  checkWorldRules(slug, manifest, domainsFile, { manifest: manifestUrl, domains: domainsUrl });
+  const { domains } = domainsFile;
 
   return {
+    manifest,
     domains,
     byId: indexById(domains, domainsUrl),
     features: rewindForD3(features),
   };
+}
+
+/** Thin alias of `loadWorld`, kept until its callers switch over (F-15). The data includes the manifest. */
+export function loadPlanet(slug: PlanetSlug): Promise<PlanetData> {
+  return loadWorld(slug);
 }

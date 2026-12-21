@@ -1,9 +1,14 @@
 import { geoArea } from "d3-geo";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadPlanet, PlanetLoadError } from "./loadPlanet";
+import realDomainsRaw from "../../public/data/battleworld/domains.json?raw";
+import realMapRaw from "../../public/data/battleworld/map.geojson?raw";
+import realManifestRaw from "../../public/data/battleworld/world.json?raw";
+import type { WorldSlug } from "../worlds/registry";
+import { loadPlanet, loadWorld, PlanetLoadError } from "./loadPlanet";
 import type { PlanetLoadErrorKind } from "./loadPlanet";
-import type { DomainsFile, PlanetFeatureCollection } from "./schema";
+import type { DomainsFile, PlanetFeatureCollection, WorldData, WorldManifest } from "./schema";
 
+const MANIFEST_URL = "/data/battleworld/world.json";
 const DOMAINS_URL = "/data/battleworld/domains.json";
 const MAP_URL = "/data/battleworld/map.geojson";
 
@@ -27,7 +32,7 @@ function validDomains(): DomainsFile {
     domains: [
       {
         id: "doomstadt",
-        legendNumber: 19,
+        legendNumber: 1,
         name: "Doomstadt",
         kind: "region",
         ruler: "God Emperor Doom",
@@ -39,7 +44,7 @@ function validDomains(): DomainsFile {
       },
       {
         id: "spider-island",
-        legendNumber: 7,
+        legendNumber: 2,
         name: "Spider-Island",
         kind: "region",
         summary: "Fixture summary.",
@@ -51,7 +56,7 @@ function validDomains(): DomainsFile {
       },
       {
         id: "the-shield",
-        legendNumber: 41,
+        legendNumber: 3,
         name: "The Shield",
         kind: "wall",
         summary: "Fixture summary.",
@@ -62,6 +67,20 @@ function validDomains(): DomainsFile {
         loreStatus: "verified",
       },
     ],
+  };
+}
+
+function validManifest(): WorldManifest {
+  return {
+    slug: "battleworld",
+    name: "Battleworld",
+    title: "INTERACTIVE WORLDS // BATTLEWORLD",
+    bootLine: "ACQUIRING BATTLEWORLD…",
+    universe: "Fixture universe",
+    legendSize: 3,
+    defaultView: "globe",
+    theme: "battleworld",
+    credits: "Fixture credits.",
   };
 }
 
@@ -101,6 +120,7 @@ function jsonResponse(body: unknown): Response {
 
 function stubFetch(overrides: Partial<Record<string, Responder>> = {}) {
   const routes: Record<string, Responder> = {
+    [MANIFEST_URL]: () => jsonResponse(validManifest()),
     [DOMAINS_URL]: () => jsonResponse(validDomains()),
     [MAP_URL]: () => jsonResponse(validMap()),
     ...overrides,
@@ -113,9 +133,9 @@ function stubFetch(overrides: Partial<Record<string, Responder>> = {}) {
   return fetchMock;
 }
 
-async function expectLoadError(kind: PlanetLoadErrorKind): Promise<PlanetLoadError> {
-  const error: unknown = await loadPlanet("battleworld").then(
-    () => expect.fail("loadPlanet resolved"),
+async function expectLoadError(kind: PlanetLoadErrorKind, slug: WorldSlug = "battleworld"): Promise<PlanetLoadError> {
+  const error: unknown = await loadWorld(slug).then(
+    () => expect.fail("loadWorld resolved"),
     (e: unknown) => e,
   );
   expect(error).toBeInstanceOf(PlanetLoadError);
@@ -127,12 +147,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("loadPlanet", () => {
+describe("loadWorld", () => {
   it("loads a valid pack, indexes every domain and rewinds the geometry", async () => {
     const fetchMock = stubFetch();
 
-    const planet = await loadPlanet("battleworld");
+    const planet = await loadWorld("battleworld");
 
+    expect(planet.manifest).toEqual(validManifest());
+    expect(fetchMock).toHaveBeenCalledWith(MANIFEST_URL);
     expect(fetchMock).toHaveBeenCalledWith(DOMAINS_URL);
     expect(fetchMock).toHaveBeenCalledWith(MAP_URL);
     expect(planet.domains).toHaveLength(3);
@@ -144,6 +166,74 @@ describe("loadPlanet", () => {
     for (const feature of planet.features.features) {
       expect(geoArea(feature.geometry)).toBeLessThan(2 * Math.PI);
     }
+  });
+
+  it("loads the real Battleworld pack, manifest included", async () => {
+    stubFetch({
+      [MANIFEST_URL]: () => new Response(realManifestRaw, { status: 200 }),
+      [DOMAINS_URL]: () => new Response(realDomainsRaw, { status: 200 }),
+      [MAP_URL]: () => new Response(realMapRaw, { status: 200 }),
+    });
+
+    const world = await loadWorld("battleworld");
+
+    expect(world.manifest.slug).toBe("battleworld");
+    expect(world.manifest.name).toBe("Battleworld");
+    expect(world.manifest.defaultView).toBe("globe");
+    expect(world.manifest.theme).toBe("battleworld");
+    expect(world.domains).toHaveLength(world.manifest.legendSize);
+    expect(world.byId.size).toBe(world.manifest.legendSize);
+  });
+
+  it("rejects an unknown slug without fetching", async () => {
+    const fetchMock = stubFetch();
+    const error = await expectLoadError("schema", "atlantis" as WorldSlug);
+    expect(error.message).toContain("atlantis");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects when domains.json names another world", async () => {
+    stubFetch({ [DOMAINS_URL]: () => jsonResponse({ ...validDomains(), planet: "counter-earth" }) });
+    const error = await expectLoadError("schema");
+    expect(error.message).toContain("counter-earth");
+  });
+
+  it("rejects when world.json names another world", async () => {
+    stubFetch({ [MANIFEST_URL]: () => jsonResponse({ ...validManifest(), slug: "counter-earth" }) });
+    const error = await expectLoadError("schema");
+    expect(error.message).toContain("counter-earth");
+  });
+
+  it("rejects a legendSize that differs from the number of domains", async () => {
+    stubFetch({ [MANIFEST_URL]: () => jsonResponse({ ...validManifest(), legendSize: 4 }) });
+    const error = await expectLoadError("schema");
+    expect(error.message).toContain("legendSize");
+  });
+
+  it("rejects a legendNumber above legendSize", async () => {
+    const domains = validDomains();
+    domains.domains[2] = { ...domains.domains[2], legendNumber: 4 };
+    stubFetch({ [DOMAINS_URL]: () => jsonResponse(domains) });
+    const error = await expectLoadError("schema");
+    expect(error.message).toContain("legendNumber 4");
+  });
+
+  it("rejects a legendNumber used twice", async () => {
+    const domains = validDomains();
+    domains.domains[2] = { ...domains.domains[2], legendNumber: 1 };
+    stubFetch({ [DOMAINS_URL]: () => jsonResponse(domains) });
+    await expectLoadError("schema");
+  });
+
+  it("rejects a manifest that breaks the contract", async () => {
+    stubFetch({ [MANIFEST_URL]: () => jsonResponse({ ...validManifest(), defaultView: "atlas" }) });
+    const error = await expectLoadError("schema");
+    expect(error.message).toContain("world.json");
+  });
+
+  it("rejects with kind 'network' when world.json is missing", async () => {
+    stubFetch({ [MANIFEST_URL]: () => new Response("Not Found", { status: 404 }) });
+    await expectLoadError("network");
   });
 
   it("rejects with kind 'network' when the request fails", async () => {
@@ -196,5 +286,14 @@ describe("loadPlanet", () => {
     const wallAsPolygon = { ...map.features[2], geometry: map.features[0].geometry };
     stubFetch({ [MAP_URL]: () => jsonResponse({ ...map, features: [wallAsPolygon] }) });
     await expectLoadError("schema");
+  });
+});
+
+describe("loadPlanet", () => {
+  it("is an alias of loadWorld until its callers switch (F-15)", async () => {
+    stubFetch();
+    const planet = await loadPlanet("battleworld");
+    expect((planet as WorldData).manifest.slug).toBe("battleworld");
+    expect(planet.domains).toHaveLength(3);
   });
 });
