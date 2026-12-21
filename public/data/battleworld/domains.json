@@ -524,7 +524,8 @@
         "Monster Metropolis"
       ],
       "tiny": true,
-      "loreStatus": "unverified"
+      "loreStatus": "unverified",
+      "submap": true
     },
     {
       "id": "the-city",

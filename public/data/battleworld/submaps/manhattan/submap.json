@@ -1,0 +1,51 @@
+{
+  "domainId": "manhattan",
+  "name": "Manhattan",
+  "layers": [
+    { "id": "surface", "name": "SURFACE" },
+    { "id": "below", "name": "BELOW" }
+  ],
+  "districts": [
+    {
+      "id": "new-attilan",
+      "name": "New Attilan",
+      "layer": "surface",
+      "universe": "Earth-616",
+      "summary": "A small pale fragment of a greater city, set like a stone in the middle of the stitched Manhattan domain. New Attilan is the home of the Inhumans, the reclusive powered people ruled by their silent king Black Bolt and by Queen Medusa, whose living hair moves with a will of its own. Though tiny beside the two great city-islands around it, the royal city keeps its own laws and its own pride, and its spires are a reminder that the Inhumans answer to no human crown.",
+      "tags": ["Urban", "Inhumans"],
+      "color": "#b13bb3",
+      "loreStatus": "unverified",
+      "tiny": true
+    },
+    {
+      "id": "manhattan-616",
+      "name": "Earth-616 Manhattan",
+      "layer": "surface",
+      "universe": "Earth-616",
+      "summary": "The larger half of the Kingdom of Manhattan, stitched from the mainstream Earth-616 version of the island. This is the New York of the classic Avengers, the Fantastic Four and the X-Men, a skyline of familiar towers crowded with more heroes and villains than any other patch of Battleworld. Under God Emperor Doom's imposed peace its champions patrol, quarrel and broker truces with their Ultimate neighbours, while deep beneath the streets the creatures of Monster Metropolis keep to their own dark domain.",
+      "tags": ["Urban", "Heroes"],
+      "color": "#2b7bd4",
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "manhattan-1610",
+      "name": "Earth-1610 Manhattan",
+      "layer": "surface",
+      "universe": "Earth-1610",
+      "summary": "The northern half of the stitched island, taken from Earth-1610, the Ultimate universe's New York. This version of the city is younger and harder-edged, home to its own Avengers, mutants and web-slinging heroes, and old rivalries with the mainstream half of the domain simmer beneath Doom's imposed peace. The border streets are strange ground: crossing a single avenue can mean stepping from one world's history into another, with different legends flying over rooftops that look almost, but not quite, the same.",
+      "tags": ["Urban", "Ultimate"],
+      "color": "#bd7a12",
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "monster-metropolis",
+      "name": "Monster Metropolis",
+      "layer": "below",
+      "universe": "Earth-616",
+      "summary": "Far beneath the streets of the Earth-616 half of the island hangs Monster Metropolis, a hidden city strung like a red lantern in the dark. It is the refuge of the creatures the surface cannot abide: monsters, mutates and horrors of every shape, who raised their own crooked towers and markets in the cavern below the world. They keep their own laws and their own rulers, and few surface heroes dare the descent. When the city above sleeps, its lights glimmer in the blackness under the island.",
+      "tags": ["Underground", "Monsters"],
+      "color": "#2b9440",
+      "loreStatus": "unverified"
+    }
+  ]
+}
