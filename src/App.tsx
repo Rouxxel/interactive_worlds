@@ -1,4 +1,4 @@
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, lazy, startTransition, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { loadPlanet, PlanetLoadError, type PlanetLoadErrorKind } from "./data/loadPlanet.ts";
 import type { PlanetData } from "./data/schema.ts";
 import { appStore, useAppState } from "./state/store.ts";
@@ -208,7 +208,8 @@ export default function App() {
     setAttempt((count) => count + 1);
   }, []);
 
-  const markViewReady = useCallback(() => setViewReady(true), []);
+  // A transition, so React may yield while it renders the panels that mount with it.
+  const markViewReady = useCallback(() => startTransition(() => setViewReady(true)), []);
 
   return (
     <div className="relative h-dvh w-full overflow-hidden bg-bg text-text">

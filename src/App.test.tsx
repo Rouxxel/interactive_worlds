@@ -1,7 +1,7 @@
-import { act, StrictMode, useContext } from "react";
+import { act, StrictMode, useContext, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import App, { PlanetDataContext } from "./App.tsx";
+import App, { PlanetDataContext, ViewReadyGateContext } from "./App.tsx";
 import { loadPlanet, PlanetLoadError } from "./data/loadPlanet.ts";
 import type { Domain, PlanetData } from "./data/schema.ts";
 import { appStore } from "./state/store.ts";
@@ -11,10 +11,20 @@ vi.mock("./data/loadPlanet.ts", async (importOriginal) => {
   return { ...actual, loadPlanet: vi.fn() };
 });
 
+/** Lets a test make the fake globe hold the boot overlay, like the real one until its first frame. */
+const globeGate = vi.hoisted(() => ({ hold: false, release: null as (() => void) | null }));
+
 // The real globe needs WebGL; the stand-in proves the view mounts with the data in context.
 vi.mock("./views/globe/GlobeView.tsx", () => ({
   default: function FakeGlobeView() {
     const data = useContext(PlanetDataContext);
+    const gate = useContext(ViewReadyGateContext);
+    useEffect(() => {
+      if (!globeGate.hold || gate === null) return;
+      const release = gate.hold();
+      globeGate.release = release;
+      return release;
+    }, [gate]);
     return <div data-testid="globe-view">{data?.domains.length}</div>;
   },
 }));
@@ -123,6 +133,24 @@ describe("App", () => {
     expect(globe()?.textContent).toBe("2");
     expect(status()).toBeNull();
     expect(container.querySelectorAll("main")).toHaveLength(1);
+  });
+
+  it("keeps the boot overlay up while the view holds the ready gate", async () => {
+    globeGate.hold = true;
+    try {
+      mockedLoad.mockResolvedValue(fakePlanet(["doomstadt"]));
+      act(() => root.render(<App />));
+      await flush();
+      expect(globe()).not.toBeNull();
+      expect(status()).not.toBeNull();
+
+      act(() => globeGate.release?.());
+      await flush();
+      expect(status()).toBeNull();
+    } finally {
+      globeGate.hold = false;
+      globeGate.release = null;
+    }
   });
 
   it("shows the error for a rejected load and recovers on RETRY", async () => {

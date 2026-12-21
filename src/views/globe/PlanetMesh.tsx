@@ -4,8 +4,8 @@ import { geoPath } from "d3-geo";
 import type { GeoContext } from "d3-geo";
 import type { Feature } from "geojson";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CanvasTexture, PerspectiveCamera, SRGBColorSpace } from "three";
-import type { MeshBasicMaterial } from "three";
+import { CanvasTexture, PerspectiveCamera, SphereGeometry, SRGBColorSpace } from "three";
+import type { Mesh, MeshBasicMaterial, Texture } from "three";
 import { usePlanetData } from "../../App.tsx";
 import type { PlanetData } from "../../data/schema.ts";
 import { uvToLonLat } from "../../geo/coords.ts";
@@ -15,6 +15,7 @@ import { pickDomain } from "../../geo/pick.ts";
 import { appStore, useAppState } from "../../state/store.ts";
 import type { AppState } from "../../state/store.ts";
 import { applyFadeOpacity, HOVER_FADE_MS, OpacityFade, screenPxToSurfaceDeg } from "./cameraFocus.ts";
+import { runInSlices } from "./timeSlice.ts";
 import { getReducedMotionQuery } from "./useOrbitControls.ts";
 
 /** Preferred fill-texture size (equirectangular 2:1), and the fallback for small GPUs. */
@@ -25,15 +26,17 @@ const OVERLAY_SIZE = { width: 2048, height: 1024 } as const;
 /** Just above the base sphere and below the borders (1.002). */
 const OVERLAY_RADIUS = 1.001;
 
-/**
- * Longest stretch of texture painting per task, in ms. Lighthouse's mobile run slows the CPU
- * 4×, so this stays under its 50 ms long-task line even when one step overruns it a little.
- */
-const PAINT_SLICE_MS = 8;
-
 /** Sphere tessellation: enough segments that the silhouette stays round at the closest zoom. */
 const WIDTH_SEGMENTS = 128;
 const HEIGHT_SEGMENTS = 64;
+
+/**
+ * The fill texture is cut into this grid of tiles, each on its own patch of the sphere with
+ * its own texture. Uploading a canvas costs a fixed amount per pixel (over 50 ms for all of
+ * 4096 × 2048 at a 4× CPU slowdown); one tile per frame keeps every upload short.
+ */
+export const FILL_TILE_COLUMNS = 8;
+export const FILL_TILE_ROWS = 2;
 
 /** The Shield wins a pick within this many CSS px of its line (ARCHITECTURE.md §2). */
 const SHIELD_TOLERANCE_PX = 12;
@@ -72,41 +75,131 @@ interface PlanetMeshProps {
   highlight: HighlightPalette;
   /** Cursor position (client px) while a mouse or pen hovers the globe, `null` when it leaves. */
   onPointer?: (position: { x: number; y: number } | null) => void;
-  /** Called once the fill texture is fully painted (it is painted over several tasks). */
-  onTextureReady?: () => void;
+  /**
+   * Called with the fill-tile textures once they are painted (over several tasks). They are
+   * not uploaded yet: the caller uploads them when the GPU is free (`useWarmStart` in `GlobeView`).
+   */
+  onTextureReady?: (textures: Texture[]) => void;
+}
+
+/** One fill tile: its column and row in the grid (row 0 is the north), canvas, texture and sphere patch. */
+interface FillTile {
+  column: number;
+  row: number;
+  ctx: CanvasRenderingContext2D;
+  map: CanvasTexture;
+  geometry: SphereGeometry;
+}
+
+/** The size of the whole fill texture and the tiles it is cut into. */
+interface Fill {
+  size: { width: number; height: number };
+  tiles: FillTile[];
 }
 
 /**
- * Runs `steps` in order, as many per task as fit in `sliceMs`, yielding to the browser between
- * tasks; calls `onDone` after the last one. Returns a function that cancels the remaining steps.
+ * A CPU-backed 2D canvas (`willReadFrequently`). A GPU-backed canvas defers its drawing until
+ * something reads it, so the first texture upload would make the GPU rasterise the whole map
+ * at once (about 90 ms) while the page waits for it. On the CPU the drawing happens in the
+ * paint slices themselves, and each tile uploads in a few ms.
  */
-export function runInSlices(steps: readonly (() => void)[], onDone: () => void, sliceMs = PAINT_SLICE_MS): () => void {
-  let index = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const run = () => {
-    const deadline = performance.now() + sliceMs;
-    do {
-      const step = steps[index];
-      if (step === undefined) break;
-      step();
-      index += 1;
-    } while (performance.now() < deadline);
-    if (index < steps.length) timer = setTimeout(run, 0);
-    else onDone();
+function create2d(width: number, height: number, label: string): CanvasRenderingContext2D {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (ctx === null) throw new Error(`2D canvas context unavailable for the ${label}`);
+  return ctx;
+}
+
+/**
+ * The canvas the whole fill is painted on before it is cut into tiles. It is painted
+ * bottom-up, so each tile already has the row order the GPU wants (flipY off); with its
+ * premultiplied pixels kept as they are too (the fill is opaque), a tile uploads without a
+ * conversion pass.
+ */
+function createFillCanvas(size: { width: number; height: number }): CanvasRenderingContext2D {
+  const ctx = create2d(size.width, size.height, "globe texture");
+  ctx.setTransform(1, 0, 0, -1, 0, size.height);
+  return ctx;
+}
+
+/** The unit-sphere patch of the tile in `column`, `row` (row 0 is the north), with its own 0–1 UVs. */
+export function createTileGeometry(column: number, row: number): SphereGeometry {
+  return new SphereGeometry(
+    1,
+    WIDTH_SEGMENTS / FILL_TILE_COLUMNS,
+    HEIGHT_SEGMENTS / FILL_TILE_ROWS,
+    (column * 2 * Math.PI) / FILL_TILE_COLUMNS,
+    (2 * Math.PI) / FILL_TILE_COLUMNS,
+    (row * Math.PI) / FILL_TILE_ROWS,
+    Math.PI / FILL_TILE_ROWS,
+  );
+}
+
+/**
+ * One step per tile, each adding the tile (empty canvas, texture, sphere patch) to `fill`:
+ * building all of them in one go takes a noticeable moment (module-level: it mutates `fill`).
+ */
+function tileCreateSteps(fill: Fill, maxAnisotropy: number): (() => void)[] {
+  const steps: (() => void)[] = [];
+  for (let row = 0; row < FILL_TILE_ROWS; row++) {
+    for (let column = 0; column < FILL_TILE_COLUMNS; column++)
+      steps.push(() => {
+        // Sized when the tile is cut: an empty canvas costs nothing at mount.
+        const tileCtx = create2d(0, 0, "globe texture tile");
+        const map = new CanvasTexture(tileCtx.canvas);
+        map.flipY = false;
+        map.premultiplyAlpha = true;
+        map.colorSpace = SRGBColorSpace;
+        map.anisotropy = maxAnisotropy;
+        const geometry = createTileGeometry(column, row);
+        fill.tiles.push({ column, row, ctx: tileCtx, map, geometry });
+      });
+  }
+  return steps;
+}
+
+/**
+ * One step per tile, to run after the paint: copies the tile's part of the painted fill
+ * canvas into the tile and flags its texture for upload; the last one frees the big canvas
+ * (module-level: they mutate the textures).
+ */
+function tileCutSteps(fill: Fill, source: CanvasRenderingContext2D): (() => void)[] {
+  const { width, height } = fill.size;
+  const tileWidth = width / FILL_TILE_COLUMNS;
+  const tileHeight = height / FILL_TILE_ROWS;
+  const steps = fill.tiles.map((tile) => () => {
+    // The canvas holds the map bottom-up, so the northern tiles sit in its lower rows.
+    const sourceY = (FILL_TILE_ROWS - 1 - tile.row) * tileHeight;
+    const sourceX = tile.column * tileWidth;
+    tile.ctx.canvas.width = tileWidth;
+    tile.ctx.canvas.height = tileHeight;
+    tile.ctx.drawImage(source.canvas, sourceX, sourceY, tileWidth, tileHeight, 0, 0, tileWidth, tileHeight);
+    tile.map.needsUpdate = true;
+  });
+  steps.push(() => {
+    source.canvas.width = 0; // releases its pixels; the tiles keep their copies
+  });
+  return steps;
+}
+
+function disposeFill(fill: Fill): void {
+  for (const tile of fill.tiles) {
+    tile.map.dispose();
+    tile.geometry.dispose();
+  }
+}
+
+/**
+ * Texture coordinates on the whole equirectangular map (as on a single sphere) for the point
+ * at `uv` on the tile in `column`, `row`, so picking can treat the tiles as one texture.
+ */
+export function tileUvToGlobal(column: number, row: number, uv: { x: number; y: number }): { u: number; v: number } {
+  return {
+    u: (column + uv.x) / FILL_TILE_COLUMNS,
+    v: (FILL_TILE_ROWS - 1 - row + uv.y) / FILL_TILE_ROWS,
   };
-  timer = setTimeout(run, 0);
-  return () => clearTimeout(timer);
-}
-
-interface FillTexture {
-  ctx: CanvasRenderingContext2D;
-  map: CanvasTexture;
-  size: { width: number; height: number };
-}
-
-/** Flags the fill texture for upload once its paint finished (module-level: it mutates the texture). */
-function markTextureDirty(texture: FillTexture): void {
-  texture.map.needsUpdate = true;
 }
 
 const selectSelectedId = (state: AppState) => state.selectedId;
@@ -159,7 +252,13 @@ function paintDomain(
   ctx: OverlayContext,
   data: PlanetData,
   id: string,
-  style: { fill: string; fillAlpha: number; stroke: string; borderWidth: number; wallWidth: number },
+  style: {
+    fill: string;
+    fillAlpha: number;
+    stroke: string;
+    borderWidth: number;
+    wallWidth: number;
+  },
 ): void {
   const { width, height } = ctx.canvas;
   const projection = textureProjection(width, height);
@@ -194,7 +293,12 @@ function paintDomain(
 }
 
 /** Repaints the selection overlay: the selected domain in red (instant). */
-function paintSelection(ctx: OverlayContext, data: PlanetData, selectedId: string | null, colors: HighlightPalette): void {
+function paintSelection(
+  ctx: OverlayContext,
+  data: PlanetData,
+  selectedId: string | null,
+  colors: HighlightPalette,
+): void {
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
   if (selectedId === null) return;
   paintDomain(ctx, data, selectedId, {
@@ -251,6 +355,11 @@ function markDirty(overlay: Overlay): void {
   overlay.map.needsUpdate = true;
 }
 
+/** Hides a fully faded overlay (module-level: it mutates the mesh). */
+function showWhileVisible(mesh: Mesh, material: MeshBasicMaterial): void {
+  mesh.visible = material.opacity > 0;
+}
+
 function setCursor(element: HTMLElement, cursor: string): void {
   element.style.cursor = cursor;
 }
@@ -258,8 +367,9 @@ function setCursor(element: HTMLElement, cursor: string): void {
 /**
  * The unit sphere wearing the planet's fill texture (ARCHITECTURE.md §2), plus two transparent
  * highlight spheres just above it (hover, fading over 120 ms, under selection). The base
- * texture is painted once (spread over short tasks); hover and selection only repaint their overlay. Pointer input
- * raycasts the base sphere: UV → lon/lat → `pickDomain`.
+ * texture is painted once (spread over short tasks) and shown as a grid of tiles; hover and
+ * selection only repaint their overlay. Pointer input raycasts the base tiles: UV → lon/lat →
+ * `pickDomain`.
  */
 export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: PlanetMeshProps) {
   const data = usePlanetData();
@@ -269,37 +379,41 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
   const selectedId = useAppState(selectSelectedId);
   const hoveredId = useAppState(selectHoveredId);
 
-  // The canvas is created blank here; the effect below paints it over several short tasks.
-  const fill = useMemo((): FillTexture => {
+  // The tiles are built over a few tasks, then the effect below paints the fill and cuts it
+  // into them. Overlay meshes stay hidden while they show nothing, so their textures upload on
+  // first use.
+  const [fill, setFill] = useState<Fill | null>(null);
+  useEffect(() => {
     const size = gl.capabilities.maxTextureSize >= TEXTURE_SIZE.width ? TEXTURE_SIZE : FALLBACK_TEXTURE_SIZE;
-    const canvas = document.createElement("canvas");
-    canvas.width = size.width;
-    canvas.height = size.height;
-    const ctx = canvas.getContext("2d");
-    if (ctx === null) throw new Error("2D canvas context unavailable for the globe texture");
-    const map = new CanvasTexture(canvas);
-    map.colorSpace = SRGBColorSpace;
-    map.anisotropy = gl.capabilities.getMaxAnisotropy();
-    return { ctx, map, size };
+    const built: Fill = { size, tiles: [] };
+    const cancel = runInSlices(tileCreateSteps(built, gl.capabilities.getMaxAnisotropy()), () => setFill(built));
+    return () => {
+      cancel();
+      disposeFill(built);
+    };
   }, [gl]);
-  const texture = fill.map;
+  const selectionOverlay = useMemo(() => createOverlay(gl.capabilities.getMaxAnisotropy(), "selection"), [gl]);
+  const hoverOverlay = useMemo(() => createOverlay(gl.capabilities.getMaxAnisotropy(), "hover"), [gl]);
+  // One tessellated sphere for both overlays, scaled to OVERLAY_RADIUS.
+  const sphere = useMemo(() => new SphereGeometry(1, WIDTH_SEGMENTS, HEIGHT_SEGMENTS), []);
+  useEffect(() => () => sphere.dispose(), [sphere]);
 
   useEffect(() => {
-    const steps = fillTextureSteps(fill.ctx, data, { ...fill.size, palette });
-    return runInSlices(steps, () => {
-      markTextureDirty(fill);
-      onTextureReady?.();
+    if (fill === null) return;
+    // Created here rather than at mount: allocating 4096 × 2048 pixels takes a moment.
+    const source = createFillCanvas(fill.size);
+    const steps = fillTextureSteps(source, data, { ...fill.size, palette });
+    return runInSlices([...steps, ...tileCutSteps(fill, source)], () => {
+      onTextureReady?.(fill.tiles.map((tile) => tile.map));
     });
   }, [fill, data, palette, onTextureReady]);
 
-  const selectionOverlay = useMemo(() => createOverlay(gl.capabilities.getMaxAnisotropy(), "selection"), [gl]);
-  const hoverOverlay = useMemo(() => createOverlay(gl.capabilities.getMaxAnisotropy(), "hover"), [gl]);
   const [hoverFade] = useState(() => new OpacityFade(HOVER_FADE_MS));
   const hoverMaterialRef = useRef<MeshBasicMaterial>(null);
+  const hoverMeshRef = useRef<Mesh>(null);
   /** The domain the hover overlay currently shows (it keeps the last one while fading out). */
   const paintedHoverRef = useRef<string | null>(null);
 
-  useEffect(() => () => texture.dispose(), [texture]);
   useEffect(() => () => selectionOverlay.map.dispose(), [selectionOverlay]);
   useEffect(() => () => hoverOverlay.map.dispose(), [hoverOverlay]);
 
@@ -327,7 +441,9 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
 
   useFrame(() => {
     const material = hoverMaterialRef.current;
-    if (material !== null) applyFadeOpacity(material, hoverFade, performance.now());
+    if (material === null) return;
+    applyFadeOpacity(material, hoverFade, performance.now());
+    if (hoverMeshRef.current !== null) showWhileVisible(hoverMeshRef.current, material);
   });
 
   // A pointer cursor over anything clickable.
@@ -345,10 +461,12 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
   );
 
   const pick = (event: ThreeEvent<PointerEvent | MouseEvent>): string | null | undefined => {
-    if (event.uv === undefined) return undefined;
+    const tile = (event.object.userData as { tile?: FillTile }).tile;
+    if (event.uv === undefined || tile === undefined) return undefined;
+    const { u, v } = tileUvToGlobal(tile.column, tile.row, event.uv);
     const fov = camera instanceof PerspectiveCamera ? camera.fov : DEFAULT_FOV_DEG;
     const toleranceDeg = screenPxToSurfaceDeg(SHIELD_TOLERANCE_PX, camera.position.length(), fov, viewportHeight);
-    return pickDomain(uvToLonLat(event.uv.x, event.uv.y), data, toleranceDeg);
+    return pickDomain(uvToLonLat(u, v), data, toleranceDeg);
   };
 
   const onPointerMove = (event: ThreeEvent<PointerEvent>) => {
@@ -375,14 +493,17 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
 
   return (
     <>
-      <mesh onPointerMove={onPointerMove} onPointerOut={onPointerOut} onClick={onClick}>
-        <sphereGeometry args={[1, WIDTH_SEGMENTS, HEIGHT_SEGMENTS]} />
-        {/* Unlit and not tone-mapped, so the texture shows the exact token and domain colours. */}
-        <meshBasicMaterial map={texture} toneMapped={false} />
-      </mesh>
+      {/* The handlers sit on the group, so moving between tiles never counts as leaving the globe. */}
+      <group onPointerMove={onPointerMove} onPointerOut={onPointerOut} onClick={onClick}>
+        {fill?.tiles.map((tile) => (
+          <mesh key={`${tile.column}:${tile.row}`} geometry={tile.geometry} userData={{ tile }}>
+            {/* Unlit and not tone-mapped, so the texture shows the exact token and domain colours. */}
+            <meshBasicMaterial map={tile.map} toneMapped={false} />
+          </mesh>
+        ))}
+      </group>
       {/* Hover under selection: the red wash covers the lightened selected domain. */}
-      <mesh raycast={() => null} renderOrder={1}>
-        <sphereGeometry args={[OVERLAY_RADIUS, WIDTH_SEGMENTS, HEIGHT_SEGMENTS]} />
+      <mesh ref={hoverMeshRef} geometry={sphere} scale={OVERLAY_RADIUS} raycast={() => null} renderOrder={1}>
         <meshBasicMaterial
           ref={hoverMaterialRef}
           map={hoverOverlay.map}
@@ -391,8 +512,7 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
           toneMapped={false}
         />
       </mesh>
-      <mesh raycast={() => null} renderOrder={2}>
-        <sphereGeometry args={[OVERLAY_RADIUS, WIDTH_SEGMENTS, HEIGHT_SEGMENTS]} />
+      <mesh geometry={sphere} scale={OVERLAY_RADIUS} visible={selectedId !== null} raycast={() => null} renderOrder={2}>
         <meshBasicMaterial map={selectionOverlay.map} transparent depthWrite={false} toneMapped={false} />
       </mesh>
     </>
