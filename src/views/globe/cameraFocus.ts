@@ -1,5 +1,6 @@
 // Camera focus for the globe (AESTHETICS.md §6): swings the camera around the origin until
-// it looks straight down at a domain centre, keeping its current distance. The camera always
+// it looks straight down at a domain centre, keeping its current distance (an off-centre focus
+// may move in, see `offsetFocusDistance`). The camera always
 // looks at the origin (OrbitControls' fixed target), so a position fully defines the view.
 // Pure math with an injected clock: no three.js, no DOM, testable with plain numbers.
 import { lonLatToVec3 } from "../../geo/coords.ts";
@@ -13,6 +14,16 @@ export const FOCUS_DURATION_MS = 800;
  * (`Spherical.makeSafe`), and `lookAt` with a +y up vector is undefined there.
  */
 export const MAX_FOCUS_LAT = 89;
+
+/**
+ * Steepest allowed view of an off-centre focus point: the angle (degrees) between the globe's
+ * surface normal there and the line to the camera. Beyond it the domain looks squashed near
+ * the rim, so the focus moves the camera in (`offsetFocusDistance`).
+ */
+export const MAX_OFFSET_INCIDENCE_DEG = 60;
+
+/** Closest camera distance a focus may move in to (matches the controls' `MIN_DISTANCE`). */
+export const DEFAULT_MIN_FOCUS_DISTANCE = 1.3;
 
 /** Below this angle (radians) between two directions, slerp falls back to a normalised lerp. */
 const SLERP_EPSILON = 1e-6;
@@ -178,8 +189,32 @@ export function offsetFocusDirection(center: LonLat, distance: number, offset: F
   return { x: Math.cos(lat) * hx, y: Math.sin(lat), z: Math.cos(lat) * hz };
 }
 
+/**
+ * Camera distance for an off-centre focus. The pixel at `offset` is seen along a ray at angle
+ * θ from the view axis; from distance d that ray meets the globe's surface at incidence φ with
+ * sin φ = d·sin θ, and misses it entirely when d·sin θ > 1. Keeps `distance` when the point is
+ * seen at most `MAX_OFFSET_INCIDENCE_DEG` off its normal, and otherwise returns the largest
+ * distance where it is (never below `minDistance`). Never moves the camera out.
+ */
+export function offsetFocusDistance(distance: number, offset: FocusScreenOffset, minDistance = DEFAULT_MIN_FOCUS_DISTANCE): number {
+  const { viewportWidth: w, viewportHeight: h } = offset;
+  if (w <= 0 || h <= 0) return distance;
+  const tanV = Math.tan((offset.fovDeg * Math.PI) / 360);
+  const rx = ((2 * offset.xPx) / w) * tanV * (w / h);
+  const ry = ((2 * offset.yPx) / h) * tanV;
+  const sinTheta = Math.hypot(rx, ry) / Math.hypot(rx, ry, 1);
+  if (sinTheta === 0) return distance;
+  const limit = Math.sin((MAX_OFFSET_INCIDENCE_DEG * Math.PI) / 180) / sinTheta;
+  if (distance <= limit) return distance;
+  return Math.min(distance, Math.max(minDistance, limit));
+}
+
 export interface CameraFocusOptions {
-  /** Camera position when the focus starts; its distance from the origin is kept. */
+  /**
+   * Camera position when the focus starts. Its distance from the origin is kept, except that an
+   * off-centre focus moves in when the offset point would sit on the globe's rim
+   * (`offsetFocusDistance`).
+   */
   from: Vec3;
   /** Domain centre to bring to the middle of the view. */
   center: LonLat;
@@ -191,6 +226,8 @@ export interface CameraFocusOptions {
   durationMs?: number;
   /** Land the domain off-centre (clear of an open drawer or sheet); centred when omitted. */
   offset?: FocusScreenOffset;
+  /** Closest distance an off-centre focus may move in to; defaults to `DEFAULT_MIN_FOCUS_DISTANCE`. */
+  minDistance?: number;
 }
 
 export interface CameraFocusSample {
@@ -212,16 +249,19 @@ export interface CameraFocus {
 export function startCameraFocus(options: CameraFocusOptions): CameraFocus {
   const { from, center, startMs, reducedMotion } = options;
   const durationMs = reducedMotion ? 0 : (options.durationMs ?? FOCUS_DURATION_MS);
-  const distance = length(from);
-  const to = options.offset === undefined ? focusPosition(center, 1) : offsetFocusDirection(center, distance, options.offset);
+  const fromDistance = length(from);
+  const toDistance =
+    options.offset === undefined ? fromDistance : offsetFocusDistance(fromDistance, options.offset, options.minDistance);
+  const to = options.offset === undefined ? focusPosition(center, 1) : offsetFocusDirection(center, toDistance, options.offset);
   let cancelled = false;
 
   return {
     sample(nowMs) {
       if (cancelled) return null;
       const progress = durationMs <= 0 ? 1 : Math.min(1, Math.max(0, (nowMs - startMs) / durationMs));
-      const direction = slerpDirection(from, to, focusEasing(progress));
-      return { position: scale(direction, distance), done: progress >= 1 };
+      const eased = focusEasing(progress);
+      const direction = slerpDirection(from, to, eased);
+      return { position: scale(direction, fromDistance + (toDistance - fromDistance) * eased), done: progress >= 1 };
     },
     cancel() {
       cancelled = true;

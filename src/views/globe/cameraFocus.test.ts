@@ -251,6 +251,61 @@ describe("offsetFocusDirection (drawer-aware focus)", () => {
     expect(len(end.position)).toBeCloseTo(2.8, 9);
     expectVec(end.position, scaled(offsetFocusDirection(DOOMSTADT, 2.8, drawer), 2.8));
   });
+
+  describe("portrait sheet focus from the fitted distance (F-21)", () => {
+    const PW = 375;
+    const PH = 812;
+    const sheet = { xPx: 0, yPx: -0.3 * PH, viewportWidth: PW, viewportHeight: PH, fovDeg: 45 };
+    const PORTRAIT_START: Vec3 = { x: 0, y: 0, z: 5.85 };
+
+    it("moves the camera in so the domain is centred in the band above the sheet at 375 Ã— 812", () => {
+      const focus = startCameraFocus({ from: PORTRAIT_START, center: DOOMSTADT, startMs: 0, reducedMotion: true, offset: sheet });
+      const end = focus.sample(0)!;
+      expect(end.done).toBe(true);
+      const distance = len(end.position);
+      expect(distance).toBeLessThanOrEqual(4);
+      expect(distance).toBeGreaterThanOrEqual(1.3);
+      const screen = project(lonLatToVec3(DOOMSTADT.lon, DOOMSTADT.lat, 1), end.position, PW, PH);
+      expect(Math.abs(screen.x - PW / 2) / PW).toBeLessThan(0.02);
+      expect(Math.abs(screen.y - (0.4 * PH) / 2) / PH).toBeLessThan(0.02);
+    });
+
+    it("eases the distance in with the move and starts where the camera is", () => {
+      const focus = startCameraFocus({ from: PORTRAIT_START, center: DOOMSTADT, startMs: 0, reducedMotion: false, offset: sheet });
+      expectVec(focus.sample(0)!.position, PORTRAIT_START);
+      const endDistance = len(focus.sample(FOCUS_DURATION_MS)!.position);
+      const mid = len(focus.sample(FOCUS_DURATION_MS / 2)!.position);
+      expect(mid).toBeLessThan(5.85);
+      expect(mid).toBeGreaterThan(endDistance);
+      expect(mid).toBeCloseTo(5.85 + (endDistance - 5.85) * focusEasing(0.5), 6);
+    });
+
+    it("keeps the distance when the offset point is already on the globe", () => {
+      for (const distance of [1.3, 2.8]) {
+        const focus = startCameraFocus({
+          from: { x: 0, y: 0, z: distance },
+          center: DOOMSTADT,
+          startMs: 0,
+          reducedMotion: true,
+          offset: sheet,
+        });
+        expect(len(focus.sample(0)!.position)).toBeCloseTo(distance, 9);
+      }
+    });
+
+    it("keeps the distance on desktop (1440 Ã— 900 drawer) up to the max distance", () => {
+      for (const distance of [1.3, 2.8, 4]) {
+        const focus = startCameraFocus({
+          from: { x: 0, y: 0, z: distance },
+          center: DOOMSTADT,
+          startMs: 0,
+          reducedMotion: true,
+          offset: drawer,
+        });
+        expect(len(focus.sample(0)!.position)).toBeCloseTo(distance, 9);
+      }
+    });
+  });
 });
 
 describe("hover fade (OpacityFade)", () => {
