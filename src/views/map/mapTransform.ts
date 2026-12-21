@@ -13,6 +13,12 @@ export const MAX_ZOOM = 8;
 export const FOCUS_MIN_ZOOM = 2;
 /** AESTHETICS §6: 2D pan/zoom to a domain takes 600 ms with the shared cubic-bezier(0.22, 1, 0.36, 1). */
 export const FOCUS_DURATION_MS = 600;
+/** One press of the zoom buttons scales by this factor (×1.5 in, ÷1.5 out). */
+export const ZOOM_STEP = 1.5;
+/** A zoom-button step eases over 200 ms (CSS `ease-out`), instant under reduced motion. */
+export const ZOOM_STEP_DURATION_MS = 200;
+/** Scales within this of a limit count as at the limit (`k` is a float after interpolation). */
+export const ZOOM_EPSILON = 1e-6;
 
 export interface MapSize {
   width: number;
@@ -149,6 +155,8 @@ export function cubicBezier(x1: number, y1: number, x2: number, y2: number): (t:
 
 /** The app-wide motion easing (AESTHETICS §6). */
 export const easeOutExpoLike = cubicBezier(0.22, 1, 0.36, 1);
+/** CSS `ease-out`, for the short zoom-button steps. */
+export const easeOut = cubicBezier(0, 0, 0.58, 1);
 
 /** `prefers-reduced-motion: reduce`; false where matchMedia does not exist (tests). */
 export function prefersReducedMotion(): boolean {
@@ -234,6 +242,11 @@ export interface MapZoom {
   setVisibleArea(area: ScreenRect, animate: boolean): void;
   /** Centres map point `point` in the visible area, over 600 ms or instantly. */
   focus(point: [number, number], animate: boolean): void;
+  /**
+   * Zooms by `factor` around the centre of the visible area, clamped to 1×–8× and the pan extent,
+   * over 200 ms or instantly. Presses during a step compound on that step's target.
+   */
+  zoomBy(factor: number, animate: boolean): void;
   destroy(): void;
 }
 
@@ -258,9 +271,12 @@ export function bindZoom(
     [size.width, size.height],
   ];
   let frame: number | null = null;
+  /** Where the running animated move ends, so zoom steps can compound on it. */
+  let pending: ZoomTransform | null = null;
   const cancel = () => {
     if (frame !== null) cancelAnimationFrame(frame);
     frame = null;
+    pending = null;
   };
 
   const behavior = zoom<HTMLElement, unknown>()
@@ -277,20 +293,31 @@ export function bindZoom(
   selection.call(behavior.transform, zoomIdentity);
   const clamp = (t: ZoomTransform) => behavior.constrain()(t, visible, bounds);
 
-  /** Moves to `to`, instantly or eased over 600 ms; `clampFrames` keeps every frame inside the bounds. */
-  const moveTo = (to: ZoomTransform, animate: boolean, clampFrames: boolean) => {
+  /**
+   * Moves to `to`, instantly or eased (by default over 600 ms with the shared easing);
+   * `clampFrames` keeps every frame inside the bounds.
+   */
+  const moveTo = (
+    to: ZoomTransform,
+    animate: boolean,
+    clampFrames: boolean,
+    duration: number = FOCUS_DURATION_MS,
+    ease: (t: number) => number = easeOutExpoLike,
+  ) => {
     cancel();
     const from = zoomTransform(target);
     if (!animate || typeof requestAnimationFrame !== "function") {
       selection.call(behavior.transform, to);
       return;
     }
+    pending = to;
     const start = performance.now();
     const step = (now: number) => {
-      const progress = Math.min(1, (now - start) / FOCUS_DURATION_MS);
-      const t = interpolateView(from, to, easeOutExpoLike(progress), size);
+      const progress = Math.min(1, (now - start) / duration);
+      const t = interpolateView(from, to, ease(progress), size);
       selection.call(behavior.transform, clampFrames ? clamp(t) : t);
       frame = progress < 1 ? requestAnimationFrame(step) : null;
+      if (frame === null) pending = null;
     };
     frame = requestAnimationFrame(step);
   };
@@ -304,6 +331,18 @@ export function bindZoom(
     },
     focus(point, animate) {
       moveTo(clamp(focusTransform(point, zoomTransform(target), size, visible)), animate, true);
+    },
+    zoomBy(factor, animate) {
+      const from = pending ?? zoomTransform(target);
+      const k = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, from.k * factor));
+      if (Math.abs(k - from.k) < ZOOM_EPSILON) return;
+      const [[x0, y0], [x1, y1]] = visible;
+      const cx = (x0 + x1) / 2;
+      const cy = (y0 + y1) / 2;
+      // Keep the map point under the visible centre in place: c = t + k·p before and after.
+      const px = (cx - from.x) / from.k;
+      const py = (cy - from.y) / from.k;
+      moveTo(clamp(zoomIdentity.translate(cx - k * px, cy - k * py).scale(k)), animate, true, ZOOM_STEP_DURATION_MS, easeOut);
     },
     destroy() {
       cancel();
