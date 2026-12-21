@@ -42,4 +42,9 @@ describe("ErrorState", () => {
     act(() => button?.click());
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
+  it.each<PlanetLoadErrorKind>(["network", "parse", "schema"])("names no world in the %s message", (kind) => {
+    act(() => root.render(<ErrorState kind={kind} onRetry={() => {}} />));
+    expect(container.textContent).not.toMatch(/battleworld/i);
+    expect(container.querySelector('[role="alert"] p')?.textContent).toMatch(/^The world data /);
+  });
 });

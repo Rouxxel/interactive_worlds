@@ -2,13 +2,13 @@ import { act, StrictMode, useContext, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App, { PlanetDataContext, ViewReadyGateContext } from "./App.tsx";
-import { loadPlanet, PlanetLoadError } from "./data/loadPlanet.ts";
-import type { Domain, PlanetData } from "./data/schema.ts";
+import { loadWorld, PlanetLoadError } from "./data/loadPlanet.ts";
+import type { Domain, WorldData, WorldManifest } from "./data/schema.ts";
 import { appStore } from "./state/store.ts";
 
 vi.mock("./data/loadPlanet.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./data/loadPlanet.ts")>();
-  return { ...actual, loadPlanet: vi.fn() };
+  return { ...actual, loadWorld: vi.fn() };
 });
 
 /** Lets a test make the fake globe hold the boot overlay, like the real one until its first frame. */
@@ -32,9 +32,22 @@ vi.mock("./views/globe/GlobeView.tsx", () => ({
 // React only enables act() warnings-free rendering when this flag is set.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const mockedLoad = vi.mocked(loadPlanet);
+const mockedLoad = vi.mocked(loadWorld);
 
-function fakePlanet(ids: string[]): PlanetData {
+/** A synthetic manifest (no real world name), so the tests prove the chrome reads it. */
+const MANIFEST: WorldManifest = {
+  slug: "battleworld",
+  name: "Testworld",
+  title: "INTERACTIVE WORLDS // TESTWORLD",
+  bootLine: "ACQUIRING TESTWORLD…",
+  universe: "Test universe",
+  legendSize: 2,
+  defaultView: "globe",
+  theme: "battleworld",
+  credits: "Test credits.",
+};
+
+function fakePlanet(ids: string[], manifest: WorldManifest = MANIFEST): WorldData {
   const domains = ids.map(
     (id, index): Domain => ({
       id,
@@ -49,6 +62,7 @@ function fakePlanet(ids: string[]): PlanetData {
     }),
   );
   return {
+    manifest,
     domains,
     byId: new Map(domains.map((domain) => [domain.id, domain])),
     features: { type: "FeatureCollection", features: [] },
@@ -119,12 +133,13 @@ describe("App", () => {
   });
 
   it("shows the boot sequence while loading, then the view with the data in context", async () => {
-    const load = deferred<PlanetData>();
+    const load = deferred<WorldData>();
     mockedLoad.mockReturnValue(load.promise);
     act(() => root.render(<App />));
 
     expect(mockedLoad).toHaveBeenCalledWith("battleworld");
-    expect(status()?.textContent).toContain("ACQUIRING BATTLEWORLD…");
+    // Before the manifest is in, the boot line is the generic one.
+    expect(status()?.textContent).toContain("ACQUIRING WORLD…");
     expect(globe()).toBeNull();
 
     load.resolve(fakePlanet(["doomstadt", "utopolis"]));
@@ -184,7 +199,7 @@ describe("App", () => {
 
   it("selects the domain from ?domain= after the load and keeps the URL in sync", async () => {
     window.history.replaceState(null, "", "/?domain=doomstadt");
-    const load = deferred<PlanetData>();
+    const load = deferred<WorldData>();
     mockedLoad.mockReturnValue(load.promise);
     act(() => root.render(<App />));
     expect(appStore.getSnapshot().selectedId).toBeNull();
@@ -243,7 +258,7 @@ describe("App", () => {
       expect(status()?.getAttribute("data-typing")).toBe("true");
       expect(container.querySelector('[data-boot-line="0"]')?.textContent).toBe("");
       act(() => vi.advanceTimersByTime(1200));
-      expect(container.querySelector('[data-boot-line="0"]')?.textContent).toBe("ACQUIRING BATTLEWORLD…");
+      expect(container.querySelector('[data-boot-line="0"]')?.textContent).toBe("ACQUIRING WORLD…");
     } finally {
       vi.useRealTimers();
     }
@@ -251,11 +266,74 @@ describe("App", () => {
 
   it("renders the boot lines instantly under reduced motion", async () => {
     mockReducedMotion(true);
-    const load = deferred<PlanetData>();
+    const load = deferred<WorldData>();
     mockedLoad.mockReturnValue(load.promise);
     act(() => root.render(<App />));
 
     expect(status()?.getAttribute("data-typing")).toBe("false");
-    expect(container.querySelector('[data-boot-line="0"]')?.textContent).toBe("ACQUIRING BATTLEWORLD…");
+    expect(container.querySelector('[data-boot-line="0"]')?.textContent).toBe("ACQUIRING WORLD…");
   });
+
+  it("loads the default world with no ?world= and keeps the URL clean", async () => {
+    mockedLoad.mockResolvedValue(fakePlanet(["doomstadt"]));
+    act(() => root.render(<App />));
+    await flush();
+    expect(mockedLoad).toHaveBeenCalledWith("battleworld");
+    expect(window.location.search).toBe("");
+  });
+
+  it("loads ?world=battleworld and omits the default world from the URL", async () => {
+    window.history.replaceState(null, "", "/?world=battleworld&domain=doomstadt#info");
+    mockedLoad.mockResolvedValue(fakePlanet(["doomstadt"]));
+    act(() => root.render(<App />));
+    expect(mockedLoad).toHaveBeenCalledWith("battleworld");
+    await flush();
+    expect(window.location.search).toBe("?domain=doomstadt");
+    expect(window.location.hash).toBe("#info");
+    expect(appStore.getSnapshot().selectedId).toBe("doomstadt");
+  });
+
+  it("falls back to the default world for an unknown ?world= and drops the param without a history entry", async () => {
+    window.history.replaceState(null, "", "/?debug=1&world=nope&view=map");
+    const pushState = vi.spyOn(window.history, "pushState");
+    const historyLength = window.history.length;
+    mockedLoad.mockResolvedValue(fakePlanet(["doomstadt"]));
+    act(() => root.render(<App />));
+    expect(mockedLoad).toHaveBeenCalledWith("battleworld");
+    expect(new URLSearchParams(window.location.search).has("world")).toBe(false);
+    await flush();
+    expect(window.location.search).toBe("?debug=1&view=map");
+    expect(pushState).not.toHaveBeenCalled();
+    expect(window.history.length).toBe(historyLength);
+    pushState.mockRestore();
+  });
+
+  it("takes the header title, the main label and the boot line from the manifest", async () => {
+    globeGate.hold = true;
+    try {
+      mockReducedMotion(true);
+      const load = deferred<WorldData>();
+      mockedLoad.mockReturnValue(load.promise);
+      act(() => root.render(<App />));
+      // Before load: the app name only, no world name.
+      expect(container.querySelector("header h1")?.textContent).toBe("INTERACTIVE WORLDS");
+      expect(container.querySelector("main")?.getAttribute("aria-label")).toBe("World view");
+
+      load.resolve(fakePlanet(["doomstadt", "utopolis"]));
+      await flush();
+      // The globe still holds the overlay, so the boot lines now show the manifest's text.
+      expect(container.querySelector('[data-boot-line="0"]')?.textContent).toBe("ACQUIRING TESTWORLD…");
+      expect(container.querySelector('[data-boot-line="1"]')?.textContent).toBe("DOMAINS: 2");
+      const heading = container.querySelector("header h1");
+      expect(heading?.textContent).toBe("INTERACTIVE WORLDS // TESTWORLD");
+      expect(heading?.lastChild?.textContent).toBe("TESTWORLD");
+      expect(container.querySelector("main")?.getAttribute("aria-label")).toBe("Testworld view");
+    } finally {
+      act(() => globeGate.release?.());
+      await flush();
+      globeGate.hold = false;
+      globeGate.release = null;
+    }
+  });
+
 });

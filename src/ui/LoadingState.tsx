@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
+import { useWorldManifest } from "../worlds/WorldContext.ts";
 
 /** Per-character typing delay: both lines (≈ 33 chars) finish in about 1 s, under the 1.2 s cap. */
 export const BOOT_CHAR_MS = 30;
 
-export const BOOT_LINE_ACQUIRING = "ACQUIRING BATTLEWORLD…";
+/** The first boot line while the world's manifest (and its `bootLine`) is still unknown. */
+export const BOOT_LINE_ACQUIRING = "ACQUIRING WORLD…";
 
 export function bootLineDomains(count: number): string {
   return `DOMAINS: ${count}`;
@@ -20,15 +22,17 @@ export interface LoadingStateProps {
 }
 
 /**
- * The boot sequence (AESTHETICS §6): mono status lines typed in, `ACQUIRING BATTLEWORLD…`
- * then `DOMAINS: <n>` once the count is known. The parent unmounts it as soon as the view
+ * The boot sequence (AESTHETICS §6): mono status lines typed in, the world's `manifest.bootLine`
+ * (the generic `ACQUIRING WORLD…` until the manifest is in) then `DOMAINS: <n>` once the count
+ * is known. The manifest and the count arrive together, so the first line swaps while typing. The parent unmounts it as soon as the view
  * is ready, so it never holds the user back. Under reduced motion the lines appear instantly.
  */
 export default function LoadingState({ domainCount }: LoadingStateProps) {
   const [reducedMotion] = useState(prefersReducedMotion);
   const [typed, setTyped] = useState(0);
+  const acquiring = useWorldManifest()?.bootLine ?? BOOT_LINE_ACQUIRING;
 
-  const lines = domainCount === null ? [BOOT_LINE_ACQUIRING] : [BOOT_LINE_ACQUIRING, bootLineDomains(domainCount)];
+  const lines = domainCount === null ? [acquiring] : [acquiring, bootLineDomains(domainCount)];
   const total = lines.reduce((sum, line) => sum + line.length, 0);
   const shown = reducedMotion ? total : Math.min(typed, total);
 

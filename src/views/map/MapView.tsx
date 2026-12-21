@@ -10,6 +10,7 @@ import { useSelectionPulse } from "../../ui/selectionPulse.ts";
 import { LIST_OPEN_QUERY } from "../../ui/DomainList.tsx";
 import { DRAWER_QUERY, SHEET_COLLAPSED } from "../../ui/Inspector.tsx";
 import Tooltip from "../../ui/Tooltip.tsx";
+import { useWorldManifest } from "../../worlds/WorldContext.ts";
 import { DomainHighlights, DomainLabels, DomainPaths, WallPaths } from "./DomainPaths.tsx";
 import type { MapAnchor, MapShape } from "./DomainPaths.tsx";
 import {
@@ -96,6 +97,7 @@ export interface MapViewProps {
  */
 export default function MapView({ store = appStore }: MapViewProps) {
   const data = usePlanetData();
+  const worldName = useWorldManifest()?.name ?? null;
   const containerRef = useRef<HTMLDivElement>(null);
   const layerRef = useRef<SVGGElement>(null);
   const labelsRef = useRef<SVGGElement>(null);
@@ -240,7 +242,7 @@ export default function MapView({ store = appStore }: MapViewProps) {
           width={size.width}
           height={size.height}
           role="img"
-          aria-label="Flat map of Battleworld"
+          aria-label={`Flat map of ${worldName ?? "the world"}`}
         >
           <defs>
             <pattern id={hatchId} patternUnits="userSpaceOnUse" width={HATCH_PX} height={HATCH_PX} patternTransform="rotate(45)">
