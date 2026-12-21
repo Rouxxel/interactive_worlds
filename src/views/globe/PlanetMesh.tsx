@@ -16,6 +16,7 @@ import { appStore, useAppState } from "../../state/store.ts";
 import type { AppState } from "../../state/store.ts";
 import { applyFadeOpacity, HOVER_FADE_MS, OpacityFade, screenPxToSurfaceDeg } from "./cameraFocus.ts";
 import { runInSlices } from "./timeSlice.ts";
+import type { FillPaintRequest, FillPaintResponse } from "./textureWorker.ts";
 import { getReducedMotionQuery } from "./useOrbitControls.ts";
 
 /** Preferred fill-texture size (equirectangular 2:1), and the fallback for small GPUs. */
@@ -87,7 +88,8 @@ interface FillTile {
   column: number;
   row: number;
   ctx: CanvasRenderingContext2D;
-  map: CanvasTexture;
+  /** Shows the tile canvas (main-thread paint) or the worker's bitmap of the tile. */
+  map: CanvasTexture<HTMLCanvasElement | ImageBitmap>;
   geometry: SphereGeometry;
 }
 
@@ -148,7 +150,7 @@ function tileCreateSteps(fill: Fill, maxAnisotropy: number): (() => void)[] {
       steps.push(() => {
         // Sized when the tile is cut: an empty canvas costs nothing at mount.
         const tileCtx = create2d(0, 0, "globe texture tile");
-        const map = new CanvasTexture(tileCtx.canvas);
+        const map = new CanvasTexture<HTMLCanvasElement | ImageBitmap>(tileCtx.canvas);
         map.flipY = false;
         map.premultiplyAlpha = true;
         map.colorSpace = SRGBColorSpace;
@@ -187,8 +189,39 @@ function tileCutSteps(fill: Fill, source: CanvasRenderingContext2D): (() => void
 function disposeFill(fill: Fill): void {
   for (const tile of fill.tiles) {
     tile.map.dispose();
+    if (typeof ImageBitmap !== "undefined" && tile.map.image instanceof ImageBitmap) tile.map.image.close();
     tile.geometry.dispose();
   }
+}
+
+/**
+ * Whether the fill can be painted in `textureWorker.ts`: needs module workers with
+ * OffscreenCanvas and createImageBitmap (jsdom and older browsers paint on the main thread).
+ */
+function canPaintInWorker(): boolean {
+  return typeof Worker !== "undefined" && typeof OffscreenCanvas !== "undefined" && typeof createImageBitmap !== "undefined";
+}
+
+/** Hands the worker's tile bitmaps to the tile textures (module-level: it mutates the textures). */
+function applyTileBitmaps(fill: Fill, bitmaps: readonly ImageBitmap[]): void {
+  fill.tiles.forEach((tile, index) => {
+    const bitmap = bitmaps[index];
+    if (bitmap === undefined) return;
+    tile.map.image = bitmap;
+    tile.map.needsUpdate = true;
+  });
+}
+
+/** What the worker needs to paint `data`: the features and each domain's colour (plain, clonable data). */
+function paintRequest(data: PlanetData, size: { width: number; height: number }, palette: FillPalette): FillPaintRequest {
+  return {
+    ...size,
+    columns: FILL_TILE_COLUMNS,
+    rows: FILL_TILE_ROWS,
+    palette,
+    features: data.features,
+    colors: [...data.byId].map(([id, domain]): [string, string] => [id, domain.color]),
+  };
 }
 
 /**
@@ -400,12 +433,42 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
 
   useEffect(() => {
     if (fill === null) return;
-    // Created here rather than at mount: allocating 4096 × 2048 pixels takes a moment.
-    const source = createFillCanvas(fill.size);
-    const steps = fillTextureSteps(source, data, { ...fill.size, palette });
-    return runInSlices([...steps, ...tileCutSteps(fill, source)], () => {
-      onTextureReady?.(fill.tiles.map((tile) => tile.map));
-    });
+    const done = () => onTextureReady?.(fill.tiles.map((tile) => tile.map));
+    // The main-thread paint: short steps spread over tasks, then cut into the tiles.
+    const paintHere = () => {
+      // Created here rather than at mount: allocating 4096 × 2048 pixels takes a moment.
+      const source = createFillCanvas(fill.size);
+      const steps = fillTextureSteps(source, data, { ...fill.size, palette });
+      return runInSlices([...steps, ...tileCutSteps(fill, source)], done);
+    };
+    if (!canPaintInWorker()) return paintHere();
+
+    // Painting the 4096 × 2048 fill takes tens of ms of rasterisation; the worker does it off
+    // the main thread and transfers one bitmap per tile. Any failure falls back to `paintHere`.
+    let cancelFallback: (() => void) | null = null;
+    const worker = new Worker(new URL("./textureWorker.ts", import.meta.url), { type: "module" });
+    const fallBack = () => {
+      worker.terminate();
+      if (cancelFallback === null) cancelFallback = paintHere();
+    };
+    worker.onmessage = (event: MessageEvent<FillPaintResponse>) => {
+      if (!event.data.ok) {
+        fallBack();
+        return;
+      }
+      worker.terminate();
+      applyTileBitmaps(fill, event.data.bitmaps);
+      done();
+    };
+    worker.onerror = (event) => {
+      event.preventDefault();
+      fallBack();
+    };
+    worker.postMessage(paintRequest(data, fill.size, palette));
+    return () => {
+      worker.terminate();
+      cancelFallback?.();
+    };
   }, [fill, data, palette, onTextureReady]);
 
   const [hoverFade] = useState(() => new OpacityFade(HOVER_FADE_MS));

@@ -156,6 +156,17 @@ describe("paintFillTexture", () => {
     }
   });
 
+  it("paints the same from the structured-clonable subset the texture worker receives", () => {
+    const subset = new RecordingContext();
+    const byId = new Map([...data.byId].map(([id, d]): [string, { color: string }] => [id, { color: d.color }]));
+    paintFillTexture(subset, structuredClone({ features: data.features, byId }), {
+      width: WIDTH,
+      height: HEIGHT,
+      palette: PALETTE,
+    });
+    expect(subset.ops).toEqual(paint().ops);
+  });
+
   it("never fills or strokes the wall", () => {
     const ctx = paint();
     const wallColor = domains.find((d) => d.id === "the-shield")!.color;

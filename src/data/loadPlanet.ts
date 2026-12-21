@@ -85,6 +85,11 @@ function checkWorldRules(slug: WorldSlug, manifest: WorldManifest, file: Domains
   }
 }
 
+/** Resolves in a later task. */
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 /**
  * Loads and validates the world pack `public/data/<slug>/` (`world.json`, `domains.json`,
  * `map.geojson`). Rejects with a `PlanetLoadError` (ARCHITECTURE.md §5.3).
@@ -105,15 +110,20 @@ export async function loadWorld(slug: WorldSlug): Promise<WorldData> {
   ]);
   const manifest = validate(WorldManifestSchema, manifestJson, manifestUrl);
   const domainsFile = validate(DomainsFileSchema, domainsJson, domainsUrl);
-  const features = validate(PlanetFeatureCollectionSchema, mapJson, mapUrl);
   checkWorldRules(slug, manifest, domainsFile, { manifest: manifestUrl, domains: domainsUrl });
   const { domains } = domainsFile;
+  // Validating and rewinding the map are each a few ms of work; separate tasks keep the
+  // main thread free in between (no single long task while the globe chunk still loads).
+  await nextTask();
+  const features = validate(PlanetFeatureCollectionSchema, mapJson, mapUrl);
+  await nextTask();
+  const rewound = rewindForD3(features);
 
   return {
     manifest,
     domains,
     byId: indexById(domains, domainsUrl),
-    features: rewindForD3(features),
+    features: rewound,
   };
 }
 
