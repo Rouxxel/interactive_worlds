@@ -29,7 +29,7 @@ import type { CameraFocus } from "./cameraFocus.ts";
 import { PlanetMesh } from "./PlanetMesh.tsx";
 import type { HighlightPalette } from "./PlanetMesh.tsx";
 import { ShieldWall } from "./ShieldWall.tsx";
-import { getReducedMotionQuery, useOrbitControls } from "./useOrbitControls.ts";
+import { getReducedMotionQuery, MIN_DISTANCE, useOrbitControls } from "./useOrbitControls.ts";
 
 /** Starting camera distance: between the 1.3–4 clamps, with the whole globe in frame. */
 const CAMERA_DISTANCE = 2.8;
@@ -224,7 +224,14 @@ function useCameraFocus(): void {
         viewportHeight: size.height,
         fovDeg: cameraFov(camera),
       };
-      focus = startCameraFocus({ from, center: domain.center, startMs: performance.now(), reducedMotion, offset });
+      focus = startCameraFocus({
+        from,
+        center: domain.center,
+        startMs: performance.now(),
+        reducedMotion,
+        offset,
+        minDistance: MIN_DISTANCE,
+      });
       const end = focus.sample(Number.POSITIVE_INFINITY)?.position;
       lastFocusRef.current = end === undefined ? null : { center: domain.center, end: new Vector3(end.x, end.y, end.z) };
     }
