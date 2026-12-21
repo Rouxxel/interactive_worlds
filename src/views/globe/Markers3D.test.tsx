@@ -8,13 +8,16 @@ import { DomainsFileSchema } from "../../data/schema.ts";
 import type { PlanetData } from "../../data/schema.ts";
 import { lonLatToVec3 } from "../../geo/coords.ts";
 import { createStore, type AppStore } from "../../state/store.ts";
+import { PerspectiveCamera, Vector3 } from "three";
 import {
+  domainCenters,
   isFacingCamera,
   MARKER_HIT_PX,
   MarkerLayer,
   markerLabel,
   MarkerRegistry,
   placeMarker,
+  projectMarkers,
 } from "./Markers3D.tsx";
 
 // React only enables act() warnings-free rendering when this flag is set.
@@ -62,6 +65,52 @@ describe("placeMarker", () => {
     expect(element.hidden).toBe(false);
     expect(element.style.transform).toBe("translate(120px, 48.3px) translate(-50%, -50%)");
     placeMarker(element, null);
+    expect(element.hidden).toBe(true);
+  });
+});
+
+describe("projectMarkers: selected-region label", () => {
+  const SIZE = { width: 1440, height: 900 };
+  const centers = domainCenters(domains);
+
+  /** A camera 2.8 globe radii out along `direction`, looking at the origin. */
+  function cameraAlong(direction: { x: number; y: number; z: number }, distance = 2.8): PerspectiveCamera {
+    const camera = new PerspectiveCamera(45, SIZE.width / SIZE.height, 0.1, 100);
+    camera.position.set(direction.x * distance, direction.y * distance, direction.z * distance);
+    camera.lookAt(0, 0, 0);
+    return camera;
+  }
+
+  it("places the label at its domain's projected centre, and hides it when that centre faces away", () => {
+    const registry = new MarkerRegistry();
+    const element = document.createElement("div");
+    registry.attachLabel("doomstadt", element);
+    const center = centers.get("doomstadt")!;
+
+    projectMarkers(registry, [], centers, cameraAlong(center), SIZE);
+    expect(element.hidden).toBe(false);
+    expect(element.style.transform).toBe("translate(720px, 450px) translate(-50%, -50%)");
+
+    projectMarkers(registry, [], centers, cameraAlong(center.clone().negate()), SIZE);
+    expect(element.hidden).toBe(true);
+  });
+
+  it("hides the label when its centre is off screen, and for an unknown domain", () => {
+    const registry = new MarkerRegistry();
+    const element = document.createElement("div");
+    registry.attachLabel("doomstadt", element);
+    const center = centers.get("doomstadt")!;
+    // Facing the camera, but the camera looks ~72° to the side of it: outside the 45° field of view.
+    const camera = cameraAlong(center);
+    const sideways = new Vector3().crossVectors(center, new Vector3(0, 1, 0)).normalize().multiplyScalar(3);
+    camera.lookAt(camera.position.clone().sub(center).add(sideways));
+    camera.updateMatrixWorld();
+    expect(isFacingCamera(center, camera.position)).toBe(true);
+    projectMarkers(registry, [], centers, camera, SIZE);
+    expect(element.hidden).toBe(true);
+
+    registry.attachLabel("no-such-domain", element);
+    projectMarkers(registry, [], centers, cameraAlong(center), SIZE);
     expect(element.hidden).toBe(true);
   });
 });
@@ -150,6 +199,58 @@ describe("MarkerLayer", () => {
     expect(container.querySelector('[data-marker="marville"]')?.getAttribute("data-selected")).toBe("true");
     expect(label("manhattan").className).not.toContain("bg-accent");
     expect(label("manhattan").className).toContain("text-text");
+  });
+
+  describe("selected-region label (F-12)", () => {
+    const labels = () => [...container.querySelectorAll<HTMLElement>("[data-selected-label]")];
+
+    it("renders none without a selection", () => {
+      render();
+      expect(labels()).toHaveLength(0);
+      expect(registry.selectedLabel()).toBeNull();
+    });
+
+    it("renders exactly one decorative label on an accent plate for a non-tiny selection", () => {
+      store.select("doomstadt");
+      render();
+      expect(labels()).toHaveLength(1);
+      const label = labels()[0];
+      expect(label.dataset.selectedLabel).toBe("doomstadt");
+      expect(label.textContent).toBe("Doomstadt");
+      expect(label.className).toContain("bg-accent");
+      expect(label.className).toContain("text-text-on-accent");
+      expect(label.className).toContain("pointer-events-none");
+      expect(label.getAttribute("aria-hidden")).toBe("true");
+      expect(label.tabIndex).toBe(-1);
+      expect(label.hasAttribute("tabindex")).toBe(false);
+      expect(label.className).not.toMatch(/#[0-9a-f]{3,8}/i);
+      // The markers are unchanged, and none of them is on the plate.
+      expect(buttons()).toHaveLength(TINY.length);
+      expect(container.querySelectorAll('[data-marker] span[class*="bg-accent"]')).toHaveLength(0);
+    });
+
+    it("registers the label for the projector, hidden until it is placed, and follows the selection", () => {
+      store.select("doomstadt");
+      render();
+      expect(registry.selectedLabel()).toEqual({ id: "doomstadt", element: labels()[0] });
+      expect(labels()[0].hidden).toBe(true);
+
+      act(() => store.select("the-wastelands"));
+      expect(labels().map((label) => label.dataset.selectedLabel)).toEqual(["the-wastelands"]);
+      expect(registry.selectedLabel()).toEqual({ id: "the-wastelands", element: labels()[0] });
+
+      act(() => store.select(null));
+      expect(labels()).toHaveLength(0);
+      expect(registry.selectedLabel()).toBeNull();
+    });
+
+    it("does not duplicate the name for a tiny selection: its marker already shows the plate", () => {
+      store.select("manhattan");
+      render();
+      expect(labels()).toHaveLength(0);
+      expect(registry.selectedLabel()).toBeNull();
+      expect(container.querySelector('[data-marker="manhattan"] span')?.className).toContain("bg-accent");
+    });
   });
 
   it("forgets its buttons on unmount", () => {

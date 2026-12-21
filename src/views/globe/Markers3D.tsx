@@ -45,6 +45,7 @@ export function tinyDomains(domains: readonly Domain[]): Domain[] {
  */
 export class MarkerRegistry {
   private readonly elements = new Map<string, HTMLElement>();
+  private label: { id: string; element: HTMLElement } | null = null;
 
   attach(id: string, element: HTMLElement): void {
     this.elements.set(id, element);
@@ -58,6 +59,21 @@ export class MarkerRegistry {
 
   get(id: string): HTMLElement | undefined {
     return this.elements.get(id);
+  }
+
+  /** Registers the selected-region label, anchored at domain `id`'s centre (one at a time). */
+  attachLabel(id: string, element: HTMLElement): void {
+    this.label = { id, element };
+    placeMarker(element, null);
+  }
+
+  detachLabel(element: HTMLElement): void {
+    if (this.label?.element === element) this.label = null;
+  }
+
+  /** The selected-region label and the domain it is anchored to, if one is mounted. */
+  selectedLabel(): { id: string; element: HTMLElement } | null {
+    return this.label;
   }
 }
 
@@ -82,51 +98,81 @@ interface Anchor {
 
 const scratch = new Vector3();
 
-/** Projects every anchor through the camera and places its marker (module-level: it mutates the camera's matrices). */
-function projectMarkers(
+interface ScreenSize {
+  width: number;
+  height: number;
+}
+
+/** Places `element` at `point`'s projection, or hides it when the point faces away or is off screen. */
+function projectOne(element: HTMLElement, point: Vector3, camera: Camera, size: ScreenSize): void {
+  if (!isFacingCamera(point, camera.position)) {
+    placeMarker(element, null);
+    return;
+  }
+  scratch.copy(point).project(camera);
+  // Off-screen anchors (the globe overflows narrow viewports) hide too, so Tab never lands on them.
+  const onScreen = Math.abs(scratch.x) <= 1 && Math.abs(scratch.y) <= 1;
+  placeMarker(
+    element,
+    onScreen ? { x: ((scratch.x + 1) / 2) * size.width, y: ((1 - scratch.y) / 2) * size.height } : null,
+  );
+}
+
+/**
+ * Projects every marker anchor, and the selected-region label's anchor, through the camera and
+ * places their elements (module-level: it mutates the camera's matrices).
+ */
+export function projectMarkers(
   registry: MarkerRegistry,
   anchors: readonly Anchor[],
+  centers: ReadonlyMap<string, Vector3>,
   camera: Camera,
-  size: { width: number; height: number },
+  size: ScreenSize,
 ): void {
   // OrbitControls and the camera focus moved the camera this frame; the matrices catch up only at render.
   camera.updateMatrixWorld();
   for (const anchor of anchors) {
     const element = registry.get(anchor.id);
-    if (element === undefined) continue;
-    if (!isFacingCamera(anchor.point, camera.position)) {
-      placeMarker(element, null);
-      continue;
-    }
-    scratch.copy(anchor.point).project(camera);
-    // Off-screen anchors (the globe overflows narrow viewports) hide too, so Tab never lands on them.
-    const onScreen = Math.abs(scratch.x) <= 1 && Math.abs(scratch.y) <= 1;
-    placeMarker(
-      element,
-      onScreen ? { x: ((scratch.x + 1) / 2) * size.width, y: ((1 - scratch.y) / 2) * size.height } : null,
-    );
+    if (element !== undefined) projectOne(element, anchor.point, camera, size);
   }
+  const label = registry.selectedLabel();
+  if (label === null) return;
+  const center = centers.get(label.id);
+  if (center === undefined) placeMarker(label.element, null);
+  else projectOne(label.element, center, camera, size);
+}
+
+/** Each domain's centre on the globe surface, by id. */
+export function domainCenters(domains: readonly Domain[]): Map<string, Vector3> {
+  return new Map(
+    domains.map((domain) => {
+      const p = lonLatToVec3(domain.center.lon, domain.center.lat, MARKER_RADIUS);
+      return [domain.id, new Vector3(p.x, p.y, p.z)];
+    }),
+  );
 }
 
 /**
- * Inside the `<Canvas>`: projects each tiny domain's centre to screen space every frame and
- * writes the CSS transform straight onto its marker button. Mount it after the controls and
- * camera focus so it sees the camera's final position for the frame.
+ * Inside the `<Canvas>`: projects each tiny domain's centre (and the selected region's, for
+ * its label) to screen space every frame and writes the CSS transform straight onto the
+ * marker button or label. Mount it after the controls and camera focus so it sees the
+ * camera's final position for the frame.
  */
 export function MarkerProjector({ registry }: { registry: MarkerRegistry }) {
   const data = usePlanetData();
   const camera = useThree((state) => state.camera);
   const size = useThree((state) => state.size);
+  const centers = useMemo(() => domainCenters(data.domains), [data]);
   const anchors = useMemo<Anchor[]>(
     () =>
-      tinyDomains(data.domains).map((domain) => {
-        const p = lonLatToVec3(domain.center.lon, domain.center.lat, MARKER_RADIUS);
-        return { id: domain.id, point: new Vector3(p.x, p.y, p.z) };
+      tinyDomains(data.domains).flatMap((domain) => {
+        const point = centers.get(domain.id);
+        return point === undefined ? [] : [{ id: domain.id, point }];
       }),
-    [data],
+    [data, centers],
   );
 
-  useFrame(() => projectMarkers(registry, anchors, camera, size));
+  useFrame(() => projectMarkers(registry, anchors, centers, camera, size));
   return null;
 }
 
@@ -160,11 +206,18 @@ interface MarkerLayerProps {
  * DOM overlay above the globe canvas with one label button per tiny domain (PRD §2): too small
  * to hit on the globe, so each gets a mono `#<n> <name>` label with a ≥ 44×44 px target.
  * The selected marker sits on an `accent` plate in `text-on-accent`.
+ *
+ * Any other selected domain gets one name label on the same plate at its projected centre
+ * (F-12): names otherwise show only in the hover tooltip. The label is decorative
+ * (`aria-hidden`, never focusable, no pointer events): the inspector carries the name.
  */
 export function MarkerLayer({ registry, store = appStore }: MarkerLayerProps) {
   const data = usePlanetData();
   const selectedId = useAppState(selectSelectedId, store);
   const markers = useMemo(() => tinyDomains(data.domains), [data]);
+  const selected = selectedId === null ? undefined : data.byId.get(selectedId);
+  // A tiny domain's marker already shows its name on the plate.
+  const labelled = selected !== undefined && selected.tiny !== true ? selected : undefined;
 
   return (
     <div data-slot="globe-markers" className="pointer-events-none absolute inset-0 overflow-hidden">
@@ -204,6 +257,21 @@ export function MarkerLayer({ registry, store = appStore }: MarkerLayerProps) {
           </button>
         );
       })}
+      {labelled !== undefined && (
+        <div
+          key={labelled.id}
+          aria-hidden="true"
+          data-selected-label={labelled.id}
+          ref={(element) => {
+            if (element === null) return;
+            registry.attachLabel(labelled.id, element);
+            return () => registry.detachLabel(element);
+          }}
+          className="pointer-events-none absolute top-0 left-0 bg-accent px-space-1 font-mono text-mono whitespace-nowrap text-text-on-accent uppercase select-none"
+        >
+          {labelled.name}
+        </div>
+      )}
     </div>
   );
 }
