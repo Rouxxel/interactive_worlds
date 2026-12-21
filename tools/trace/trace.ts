@@ -1,20 +1,25 @@
-// Dev-only authoring tool for the Battleworld map data (never imported by src/).
-// Run with `npm run trace -- <command>`; Node strips the types, so keep this file erasable TS.
+// Dev-only authoring tool for each world's map data (never imported by src/).
+// Run with `npm run trace -- [--world <slug>] <command>`; Node strips the types, so keep this file
+// erasable TS. `--world` (default battleworld) picks the reference image and the per-world inputs:
+//   documentation/references/<slug>.(jpeg|jpg|png)    reference image (first one that exists)
+//   tools/trace/worlds/<slug>/calibration.json        output of calibrate, input of extract
+//   tools/trace/worlds/<slug>/seeds.json              input of extract
 //
 // Commands:
 //   calibrate [--max-residual <px>]  Detect the reference graticule crossings, build the
 //                                    pixel <-> lon/lat correction mesh, check it (leave-one-out
-//                                    and round trip), write tools/trace/calibration.json.
+//                                    and round trip), write the world's calibration.json.
 //                                    Standard projections are fitted as diagnostics only.
 //   extract <id|--all> [--out <path>] Grow seeded colour masks (seeds.json) over the reference,
 //                                    trace and inverse-map their outlines, and print a draft
 //                                    RFC 7946 FeatureCollection (stdout, or --out outside public/).
 //
-// The reference JPEG (documentation/references/battleworld.jpeg) is local-only material: the
-// tool reads it but never copies, embeds or writes any of its pixels.
+// The reference image is local-only material: the tool reads it but never copies, embeds or writes
+// any of its pixels.
 
-import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, extname, relative, resolve } from "node:path";
+import { inflateSync } from "node:zlib";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { contours } from "d3-contour";
 import { geoNaturalEarth1, type GeoProjection } from "d3-geo";
@@ -24,9 +29,69 @@ import { decode } from "jpeg-js";
 
 const TOOL_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(TOOL_DIR, "../..");
-export const REFERENCE_PATH = resolve(REPO_ROOT, "documentation/references/battleworld.jpeg");
-export const CALIBRATION_PATH = resolve(TOOL_DIR, "calibration.json");
 const DEFAULT_MAX_RESIDUAL_PX = 4;
+
+// ---------------------------------------------------------------------------
+// Worlds: --world argument and per-world paths
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_WORLD = "battleworld";
+/** Reference image extensions, in lookup order. */
+export const REFERENCE_EXTENSIONS = ["jpeg", "jpg", "png"] as const;
+/** World slugs as used in public/data/<slug>/ and the registry: lowercase words joined by hyphens. */
+const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export interface WorldPaths {
+  slug: string;
+  /** tools/trace/worlds/<slug>/ */
+  dir: string;
+  calibration: string;
+  seeds: string;
+  /** documentation/references/<slug>.<ext> for every supported extension, in lookup order. */
+  referenceCandidates: string[];
+}
+
+export function worldPaths(slug: string, repoRoot = REPO_ROOT): WorldPaths {
+  const dir = resolve(repoRoot, "tools/trace/worlds", slug);
+  return {
+    slug,
+    dir,
+    calibration: resolve(dir, "calibration.json"),
+    seeds: resolve(dir, "seeds.json"),
+    referenceCandidates: REFERENCE_EXTENSIONS.map((ext) => resolve(repoRoot, "documentation/references", `${slug}.${ext}`)),
+  };
+}
+
+/** The first existing reference image of a world, or null when there is none. */
+export function findReference(paths: WorldPaths, exists: (path: string) => boolean = existsSync): string | null {
+  return paths.referenceCandidates.find((p) => exists(p)) ?? null;
+}
+
+export type WorldArgs = { world: string; rest: string[] } | { error: string };
+
+/** Takes `--world <slug>` (before or after the command) out of argv; the world defaults to battleworld. */
+export function parseWorldArgs(argv: string[]): WorldArgs {
+  const rest: string[] = [];
+  let world: string | null = null;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    let value: string;
+    if (arg === "--world") value = argv[++i] ?? "";
+    else if (arg.startsWith("--world=")) value = arg.slice("--world=".length);
+    else {
+      rest.push(arg);
+      continue;
+    }
+    if (world !== null) return { error: "--world given more than once" };
+    if (!SLUG_PATTERN.test(value)) {
+      return { error: value ? `--world: invalid slug "${value}" (lowercase letters, digits and hyphens)` : "--world needs a slug" };
+    }
+    world = value;
+  }
+  return { world: world ?? DEFAULT_WORLD, rest };
+}
+
+const DEFAULT_PATHS = worldPaths(DEFAULT_WORLD);
 
 // ---------------------------------------------------------------------------
 // Pixel <-> lon/lat (mesh-backed)
@@ -190,7 +255,7 @@ export function pixelToLonLat(cal: Calibration, pixel: Point): Point | null {
   return modelPixelToLonLat(modelOf(cal), pixel);
 }
 
-export function readCalibration(path = CALIBRATION_PATH): CalibrationFile {
+export function readCalibration(path = DEFAULT_PATHS.calibration): CalibrationFile {
   return JSON.parse(readFileSync(path, "utf8")) as CalibrationFile;
 }
 
@@ -223,7 +288,7 @@ interface Gray {
 }
 
 function loadGray(path: string): Gray {
-  const img = decode(readFileSync(path), { useTArray: true, maxMemoryUsageInMB: 2048 });
+  const img = loadRgba(path);
   const n = img.width * img.height;
   const v = new Float32Array(n);
   const background = new Uint8Array(n);
@@ -1175,8 +1240,8 @@ export interface CalibrationFile extends Calibration {
 const round = (v: number, digits = 2) => Number(v.toFixed(digits));
 const ROUND_TRIP_MAX_PX = 0.5;
 
-export function calibrate(maxResidualPx = DEFAULT_MAX_RESIDUAL_PX): CalibrationFile {
-  const img = loadGray(REFERENCE_PATH);
+export function calibrate(referencePath: string, maxResidualPx = DEFAULT_MAX_RESIDUAL_PX): CalibrationFile {
+  const img = loadGray(referencePath);
   const grid = detectGraticule(img);
   const o = grid.outline;
 
@@ -1290,7 +1355,7 @@ export function calibrate(maxResidualPx = DEFAULT_MAX_RESIDUAL_PX): CalibrationF
       unmapped: trip.unmapped,
     },
     reference: {
-      file: relative(REPO_ROOT, REFERENCE_PATH).replaceAll("\\", "/"),
+      file: relative(REPO_ROOT, referencePath).replaceAll("\\", "/"),
       width: img.width,
       height: img.height,
     },
@@ -1336,8 +1401,6 @@ export function calibrate(maxResidualPx = DEFAULT_MAX_RESIDUAL_PX): CalibrationF
 //    enclosed by a single region are filled.
 // 6. Outlines: d3-contour on each region mask, inverse-mapped, simplified to `simplifyDeg`, wound
 //    RFC 7946 style (exterior counter-clockwise). Several parts make a MultiPolygon.
-
-export const SEEDS_PATH = resolve(TOOL_DIR, "seeds.json");
 
 export type FeatureKind = "region" | "wall" | "unclaimed";
 const FEATURE_KINDS: readonly FeatureKind[] = ["region", "wall", "unclaimed"];
@@ -1452,7 +1515,7 @@ export function parseSeeds(value: unknown): SeedsFile {
   return file as SeedsFile;
 }
 
-export function readSeeds(path = SEEDS_PATH): SeedsFile {
+export function readSeeds(path = DEFAULT_PATHS.seeds): SeedsFile {
   return parseSeeds(JSON.parse(readFileSync(path, "utf8")));
 }
 
@@ -2306,9 +2369,97 @@ export function ovalInside(cal: Calibration, marginPx: number): (x: number, y: n
   };
 }
 
-export function loadRgba(path = REFERENCE_PATH): RgbaImage {
-  const img = decode(readFileSync(path), { useTArray: true, maxMemoryUsageInMB: 2048 });
+/** Decodes a JPEG or PNG reference image (by extension) to RGBA. */
+export function loadRgba(path: string): RgbaImage {
+  const bytes = readFileSync(path);
+  if (extname(path).toLowerCase() === ".png") return decodePng(bytes);
+  const img = decode(bytes, { useTArray: true, maxMemoryUsageInMB: 2048 });
   return { width: img.width, height: img.height, data: img.data };
+}
+
+const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+/** Samples per pixel by PNG colour type: grey, RGB, palette, grey + alpha, RGBA. */
+const PNG_CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+
+/** Minimal PNG decoder (8-bit, non-interlaced, any colour type) so a reference can be a PNG. */
+export function decodePng(bytes: Uint8Array): RgbaImage {
+  const fail = (msg: string): never => {
+    throw new Error(`PNG reference: ${msg}`);
+  };
+  if (bytes.length < 8 || PNG_SIGNATURE.some((b, i) => bytes[i] !== b)) fail("not a PNG file");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let width = 0;
+  let height = 0;
+  let colourType = -1;
+  let palette: Uint8Array | null = null;
+  let transparency: Uint8Array | null = null;
+  const idat: Uint8Array[] = [];
+  for (let at = 8; at + 8 <= bytes.length; ) {
+    const length = view.getUint32(at);
+    const type = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
+    const body = bytes.subarray(at + 8, at + 8 + length);
+    if (type === "IHDR") {
+      width = view.getUint32(at + 8);
+      height = view.getUint32(at + 12);
+      const [bitDepth, colour, , , interlace] = body.subarray(8, 13);
+      colourType = colour;
+      if (bitDepth !== 8) fail(`bit depth ${bitDepth} is not supported (8 only)`);
+      if (!(colour in PNG_CHANNELS)) fail(`unknown colour type ${colour}`);
+      if (interlace !== 0) fail("interlaced images are not supported");
+    } else if (type === "PLTE") palette = body;
+    else if (type === "tRNS") transparency = body;
+    else if (type === "IDAT") idat.push(body);
+    else if (type === "IEND") break;
+    at += 12 + length;
+  }
+  if (width === 0 || height === 0) fail("missing IHDR");
+  if (colourType === 3 && !palette) fail("palette image without PLTE");
+  const channels = PNG_CHANNELS[colourType];
+  const stride = width * channels;
+  const raw = inflateSync(Buffer.concat(idat));
+  if (raw.length < height * (stride + 1)) fail("truncated image data");
+  // Undo the per-row filters (bytes per pixel = channels at 8 bits per sample).
+  const px = new Uint8Array(height * stride);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    const src = y * (stride + 1) + 1;
+    const row = y * stride;
+    if (filter > 4) fail(`unknown row filter ${filter}`);
+    for (let i = 0; i < stride; i++) {
+      const a = i >= channels ? px[row + i - channels] : 0;
+      const b = y > 0 ? px[row - stride + i] : 0;
+      const c = i >= channels && y > 0 ? px[row - stride + i - channels] : 0;
+      let pred = 0;
+      if (filter === 1) pred = a;
+      else if (filter === 2) pred = b;
+      else if (filter === 3) pred = (a + b) >> 1;
+      else if (filter === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a);
+        const pb = Math.abs(p - b);
+        const pc = Math.abs(p - c);
+        pred = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      px[row + i] = (raw[src + i] + pred) & 255;
+    }
+  }
+  const data = new Uint8Array(4 * width * height);
+  for (let i = 0; i < width * height; i++) {
+    const o = 4 * i;
+    const p = i * channels;
+    if (colourType === 0 || colourType === 4) {
+      data[o] = data[o + 1] = data[o + 2] = px[p];
+      data[o + 3] = colourType === 4 ? px[p + 1] : 255;
+    } else if (colourType === 2 || colourType === 6) {
+      data.set(px.subarray(p, p + 3), o);
+      data[o + 3] = colourType === 6 ? px[p + 3] : 255;
+    } else {
+      const k = px[p];
+      data.set((palette as Uint8Array).subarray(3 * k, 3 * k + 3), o);
+      data[o + 3] = transparency && k < transparency.length ? transparency[k] : 255;
+    }
+  }
+  return { width, height, data };
 }
 
 // ---------------------------------------------------------------------------
@@ -2366,21 +2517,39 @@ function printReport(cal: CalibrationFile): void {
 }
 
 const USAGE = [
-  "usage: npm run trace -- calibrate [--max-residual <px>]",
-  "       npm run trace -- extract <id|--all> [--out <path>]",
+  "usage: npm run trace -- [--world <slug>] calibrate [--max-residual <px>]",
+  "       npm run trace -- [--world <slug>] extract <id|--all> [--out <path>]",
+  `       --world defaults to ${DEFAULT_WORLD}`,
 ].join("\n");
 
-function runCalibrate(rest: string[]): number {
+const repoRel = (path: string) => relative(REPO_ROOT, path).replaceAll("\\", "/");
+
+/** The world's reference image, or null after printing which files were looked for. */
+function requireReference(paths: WorldPaths): string | null {
+  const reference = findReference(paths);
+  if (!reference) {
+    console.error(
+      `no reference image for world "${paths.slug}": expected one of ${paths.referenceCandidates.map(repoRel).join(", ")} ` +
+        "(local-only, never committed)",
+    );
+  }
+  return reference;
+}
+
+function runCalibrate(paths: WorldPaths, rest: string[]): number {
   const flag = rest.indexOf("--max-residual");
   const maxResidual = flag >= 0 ? Number(rest[flag + 1]) : DEFAULT_MAX_RESIDUAL_PX;
   if (!Number.isFinite(maxResidual) || maxResidual <= 0) {
     console.error("--max-residual needs a positive number of pixels");
     return 2;
   }
-  const cal = calibrate(maxResidual);
-  writeFileSync(CALIBRATION_PATH, formatJson(cal));
+  const reference = requireReference(paths);
+  if (!reference) return 2;
+  const cal = calibrate(reference, maxResidual);
+  mkdirSync(paths.dir, { recursive: true });
+  writeFileSync(paths.calibration, formatJson(cal));
   printReport(cal);
-  console.log(`wrote ${relative(REPO_ROOT, CALIBRATION_PATH)}`);
+  console.log(`wrote ${repoRel(paths.calibration)}`);
   if (!cal.withinTolerance) {
     console.error("\nthe mesh calibration is outside tolerance; calibration.json is marked withinTolerance: false");
     return 1;
@@ -2399,7 +2568,7 @@ function checkOutPath(path: string): string | null {
   return /^(public|src)(\/|$)/.test(rel) ? `refusing to write a draft into ${rel}; write it outside public/ and src/` : null;
 }
 
-function runExtract(rest: string[]): number {
+function runExtract(paths: WorldPaths, rest: string[]): number {
   const outFlag = rest.indexOf("--out");
   const out = outFlag >= 0 ? rest[outFlag + 1] : undefined;
   if (outFlag >= 0 && !out) {
@@ -2419,14 +2588,26 @@ function runExtract(rest: string[]): number {
       return 2;
     }
   }
-  const seeds = readSeeds();
+  const missing: [string, string, string][] = [
+    ["seeds", paths.seeds, "write it first (see tools/trace/README.md)"],
+    ["calibration", paths.calibration, `run \`npm run trace -- --world ${paths.slug} calibrate\` first`],
+  ];
+  for (const [what, path, hint] of missing) {
+    if (!existsSync(path)) {
+      console.error(`no ${what} for world "${paths.slug}": ${repoRel(path)} is missing; ${hint}`);
+      return 2;
+    }
+  }
+  const reference = requireReference(paths);
+  if (!reference) return 2;
+  const seeds = readSeeds(paths.seeds);
   const wanted = all ? null : positional[0];
   if (wanted && !seeds.features.some((f) => f.id === wanted)) {
     console.error(`unknown id ${wanted}; seeds.json has: ${seeds.features.map((f) => f.id).join(", ")}`);
     return 2;
   }
-  const cal = readCalibration();
-  const result = extractFeatures(loadRgba(), seeds.features, ovalPixelToLonLat(cal, EDGE_SNAP_PX), {
+  const cal = readCalibration(paths.calibration);
+  const result = extractFeatures(loadRgba(reference), seeds.features, ovalPixelToLonLat(cal, EDGE_SNAP_PX), {
     scale: seeds.scale,
     inside: ovalInside(cal, OVAL_MARGIN_PX),
   });
@@ -2450,9 +2631,15 @@ function runExtract(rest: string[]): number {
 }
 
 function main(argv: string[]): number {
-  const [command, ...rest] = argv;
-  if (command === "calibrate") return runCalibrate(rest);
-  if (command === "extract") return runExtract(rest);
+  const args = parseWorldArgs(argv);
+  if ("error" in args) {
+    console.error(`${args.error}\n${USAGE}`);
+    return 2;
+  }
+  const paths = worldPaths(args.world);
+  const [command, ...rest] = args.rest;
+  if (command === "calibrate") return runCalibrate(paths, rest);
+  if (command === "extract") return runExtract(paths, rest);
   console.error(USAGE);
   return 2;
 }

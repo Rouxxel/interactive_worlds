@@ -21,7 +21,7 @@
 - **Lint:** ESLint `10.17.0` (flat config) + `typescript-eslint` `8.76.0` + `eslint-plugin-react-hooks` `7.1.1` + `globals` `17.15.0`.
 - **Types:** `@types/three` `0.187.0`, `@types/react` `19.3.3`, `@types/react-dom` `19.3.0`, `@types/d3-geo` `3.1.1`, `@types/d3-zoom` `3.0.9`, `@types/node` `24`, `@types/d3-contour` `3.0.6`. `d3-geo-projection` has no published types; `tools/trace/d3-geo-projection.d.ts` declares only the functions the tool uses.
 - **TypeScript config:** `strict: true`, `skipLibCheck: false` (the spike passes without it).
-- **Authoring tools (dev-only, never shipped):** `jpeg-js` `0.4.4`, `d3-contour` `4.0.3` and `d3-geo-projection` `4.0.1`. Used by `tools/trace/`, which turns the local, uncommitted reference JPEG into draft GeoJSON.
+- **Authoring tools (dev-only, never shipped):** `jpeg-js` `0.4.4`, `d3-contour` `4.0.3` and `d3-geo-projection` `4.0.1`. Used by `tools/trace/`, which turns a world's local, uncommitted reference image into draft GeoJSON (JPEG through `jpeg-js`; PNG through a small built-in decoder on `node:zlib`).
 - **Performance audit:** `@lhci/cli` `0.17.0` (Lighthouse CI, run on demand against a preview or production URL).
 - **Database / Infra:** None. Static assets only. Hosting on **Vercel** through its GitHub integration on `Rouxxel/interactive_worlds`: PRs get preview deployments and `main` deploys to production. Agents hold no Vercel credentials. CI is GitHub Actions.
 
@@ -35,6 +35,6 @@ All commands run from the repo root. On this Windows machine under Git Bash, cal
 - **Test (Single File/Slice):** `npx vitest run <path/to/file.test.ts>`
 - **Test (Full Suite):** `npm test` (= `vitest run`, including the data-integrity tests in `src/data/*.test.ts`)
 - **E2E:** `npm run test:e2e` (= `playwright test`; starts `vite preview --port 4197 --strictPort` itself). First run on a machine: `npx playwright install chromium`.
-- **Data trace (authoring, local only):** `npm run trace -- <domain-id|--all>`. Requires `documentation/references/battleworld.jpeg` on disk.
+- **Data trace (authoring, local only):** `npm run trace -- [--world <slug>] calibrate` and `npm run trace -- [--world <slug>] extract <id|--all> [--out <path>]` (`--world` defaults to `battleworld`). Requires `documentation/references/<slug>.(jpeg|jpg|png)` on disk; per-world inputs live in `tools/trace/worlds/<slug>/`.
 - **Lighthouse (on demand):** `npx lhci autorun --collect.url=<deployed-url>`
 - **CI (GitHub Actions, every PR and push to `main`):** `npm ci` → `npm run lint` → `npm run typecheck` → `npm test` → `npm run build` → `npx playwright install --with-deps chromium` → `npm run test:e2e`

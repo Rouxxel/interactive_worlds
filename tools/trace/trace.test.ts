@@ -1,11 +1,18 @@
 // Synthetic in-memory images only: the reference map is local-only and never read in tests.
+import { resolve } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_WORLD,
+  decodePng,
   extractFeatures,
+  findReference,
   parseSeeds,
+  parseWorldArgs,
   ringArea,
   simplifyLine,
   traceWall,
+  worldPaths,
   type ExtractedFeature,
   type PixelToLonLat,
   type Point,
@@ -151,5 +158,129 @@ describe("parseSeeds", () => {
     ["a bad scale", { ...ok, scale: 0 }, /scale/],
   ])("rejects %s", (_, value, message) => {
     expect(() => parseSeeds(value)).toThrow(message);
+  });
+});
+
+describe("parseWorldArgs", () => {
+  it("defaults to battleworld and keeps the command arguments", () => {
+    expect(parseWorldArgs(["extract", "--all", "--out", "x.json"])).toEqual({
+      world: DEFAULT_WORLD,
+      rest: ["extract", "--all", "--out", "x.json"],
+    });
+    expect(DEFAULT_WORLD).toBe("battleworld");
+  });
+
+  it.each([
+    ["before the command", ["--world", "other-world", "calibrate", "--max-residual", "3"]],
+    ["after the command", ["calibrate", "--max-residual", "3", "--world", "other-world"]],
+    ["in --world= form", ["calibrate", "--world=other-world", "--max-residual", "3"]],
+  ])("takes --world %s out of argv", (_, argv) => {
+    expect(parseWorldArgs(argv)).toEqual({ world: "other-world", rest: ["calibrate", "--max-residual", "3"] });
+  });
+
+  it.each([
+    ["a missing slug", ["calibrate", "--world"], /needs a slug/],
+    ["an empty slug", ["--world=", "calibrate"], /needs a slug/],
+    ["a path as slug", ["--world", "../battleworld", "calibrate"], /invalid slug/],
+    ["an uppercase slug", ["--world", "BattleWorld", "calibrate"], /invalid slug/],
+    ["a repeated flag", ["--world", "a", "--world", "b", "calibrate"], /more than once/],
+  ])("rejects %s", (_, argv, message) => {
+    const result = parseWorldArgs(argv);
+    expect("error" in result && result.error).toMatch(message);
+  });
+});
+
+describe("worldPaths / findReference", () => {
+  const root = resolve("/repo");
+  const paths = worldPaths("new-world", root);
+
+  it("puts calibration and seeds in tools/trace/worlds/<slug>/", () => {
+    expect(paths.dir).toBe(resolve(root, "tools/trace/worlds/new-world"));
+    expect(paths.calibration).toBe(resolve(root, "tools/trace/worlds/new-world/calibration.json"));
+    expect(paths.seeds).toBe(resolve(root, "tools/trace/worlds/new-world/seeds.json"));
+  });
+
+  it("looks for the reference as jpeg, then jpg, then png", () => {
+    expect(paths.referenceCandidates).toEqual(
+      ["jpeg", "jpg", "png"].map((ext) => resolve(root, `documentation/references/new-world.${ext}`)),
+    );
+  });
+
+  it("returns the first existing reference, or null", () => {
+    const [jpeg, jpg, png] = paths.referenceCandidates;
+    expect(findReference(paths, (p) => p === jpg || p === png)).toBe(jpg);
+    expect(findReference(paths, (p) => p === png)).toBe(png);
+    expect(findReference(paths, (p) => p === jpeg || p === png)).toBe(jpeg);
+    expect(findReference(paths, () => false)).toBeNull();
+  });
+});
+
+/** Encodes a tiny non-interlaced 8-bit PNG, cycling through every row filter. */
+function encodePng(width: number, height: number, colourType: number, channels: number, px: Uint8Array, extra: [string, Uint8Array][] = []) {
+  const chunk = (type: string, body: Uint8Array) => {
+    const out = Buffer.alloc(12 + body.length);
+    out.writeUInt32BE(body.length, 0);
+    out.write(type, 4, "latin1");
+    out.set(body, 8);
+    out.writeUInt32BE(crc32(out.subarray(4, 8 + body.length)), 8 + body.length);
+    return out;
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr.set([8, colourType, 0, 0, 0], 8);
+  const stride = width * channels;
+  const raw = Buffer.alloc(height * (stride + 1));
+  for (let y = 0; y < height; y++) {
+    const filter = y % 5;
+    raw[y * (stride + 1)] = filter;
+    for (let i = 0; i < stride; i++) {
+      const at = (yy: number, ii: number) => (yy >= 0 && ii >= 0 ? px[yy * stride + ii] : 0);
+      const a = at(y, i - channels);
+      const b = at(y - 1, i);
+      const c = at(y - 1, i - channels);
+      const p = a + b - c;
+      const paeth = Math.abs(p - a) <= Math.abs(p - b) && Math.abs(p - a) <= Math.abs(p - c) ? a : Math.abs(p - b) <= Math.abs(p - c) ? b : c;
+      const pred = [0, a, b, (a + b) >> 1, paeth][filter];
+      raw[y * (stride + 1) + 1 + i] = (px[y * stride + i] - pred) & 255;
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", ihdr),
+    ...extra.map(([type, body]) => chunk(type, body)),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", new Uint8Array(0)),
+  ]);
+}
+
+describe("decodePng", () => {
+  const W = 7;
+  const H = 6;
+  const rgbAt = (x: number, y: number): Rgb => [(x * 37 + y * 11) & 255, (x * 5 + y * 53) & 255, (x * y * 17 + 200) & 255];
+
+  it("decodes RGB through every row filter", () => {
+    const px = new Uint8Array(W * H * 3);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) px.set(rgbAt(x, y), 3 * (y * W + x));
+    const img = decodePng(encodePng(W, H, 2, 3, px));
+    expect([img.width, img.height]).toEqual([W, H]);
+    expect(img.data).toEqual(paint(W, H, rgbAt).data);
+  });
+
+  it("decodes RGBA, grey and palette images", () => {
+    const rgba = decodePng(encodePng(1, 1, 6, 4, Uint8Array.from([1, 2, 3, 4])));
+    expect(Array.from(rgba.data)).toEqual([1, 2, 3, 4]);
+    const grey = decodePng(encodePng(2, 1, 0, 1, Uint8Array.from([9, 250])));
+    expect(Array.from(grey.data)).toEqual([9, 9, 9, 255, 250, 250, 250, 255]);
+    const palette = Uint8Array.from([10, 20, 30, 40, 50, 60]);
+    const indexed = decodePng(encodePng(2, 1, 3, 1, Uint8Array.from([1, 0]), [["PLTE", palette], ["tRNS", Uint8Array.from([7])]]));
+    expect(Array.from(indexed.data)).toEqual([40, 50, 60, 255, 10, 20, 30, 7]);
+  });
+
+  it("rejects what it cannot decode", () => {
+    expect(() => decodePng(Uint8Array.from([255, 216, 255, 224, 0, 0, 0, 0]))).toThrow(/not a PNG/);
+    const sixteenBit = encodePng(1, 1, 0, 1, Uint8Array.from([0]));
+    sixteenBit[8 + 8 + 8] = 16; // IHDR bit depth
+    expect(() => decodePng(sixteenBit)).toThrow(/bit depth 16/);
   });
 });

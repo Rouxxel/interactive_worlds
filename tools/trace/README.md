@@ -1,16 +1,28 @@
-# tools/trace — Battleworld map authoring
+# tools/trace — map authoring, per world
 
-Dev-only Node scripts that turn the reference map into **draft** GeoJSON. A person then corrects the draft by hand. Nothing in `src/` imports this folder, and nothing here ships in the app.
+Dev-only Node scripts that turn a world's reference map into **draft** GeoJSON. A person then corrects the draft by hand. Nothing in `src/` imports this folder, and nothing here ships in the app.
 
 Run everything through npm. Node strips the TypeScript types itself, so there is no build step:
 
 ```sh
-npm run trace -- <command> [options]
+npm run trace -- [--world <slug>] <command> [options]
 ```
+
+## Worlds
+
+Every command works on one world, chosen with `--world <slug>` (before or after the command; `--world=<slug>` also works). It defaults to `battleworld`, so `npm run trace -- calibrate` and `npm run trace -- --world battleworld calibrate` are the same run. The slug is the world's id from `src/worlds/registry.ts` and `public/data/<slug>/`: lowercase letters, digits and hyphens.
+
+| Path | Role |
+| --- | --- |
+| `documentation/references/<slug>.jpeg` (or `.jpg`, `.png`; the first that exists) | The reference map. Local-only, never committed |
+| `tools/trace/worlds/<slug>/calibration.json` | Output of `calibrate`, input of `extract` |
+| `tools/trace/worlds/<slug>/seeds.json` | Hand-written input of `extract` |
+
+A missing reference, seeds file or calibration stops the command with exit code `2` and names the file it expected. PNG references must be 8-bit and non-interlaced (any colour type).
 
 ## The reference image is local-only
 
-The tool reads `documentation/references/battleworld.jpeg`. That file is third-party artwork, kept only on the authoring machine; git ignores `documentation/references/`. Worktrees get a copy from `.factory/worktree-bootstrap.txt`.
+The tool reads `documentation/references/<slug>.<ext>` (for Battleworld, `battleworld.jpeg`). That file is third-party artwork, kept only on the authoring machine; git ignores `documentation/references/`. Worktrees get a copy from `.factory/worktree-bootstrap.txt`.
 
 - Never commit it, never copy it into `src/` or `public/`, and never embed its pixels in any output.
 - The tool writes only numbers: fit parameters, pixel coordinates of grid intersections, and polygon coordinates.
@@ -18,7 +30,7 @@ The tool reads `documentation/references/battleworld.jpeg`. That file is third-p
 
 ## Authoring workflow
 
-1. **Calibrate:** `npm run trace -- calibrate [--max-residual <px>]`
+1. **Calibrate:** `npm run trace -- [--world <slug>] calibrate [--max-residual <px>]`
    - **Detect the grid:** finds the oval outline and the light lat/lon grid in the reference, ignoring titles and legend panels.
    - **Find crossings:** follows every parallel and meridian and intersects them.
      - It re-measures each crossing locally. It then "snaps" crossings the line tracker missed: the expected position is predicted from the mesh and confirmed by a meridian segment both above and below the parallel.
@@ -28,13 +40,13 @@ The tool reads `documentation/references/battleworld.jpeg`. That file is third-p
      - leave-one-out: each crossing is predicted from the mesh rebuilt without it, and the RMS must be ≤ 4 px;
      - round trip: pixel → lon/lat → pixel on 1000 random in-oval points must stay within 0.5 px, with none left unmapped.
    - **Diagnostics only:** fits `geoRobinson`, `geoMollweide` and `geoNaturalEarth1` (least-squares scale and translate), and prints their residuals.
-   - **Output:** writes `calibration.json` and exits `0` if both mesh checks pass. Otherwise it exits `1` and sets `"withinTolerance": false`.
-2. **Seeds:** `seeds.json` has one entry per domain id (the PRD legend slugs) and per unlabelled land area (`unclaimed-<n>`):
+   - **Output:** writes `tools/trace/worlds/<slug>/calibration.json` and exits `0` if both mesh checks pass. Otherwise it exits `1` and sets `"withinTolerance": false`.
+2. **Seeds:** `tools/trace/worlds/<slug>/seeds.json` has one entry per domain id (the PRD legend slugs) and per unlabelled land area (`unclaimed-<n>`):
    - `seeds`: reference pixels `[x, y]` inside the area. Edge-split domains (`domain-of-apocalypse`, `limbo`, `the-deadlands`) get one seed per map edge; a domain with differently coloured patches (Weirdworld's red stripe) gets one seed per patch.
    - `tolerance`: CIE76 delta E from the region's mean colour (raise it for areas washed out by the white beam, e.g. `higher-avalon`, `manhattan`).
    - `kind`: `region`, `unclaimed`, or `wall`. A wall seed sits on the stroke (`the-shield`); its tolerance is the delta E from the stroke colour.
    - `scale`: the downsampling factor for the masks (2 = half resolution).
-3. **Extract:** `npm run trace -- extract <id|--all> [--out <path>]` writes a draft RFC 7946 FeatureCollection (`Feature.id` = seed id, `properties.kind`) to stdout or `--out`, and a per-feature summary to stderr. Write drafts outside the repo (e.g. your temp folder); the tool refuses `public/` and `src/`. Every seed runs even for a single id, because the regions compete for pixels. When piping stdout, use `npm run -s trace -- extract ...` so npm's banner stays out of the JSON.
+3. **Extract:** `npm run trace -- [--world <slug>] extract <id|--all> [--out <path>]` writes a draft RFC 7946 FeatureCollection (`Feature.id` = seed id, `properties.kind`) to stdout or `--out`, and a per-feature summary to stderr. Write drafts outside the repo (e.g. your temp folder); the tool refuses `public/` and `src/`. Every seed runs even for a single id, because the regions compete for pixels. When piping stdout, use `npm run -s trace -- extract ...` so npm's banner stays out of the JSON.
    - **Wall:** followed column by column along the stroke colour from its seed to the map edges; a `LineString`.
    - **Classify:** the image is box-downsampled, then each pixel is water (saturated cyan-blue, opened so the thin cyan grid lines on land drop out and closed so grid lines over water join it), grid (light grey lines, labels, thin bright ridges), barrier (dark borders, the wall band) or land.
    - **Grow:** colours are blurred over land pixels only, in CIE Lab, so grid pixels take the colour of the land around them. All seeds grow at once, cheapest pixel first. Pixels within `tolerance` refine a seed's mean colour; growth continues up to 2.5 x `tolerance` so texture and shading go to the most similar neighbour. Water and barriers stop it.
@@ -46,7 +58,20 @@ The tool reads `documentation/references/battleworld.jpeg`. That file is third-p
    - Split antimeridian and edge-cut domains into MultiPolygons.
    - Keep `Feature.id` equal to the domain id.
    - geojson.io writes RFC 7946 winding. The app rewinds it on load, because d3-geo's spherical winding is the opposite one.
-5. **Commit the GeoJSON only:** save the corrected file as `public/data/battleworld/map.geojson` and commit it, along with `seeds.json` and `calibration.json` if they changed. Draft outputs and the reference image stay uncommitted.
+5. **Commit the GeoJSON only:** save the corrected file as `public/data/<slug>/map.geojson` and commit it, along with the world's `seeds.json` and `calibration.json` if they changed. Draft outputs and the reference image stay uncommitted.
+
+## Tracing a new world
+
+The steps below need no change to `trace.ts`. If a new map seems to need one, raise it through triage rather than patching the tool inside the world's PR.
+
+1. **Pick the slug** (for example `new-world`). Use the same slug as the world's data pack `public/data/<slug>/` and its registry entry.
+2. **Add the reference:** save the map as `documentation/references/<slug>.jpeg` (or `.jpg`, `.png`). It stays local: never `git add` it.
+3. **Calibrate:** `npm run trace -- --world <slug> calibrate`. This creates `tools/trace/worlds/<slug>/calibration.json`. The detector expects the same kind of drawing as Battleworld: an oval map with a light lat/lon grid. Read the printed report: exit code `1` means the mesh is outside tolerance, so check the grid counts and the worst crossings before going on.
+4. **Write the seeds:** create `tools/trace/worlds/<slug>/seeds.json` in the format above (`scale`, plus one `features` entry per domain id, unclaimed area and wall). Read seed pixels off the reference in any image viewer.
+5. **Extract and iterate:** `npm run -s trace -- --world <slug> extract --all --out <temp>/<slug>.geojson`. Fix seeds and tolerances until the stderr summary has no surprising `CHECK` flags.
+6. **Hand-check and commit** as in steps 4 and 5 of the workflow: the corrected `public/data/<slug>/map.geojson`, plus `tools/trace/worlds/<slug>/calibration.json` and `seeds.json`. Before committing, check that no image is staged: `git diff --cached --name-only`.
+
+The rest of adding a world (data pack, registry line, optional theme) is in the adding-a-world guide (`documentation/guides/adding-a-world.md`).
 
 ## Coordinate convention
 
@@ -87,15 +112,15 @@ Use it through `readCalibration()`, `pixelToLonLat(cal, [x, y])` and `lonLatToPi
 
 | File | Purpose |
 | --- | --- |
-| `trace.ts` | CLI entry (`calibrate`, `extract`). Also exports `lonLatToPixel` / `pixelToLonLat` / `readCalibration` and the extraction core (`extractFeatures`, `traceWall`) |
-| `calibration.json` | Output of `calibrate`: the correction mesh, its checks, the crossings, and diagnostic projection fits |
-| `seeds.json` | Seed pixels, colour tolerance and kind for every domain, unclaimed area and the wall (input of `extract`) |
-| `trace.test.ts` | Unit tests for the extraction core on small synthetic images (never the reference) |
+| `trace.ts` | CLI entry (`--world`, `calibrate`, `extract`). Also exports `lonLatToPixel` / `pixelToLonLat` / `readCalibration`, the world helpers (`parseWorldArgs`, `worldPaths`, `findReference`), the image decoding (`loadRgba`, `decodePng`) and the extraction core (`extractFeatures`, `traceWall`) |
+| `worlds/<slug>/calibration.json` | Output of `calibrate`: the correction mesh, its checks, the crossings, and diagnostic projection fits |
+| `worlds/<slug>/seeds.json` | Seed pixels, colour tolerance and kind for every domain, unclaimed area and the wall (input of `extract`) |
+| `trace.test.ts` | Unit tests for the `--world` parsing, path resolution, PNG decoding and the extraction core, on small synthetic images (never the reference) |
 | `image-data.d.ts` | Declares the DOM `ImageData` subset that `@types/d3-array` (pulled in by `@types/d3-contour`) names, since `tsconfig.node.json` has no DOM lib |
 | `d3-geo-projection.d.ts` | Minimal local typings for the functions used from `d3-geo-projection`, which ships no types |
 | `README.md` | This workflow |
 
-## Calibration findings (reference as of M2-01)
+## Battleworld calibration findings (reference as of M2-01)
 
 - **Grid:** 20 straight parallels every 85 px, and 26 meridians every 119.6 px at the equator. Both sets are half-offset from the centre: no line runs along the equator or the central meridian. The oval's top and bottom are hidden behind the titles.
 - **Hand-drawn distortion:**
@@ -104,11 +129,9 @@ Use it through `readCalibration()`, `pixelToLonLat(cal, [x, y])` and `lonLatToPi
 - **Projection fits:** the best standard projection fit is about 20 px RMS (about 100 px max). That is why the mesh is the calibration.
 - **Mesh:** 420 crossings (348 tracked, 72 snapped). Leave-one-out 2.31 px RMS (17.6 px max, at sparse high-latitude and edge-adjacent crossings). The round-trip error is at the 1e-12 px level.
 
-## Extraction findings (seeds as of M2-02)
+## Battleworld extraction findings (seeds as of F-22)
 
-`extract --all` emits 42 features: 40 regions (three of them edge-split MultiPolygons), the wall and `unclaimed-1`. Check these by hand first:
-
-- **`unclaimed-1` (unlabelled land west of the compass):** its border with `domain-of-apocalypse` lies under the white beam from the Manhattan inset, where no border is drawn. The beam-lit salmon strip between it and western `limbo` also goes to `unclaimed-1`, but it is probably Limbo.
+`extract --all` emits 41 features: 40 regions (three of them edge-split MultiPolygons) and the wall. The unlabelled land west of the compass is part of `domain-of-apocalypse` (F-22), so there is no unclaimed area. Check these by hand first:
 - **Beam-washed areas:** `higher-avalon`, `manhattan`, and the western edges of `domain-of-apocalypse` and `limbo` are lightened by the beam. Their outlines there are the weakest.
 - **Tiny domains** (`spider-island`, `marville`, `the-eye-of-agamotto`, `manhattan`, `hala-field`) and the small `westchester`: the outlines are only a few vertices at 0.1°, and the label arrows are not part of them.
 - **`the-shield`:** a LineString along the stroke centre, from the west edge to the east edge (lon ±180).
