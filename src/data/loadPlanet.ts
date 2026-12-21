@@ -3,10 +3,8 @@ import * as z from "zod/mini";
 import { rewindForD3 } from "../geo/winding";
 import { isWorldSlug, type WorldSlug } from "../worlds/registry";
 import { DomainsFileSchema, PlanetFeatureCollectionSchema, SLUG_PATTERN, WorldManifestSchema } from "./schema";
-import type { Domain, DomainsFile, PlanetData, WorldData, WorldManifest } from "./schema";
+import type { Domain, DomainsFile, WorldData, WorldManifest } from "./schema";
 
-/** Old name of `WorldSlug`, kept with the `loadPlanet` alias until F-15. */
-export type PlanetSlug = WorldSlug;
 export type PlanetLoadErrorKind = "network" | "parse" | "schema";
 
 export class PlanetLoadError extends Error {
@@ -125,9 +123,4 @@ export async function loadWorld(slug: WorldSlug): Promise<WorldData> {
     byId: indexById(domains, domainsUrl),
     features: rewound,
   };
-}
-
-/** Thin alias of `loadWorld`, kept until its callers switch over (F-15). The data includes the manifest. */
-export function loadPlanet(slug: PlanetSlug): Promise<PlanetData> {
-  return loadWorld(slug);
 }
