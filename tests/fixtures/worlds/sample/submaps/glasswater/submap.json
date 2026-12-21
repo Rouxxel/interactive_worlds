@@ -1,0 +1,47 @@
+{
+  "domainId": "glasswater",
+  "name": "Glasswater",
+  "layers": [
+    { "id": "shore", "name": "SHORE" },
+    { "id": "sunken", "name": "SUNKEN" }
+  ],
+  "districts": [
+    {
+      "id": "stilt-market",
+      "name": "The Stilt Market",
+      "layer": "shore",
+      "summary": "The western half of Glasswater's lake country, where hundreds of stilt houses are lashed together by rope bridges into one sprawling floating bazaar. Boats tie up at every doorstep and goods change hands without anyone setting foot on solid ground. The market never closes; lantern-lit night trading is quieter but just as busy, and every family keeps a bell to call buyers to its landing.",
+      "tags": ["Fixture", "Market"],
+      "color": "#0e8f8f",
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "reed-channels",
+      "name": "The Reed Channels",
+      "layer": "shore",
+      "summary": "A maze of narrow waterways cut through reed beds taller than any boatman, filling the eastern half of the lake country. Only the channel guides know which passages stay open after the spring floods, and they guard that knowledge as a family trade. Fish weirs line every bend, and the rustle of the reeds is said to carry voices from one end of the maze to the other on still evenings.",
+      "tags": ["Fixture", "Waterways"],
+      "color": "#7f9119",
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "weir-islet",
+      "name": "Weir Islet",
+      "layer": "shore",
+      "summary": "A speck of firm ground at the eastern edge of the reed channels, barely large enough for the stone weir house that stands on it. The weir keepers open and close the sluices that set the water level for the whole lake country, so every quarrel about flooding ends on their doorstep. It is far too small to click on a map, which is exactly why this fixture marks it tiny.",
+      "tags": ["Fixture", "Islet"],
+      "color": "#b13bb3",
+      "loreStatus": "unverified",
+      "tiny": true
+    },
+    {
+      "id": "drowned-archive",
+      "name": "The Drowned Archive",
+      "layer": "sunken",
+      "summary": "Beneath the lakes lies a flooded hall of stone shelves, reached only by divers holding their breath or by the old bell-boats that sink on chains. The records cut into its walls predate every village above, and nobody has read them all. Scholars from the Stilt Market pay the channel guides well to row them over the right spot, where the water turns dark and perfectly still.",
+      "tags": ["Fixture", "Underwater"],
+      "color": "#3f57d6",
+      "loreStatus": "unverified"
+    }
+  ]
+}

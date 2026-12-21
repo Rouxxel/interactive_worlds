@@ -17,7 +17,8 @@ export class PlanetLoadError extends Error {
   }
 }
 
-async function fetchJson(url: string): Promise<unknown> {
+/** Fetches and parses one JSON file; rejects with a `PlanetLoadError` ("network" or "parse"). */
+export async function fetchJson(url: string): Promise<unknown> {
   let response: Response;
   try {
     response = await fetch(url);
@@ -34,7 +35,8 @@ async function fetchJson(url: string): Promise<unknown> {
   }
 }
 
-function validate<T>(schema: z.ZodMiniType<T>, data: unknown, url: string): T {
+/** Validates `data` against a zod schema; rejects with a `PlanetLoadError` ("schema"). */
+export function validate<T>(schema: z.ZodMiniType<T>, data: unknown, url: string): T {
   const result = schema.safeParse(data);
   if (!result.success) {
     throw new PlanetLoadError("schema", `${url} does not match the data contract:\n${z.prettifyError(result.error)}`, {

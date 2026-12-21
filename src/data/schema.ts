@@ -35,6 +35,8 @@ export const DomainSchema = z.object({
   notableLocations: z.optional(z.array(nonEmptyString)),
   tiny: z.optional(z.boolean()),
   loreStatus: LoreStatusSchema,
+  /** True <=> `submaps/<id>/` exists in the pack (ARCHITECTURE.md §6.1); absent = no sub-map. */
+  submap: z.optional(z.boolean()),
 });
 
 export const DomainsFileSchema = z.object({
@@ -146,4 +148,87 @@ export interface PlanetData {
 /** A loaded world: its manifest plus the planet data (ARCHITECTURE.md §5.3). */
 export interface WorldData extends PlanetData {
   manifest: WorldManifest;
+}
+
+// --- Sub-maps (ARCHITECTURE.md §6): submaps/<domain-id>/submap.json and map.geojson ---
+
+export const SubmapLayerSchema = z.object({
+  /** Unique within the sub-map; the first layer is the default. */
+  id: slug,
+  /** Toggle label, e.g. "SURFACE". */
+  name: nonEmptyString,
+});
+
+export const DistrictSchema = z.object({
+  /** Unique within the sub-map; equals its feature id. */
+  id: slug,
+  name: nonEmptyString,
+  /** A `SubmapLayer.id` of this sub-map (checked by `loadSubmap`). */
+  layer: slug,
+  universe: z.optional(nonEmptyString),
+  summary: nonEmptyString,
+  tags: z.optional(z.array(nonEmptyString)),
+  color: z.string().check(z.regex(COLOR_PATTERN)),
+  loreStatus: LoreStatusSchema,
+  /** Only for districts under 2 % of their layer's area (checked by the integrity suite). */
+  tiny: z.optional(z.boolean()),
+});
+
+export const SubmapFileSchema = z.object({
+  /** Equals the folder name and a `Domain.id` with `submap: true`. */
+  domainId: slug,
+  /** Breadcrumb name, e.g. "Manhattan". */
+  name: nonEmptyString,
+  layers: z.array(SubmapLayerSchema).check(z.minLength(1)),
+  districts: z.array(DistrictSchema).check(z.minLength(1)),
+});
+
+/** Sub-map geometry is planar (§6.3): unitless [x, y] in a 0–1000 box, y pointing down. */
+const PlanarCoord = z.number().check(z.gte(0), z.lte(1000));
+const PlanarPositionSchema = z.tuple([PlanarCoord, PlanarCoord]);
+const PlanarRingSchema = z.array(PlanarPositionSchema).check(z.minLength(4));
+const PlanarPolygonCoordsSchema = z.array(PlanarRingSchema).check(z.minLength(1));
+
+export const PlanarPolygonSchema = z.object({ type: z.literal("Polygon"), coordinates: PlanarPolygonCoordsSchema });
+export const PlanarMultiPolygonSchema = z.object({
+  type: z.literal("MultiPolygon"),
+  coordinates: z.array(PlanarPolygonCoordsSchema).check(z.minLength(1)),
+});
+const PlanarAreaGeometrySchema = z.union([PlanarPolygonSchema, PlanarMultiPolygonSchema]);
+
+/** One district: `id` is the `District.id`. */
+export const DistrictFeatureSchema = z.object({
+  type: z.literal("Feature"),
+  id: slug,
+  properties: z.object({ kind: z.literal("district"), layer: slug }),
+  geometry: PlanarAreaGeometrySchema,
+});
+
+/** Optional footprint of one layer: `id` is `outline-<layer-id>`. */
+export const OutlineFeatureSchema = z.object({
+  type: z.literal("Feature"),
+  id: z.string().check(z.regex(/^outline-[a-z0-9]+(-[a-z0-9]+)*$/)),
+  properties: z.object({ kind: z.literal("outline"), layer: slug }),
+  geometry: PlanarAreaGeometrySchema,
+});
+
+export const SubmapFeatureSchema = z.union([DistrictFeatureSchema, OutlineFeatureSchema]);
+
+export const SubmapGeoSchema = z.object({
+  type: z.literal("FeatureCollection"),
+  features: z.array(SubmapFeatureSchema),
+});
+
+export type SubmapLayer = z.infer<typeof SubmapLayerSchema>;
+export type District = z.infer<typeof DistrictSchema>;
+export type SubmapFile = z.infer<typeof SubmapFileSchema>;
+export type DistrictFeature = z.infer<typeof DistrictFeatureSchema>;
+export type OutlineFeature = z.infer<typeof OutlineFeatureSchema>;
+export type SubmapFeature = z.infer<typeof SubmapFeatureSchema>;
+export type SubmapGeo = z.infer<typeof SubmapGeoSchema>;
+
+/** A loaded sub-map (§6.4): the file plus its districts by id and its planar features, as authored. */
+export interface SubmapData extends SubmapFile {
+  byId: ReadonlyMap<string, District>;
+  features: FeatureCollection;
 }
