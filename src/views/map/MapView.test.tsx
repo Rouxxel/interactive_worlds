@@ -1,4 +1,4 @@
-// @vitest-environment jsdom
+﻿// @vitest-environment jsdom
 // The 2D map against the real Battleworld pack (read with Vite `?raw`, as integrity.test.ts does).
 import type { Feature, FeatureCollection } from "geojson";
 import { act } from "react";
@@ -330,12 +330,12 @@ describe("MapView (real pack)", () => {
     expect(unclaimed[0].getAttribute("fill")).toMatch(/^url\(#map-hatch-/);
   });
 
-  it("draws The Shield as a 2 px accent line under a 12 px-tolerance hit stroke", () => {
+  it("draws The Shield as a 3 px accent line under a 12 px-tolerance hit stroke", () => {
     const hit = pathFor("the-shield");
     expect(hit?.getAttribute("stroke-width")).toBe(String(SHIELD_TOLERANCE_PX * 2));
     expect(hit?.getAttribute("pointer-events")).toBe("stroke");
     const line = container.querySelector('path[data-wall-line="the-shield"]');
-    expect(line?.getAttribute("stroke-width")).toBe("2");
+    expect(line?.getAttribute("stroke-width")).toBe("3");
     expect(line?.getAttribute("class")).toContain("stroke-accent");
     expect(line?.getAttribute("vector-effect")).toBe("non-scaling-stroke");
   });
@@ -348,7 +348,7 @@ describe("MapView (real pack)", () => {
 
     click(pathFor("the-shield")!);
     expect(store.getSnapshot().selectedId).toBe("the-shield");
-    expect(container.querySelector('path[data-wall-line="the-shield"]')?.getAttribute("stroke-width")).toBe("4");
+    expect(container.querySelector('path[data-wall-line="the-shield"]')?.getAttribute("stroke-width")).toBe("5");
   });
 
   it("shows no region names without a selection at 1× or 4×, and exactly one (the selected) with one (F-12)", () => {
