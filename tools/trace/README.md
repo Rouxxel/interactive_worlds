@@ -42,23 +42,35 @@ The tool reads `documentation/references/<slug>.<ext>` (for Battleworld, `battle
    - **Diagnostics only:** fits `geoRobinson`, `geoMollweide` and `geoNaturalEarth1` (least-squares scale and translate), and prints their residuals.
    - **Output:** writes `tools/trace/worlds/<slug>/calibration.json` and exits `0` if both mesh checks pass. Otherwise it exits `1` and sets `"withinTolerance": false`.
 2. **Seeds:** `tools/trace/worlds/<slug>/seeds.json` has one entry per domain id (the PRD legend slugs) and per unlabelled land area (`unclaimed-<n>`):
-   - `seeds`: reference pixels `[x, y]` inside the area. Edge-split domains (`domain-of-apocalypse`, `limbo`, `the-deadlands`) get one seed per map edge; a domain with differently coloured patches (Weirdworld's red stripe) gets one seed per patch.
+   - `seeds`: reference pixels `[x, y]` inside the area. Edge-split domains (`domain-of-apocalypse`, `limbo`, `the-deadlands`) get one seed per map edge; a domain with differently coloured or beam-washed patches (Weirdworld's red stripe, western Limbo) gets one seed per patch.
    - `tolerance`: CIE76 delta E from the region's mean colour (raise it for areas washed out by the white beam, e.g. `higher-avalon`, `manhattan`).
    - `kind`: `region`, `unclaimed`, or `wall`. A wall seed sits on the stroke (`the-shield`); its tolerance is the delta E from the stroke colour.
    - `scale`: the downsampling factor for the masks (2 = half resolution).
+   - optional `masks`: polygons in reference pixels for label art that lies over water (a pointer arrow, its label, or the compass rose). Pixels inside a mask are classified as water before growing, so a white arrow cannot become a land spur. Give every mask a `note` saying which label it covers.
 3. **Extract:** `npm run trace -- [--world <slug>] extract <id|--all> [--out <path>]` writes a draft RFC 7946 FeatureCollection (`Feature.id` = seed id, `properties.kind`) to stdout or `--out`, and a per-feature summary to stderr. Write drafts outside the repo (e.g. your temp folder); the tool refuses `public/` and `src/`. Every seed runs even for a single id, because the regions compete for pixels. When piping stdout, use `npm run -s trace -- extract ...` so npm's banner stays out of the JSON.
    - **Wall:** followed column by column along the stroke colour from its seed to the map edges; a `LineString`.
-   - **Classify:** the image is box-downsampled, then each pixel is water (saturated cyan-blue, opened so the thin cyan grid lines on land drop out and closed so grid lines over water join it), grid (light grey lines, labels, thin bright ridges), barrier (dark borders, the wall band) or land.
+   - **Classify:** the image is box-downsampled, then each pixel is water (saturated cyan-blue), grid (light grey lines, labels, thin bright ridges), barrier (dark borders, the wall band) or land. The calibrated graticule is rasterised as reference-pixel polylines and used to interpret thin water-coloured pixels: a cyan grid line with land on both sides becomes grid, a narrow channel that connects to open water stays water even where a graticule line crosses it, and grid lines over open water join the water. Label-art `masks` are applied here and count as water.
    - **Grow:** colours are blurred over land pixels only, in CIE Lab, so grid pixels take the colour of the land around them. All seeds grow at once, cheapest pixel first. Pixels within `tolerance` refine a seed's mean colour; growth continues up to 2.5 x `tolerance` so texture and shading go to the most similar neighbour. Water and barriers stop it.
-   - **Fill and clean:** leftover borders and shaded pixels go to the nearest region (crossing at most 6 grid or barrier pixels in a row); each region is opened (5 x 5) to drop thin leaks, only components holding a seed survive, and holes a single region encloses are filled.
-   - **Outline:** `d3-contour` traces each mask; pixels map through `pixelToLonLat` (points within 8 px of the oval outline snap to lon ±180); rings are simplified to 0.1° and wound counter-clockwise (holes clockwise). Several parts give a `MultiPolygon`, so edge-split domains come out as one part per edge.
-   - **Summary flags:** `CHECK` marks regions with more parts than seeds or under 4000 full-resolution pixels.
+   - **Fill and clean:** leftover shaded land goes to the nearest region (crossing at most 6 grid or barrier pixels in a row); each region is opened (5 x 5) to drop thin leaks, only components holding a seed survive, and holes a single region encloses are filled.
+   - **Absorb borders:** remaining unlabelled non-water pixels — the dark border lines, the wall band and coast outlines — go to the nearest region up to 16 full-resolution px away. Neighbouring regions therefore meet along one shared border instead of leaving black border artefacts as false water. Grid or label pixels over open water are not absorbed, and absorbed coastal grid pixels are peeled back from the water side so they cannot make spurs.
+   - **Fill enclosed wash:** small unlabelled pockets completely enclosed by land (at most 4000 full-resolution px) are split between the surrounding regions by nearest region. On Battleworld these are the beam's light-blue wash or cyan grid strokes over land; larger or open water stays water.
+   - **Assign islets:** offshore components of unlabelled non-water are considered islets. One joins the nearest region within 120 full-resolution px when its colour matches within CIE76 delta E 30; near-black, dark or grey islets with no usable colour join the nearest region. Islets under 16 full-resolution px, edge components (the oval outline) and uncoloured label-art remnants are dropped. Every considered islet is reported in `ExtractResult.islets`; set `TRACE_ISLETS=1` to print the same list during a CLI extract.
+   - **Final clean:** enclosed holes are filled once more after the islet pass, and label specks of at most 3 downsampled px merge into the neighbour around them.
+   - **Outline:** `d3-contour` traces each mask; pixels map through `pixelToLonLat` (points within 8 px of the oval outline snap to lon ±180). Rings are split into arcs by the neighbouring region across the contour, and each shared arc is simplified in a canonical direction at 0.1°, so both sides of a border keep the same vertices and no sliver or overlap opens along it (at most a sub-pixel pinhole can remain where three regions meet). Rings are wound counter-clockwise (holes clockwise). Several parts give a `MultiPolygon`, so edge-split domains come out as one part per edge and offshore islets become extra parts of their domain.
+   - **Summary flags:** `CHECK` marks regions with more parts than seeds plus assigned islets, or regions under 4000 full-resolution pixels.
 4. **Hand-check in [geojson.io](https://geojson.io):**
    - Load the draft and fix the borders by eye against the reference.
    - Split antimeridian and edge-cut domains into MultiPolygons.
    - Keep `Feature.id` equal to the domain id.
    - geojson.io writes RFC 7946 winding. The app rewinds it on load, because d3-geo's spherical winding is the opposite one.
 5. **Commit the GeoJSON only:** save the corrected file as `public/data/<slug>/map.geojson` and commit it, along with the world's `seeds.json` and `calibration.json` if they changed. Draft outputs and the reference image stay uncommitted.
+
+## Extraction diagnostics
+
+The extraction is deterministic: the same reference, calibration, seeds and masks produce the same GeoJSON. The CLI's normal stderr summary is the feature size, part count and `CHECK` warnings. Two extra diagnostics are kept intentionally because border and islet work otherwise requires regenerating intermediate rasters:
+
+- **`TRACE_ISLETS=1`:** during `extract`, print one stderr line per considered islet: centre `[x, y]`, size and bounding box in full-resolution reference pixels, assigned region (or `dropped`), and the reason (`colour`, `nearest`, `too small`, `no region in reach`, `no colour match`, or `no colour of its own`). The same structured records are always available to callers as `ExtractResult.islets` (`pixel`, `sizePx`, `box`, `id`, `reason`).
+- **`ExtractResult.labels` and `ExtractResult.classes`:** downsampled diagnostic rasters returned by `extractFeatures`, with `width` and `height` giving their shape. `labels` is `-1` for no feature or the zero-based index of the non-wall seed entry that owns the pixel (walls are not region labels). `classes` is the segmentation class: `0` outside, `1` water, `2` barrier, `3` grid/label, `4` land. They are authoring diagnostics only; neither is written to GeoJSON or used by the app.
 
 ## Tracing a new world
 
@@ -114,7 +126,7 @@ Use it through `readCalibration()`, `pixelToLonLat(cal, [x, y])` and `lonLatToPi
 | --- | --- |
 | `trace.ts` | CLI entry (`--world`, `calibrate`, `extract`). Also exports `lonLatToPixel` / `pixelToLonLat` / `readCalibration`, the world helpers (`parseWorldArgs`, `worldPaths`, `findReference`), the image decoding (`loadRgba`, `decodePng`) and the extraction core (`extractFeatures`, `traceWall`) |
 | `worlds/<slug>/calibration.json` | Output of `calibrate`: the correction mesh, its checks, the crossings, and diagnostic projection fits |
-| `worlds/<slug>/seeds.json` | Seed pixels, colour tolerance and kind for every domain, unclaimed area and the wall (input of `extract`) |
+| `worlds/<slug>/seeds.json` | Seed pixels, colour tolerance and kind for every domain, unclaimed area and the wall, plus optional label-art masks (input of `extract`) |
 | `trace.test.ts` | Unit tests for the `--world` parsing, path resolution, PNG decoding and the extraction core, on small synthetic images (never the reference) |
 | `image-data.d.ts` | Declares the DOM `ImageData` subset that `@types/d3-array` (pulled in by `@types/d3-contour`) names, since `tsconfig.node.json` has no DOM lib |
 | `d3-geo-projection.d.ts` | Minimal local typings for the functions used from `d3-geo-projection`, which ships no types |
@@ -129,9 +141,13 @@ Use it through `readCalibration()`, `pixelToLonLat(cal, [x, y])` and `lonLatToPi
 - **Projection fits:** the best standard projection fit is about 20 px RMS (about 100 px max). That is why the mesh is the calibration.
 - **Mesh:** 420 crossings (348 tracked, 72 snapped). Leave-one-out 2.31 px RMS (17.6 px max, at sparse high-latitude and edge-adjacent crossings). The round-trip error is at the 1e-12 px level.
 
-## Battleworld extraction findings (seeds as of F-22)
+## Battleworld extraction findings (seeds as of F-23)
 
-`extract --all` emits 41 features: 40 regions (three of them edge-split MultiPolygons) and the wall. The unlabelled land west of the compass is part of `domain-of-apocalypse` (F-22), so there is no unclaimed area. Check these by hand first:
+`extract --all` emits 41 features: 40 regions and the wall. The unlabelled land west of the compass is part of `domain-of-apocalypse` (F-22), so there is no unclaimed area. Border absorption makes neighbouring regions meet along their drawn border lines; the real light-blue channel around `arcadia` remains water. Offshore islets are extra parts of their owning regions, so edge-split domains and domains with islets are MultiPolygons.
+
+Battleworld-specific seeding notes:
+- **Label masks:** `masks` covers the pointer arrows and labels of 7 Spider-Island, 17 Marville, 18 The Eye of Agamotto and 28 Hala Field, label 41, and the compass rose. Those pixels are artwork over water, not land.
+- **Limbo:** `limbo` has four seeds: one in each antimeridian-split main part and two extra seeds in the beam-washed west/south-west. The extra seeds keep washed Limbo land assigned to Limbo and prevent a false Domain-of-Apocalypse wedge at the ±180 seam.
 - **Beam-washed areas:** `higher-avalon`, `manhattan`, and the western edges of `domain-of-apocalypse` and `limbo` are lightened by the beam. Their outlines there are the weakest.
 - **Tiny domains** (`spider-island`, `marville`, `the-eye-of-agamotto`, `manhattan`, `hala-field`) and the small `westchester`: the outlines are only a few vertices at 0.1°, and the label arrows are not part of them.
 - **`the-shield`:** a LineString along the stroke centre, from the west edge to the east edge (lon ±180).

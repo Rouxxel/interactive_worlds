@@ -1416,11 +1416,22 @@ export interface SeedEntry {
   seeds: Point[];
 }
 
+/**
+ * Label art drawn over water (a pointer arrow, its outline and drop shadow) that the colour test
+ * would read as land: pixels inside `polygon` (reference pixels) count as water.
+ */
+export interface LabelMask {
+  note?: string;
+  polygon: Point[];
+}
+
 export interface SeedsFile {
   note?: string;
   /** Downsampling factor used for the region masks. */
   scale: number;
   features: SeedEntry[];
+  /** Optional label-art masks (see LabelMask). */
+  masks?: LabelMask[];
 }
 
 export interface RgbaImage {
@@ -1461,6 +1472,34 @@ export interface ExtractOptions {
   edgeSnapDeg?: number;
   /** Half-width of the wall band, in full-resolution pixels, kept out of land growth (default 14). */
   wallHalfWidthPx?: number;
+  /** Label-art polygons in full-resolution pixels; pixels inside them count as water (default none). */
+  masks?: Point[][];
+  /**
+   * After cleaning, unlabelled non-water pixels (the dark border lines between regions, the wall
+   * band, coast outlines) go to the nearest region up to this many full-resolution pixels away
+   * (default 16), so neighbours meet along one border instead of leaving a false water gap.
+   */
+  absorbPx?: number;
+  /**
+   * Water enclosed by land and smaller than this many full-resolution pixels goes to the nearest
+   * region (default 4000): on the reference such pockets are the beam's light-blue wash over land
+   * or a cyan grid line drawn over land, not lakes.
+   */
+  lakeMaxPx?: number;
+  /** Smallest offshore islet kept, in full-resolution pixels (default 16; smaller ones are listed as dropped). */
+  isletMinPx?: number;
+  /** An islet joins a region within this many full-resolution pixels (default 120). */
+  isletReachPx?: number;
+  /** Largest CIE76 delta E between an islet and the region it joins (default 30). */
+  isletMaxDeltaE?: number;
+  /**
+   * The drawn grid lines as full-resolution pixel polylines. When given, the water opening only
+   * drops thin water within `gridBandPx` of a grid line, so narrow real channels (between islets
+   * and their island) stay water. Default: none (every thin water line is opened away).
+   */
+  gridLines?: Point[][];
+  /** Half-width of the grid-line band, in full-resolution pixels (default 12). */
+  gridBandPx?: number;
 }
 
 export interface ExtractedFeature {
@@ -1479,11 +1518,29 @@ export interface FeatureStats {
   warnings: string[];
 }
 
+/** An offshore islet: a land component the seeds did not reach, surrounded by water. */
+export interface IsletInfo {
+  /** Centre, full-resolution pixels. */
+  pixel: Point;
+  /** Size in full-resolution pixels. */
+  sizePx: number;
+  /** Bounding box [x0, y0, x1, y1], full-resolution pixels. */
+  box: [number, number, number, number];
+  /** Region id it joined, or null when dropped. */
+  id: string | null;
+  /** Why it joined that region (colour match, nearest) or was dropped. */
+  reason: string;
+}
+
 export interface ExtractResult {
   collection: { type: "FeatureCollection"; features: ExtractedFeature[] };
   stats: FeatureStats[];
+  /** Every islet considered, joined or dropped. */
+  islets: IsletInfo[];
   /** Final label image (downsampled; -1 = no feature), indexed like `areas`. For diagnostics. */
   labels: Int32Array;
+  /** Pixel class per downsampled pixel (0 outside, 1 water, 2 barrier, 3 grid, 4 land). For diagnostics. */
+  classes: Uint8Array;
   width: number;
   height: number;
 }
@@ -1511,6 +1568,14 @@ export function parseSeeds(value: unknown): SeedsFile {
     if (!Array.isArray(f.seeds) || f.seeds.length === 0 || !f.seeds.every(okPoint)) {
       fail(`${name}: seeds must be a non-empty array of [x, y] pixels`);
     }
+  }
+  if (file.masks !== undefined) {
+    if (!Array.isArray(file.masks)) fail("masks must be an array");
+    (file.masks ?? []).forEach((m, i) => {
+      if (!Array.isArray(m?.polygon) || m.polygon.length < 3 || !m.polygon.every(okPoint)) {
+        fail(`masks[${i}]: polygon must be an array of at least 3 [x, y] pixels`);
+      }
+    });
   }
   return file as SeedsFile;
 }
@@ -1624,6 +1689,8 @@ interface Segmentation {
   lab: Float32Array;
   /** 1 where region growing may use the pixel: land, and grid pixels with land in blur reach. */
   hasColour: Uint8Array;
+  /** 1 on water-coloured grid-line pixels not shown to lie over land: the border absorption skips them. */
+  wetGrid: Uint8Array;
 }
 
 function segment(
@@ -1682,9 +1749,85 @@ function segment(
   // either; the closing that follows turns them into water.
   const rawWater = cls.map((c) => (c === CLASS_WATER ? 1 : 0));
   const water = dilate(erode(rawWater, w, h, o.waterCloseRadius), w, h, o.waterCloseRadius);
+  const band = o.gridLines.length > 0 ? rasterBand(o.gridLines, w, h, scale, o.gridBandPx) : null;
+  // With the grid lines known, the opening is decided per place instead:
+  // - thin water away from the grid lines is a narrow channel (between an islet and its island)
+  //   when it opens onto open water; light streaks in the land texture are enclosed by land;
+  // - water-coloured pixels on a grid line are judged by what lies beyond the line: water on both
+  //   sides along some direction (open sea, or a channel the line crosses) keeps them water, land
+  //   on both sides (a cyan grid line drawn over land) makes them grid.
+  const thin = new Uint8Array(n);
+  const wetGrid = new Uint8Array(n);
+  for (let p = 0; p < n; p++) if (rawWater[p] && !water[p]) thin[p] = band && !band[p] ? 1 : 2;
+  if (band) {
+    const reach = 2 * Math.max(1, Math.round(o.gridBandPx / scale)) + 2;
+    // What lies beyond the band from p along (dx, dy): 1 water, 0 land, -1 nothing in reach.
+    const beyond = (x: number, y: number, dx: number, dy: number) => {
+      for (let d = 1; d <= reach; d++) {
+        const xx = x + d * dx;
+        const yy = y + d * dy;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) return -1;
+        const q = yy * w + xx;
+        if (band[q]) continue;
+        if (cls[q] === CLASS_OUTSIDE) return -1;
+        return water[q] || thin[q] === 1 ? 1 : 0;
+      }
+      return -1;
+    };
+    const keep: number[] = [];
+    const drop: number[] = [];
+    for (let p = 0; p < n; p++) {
+      if (!band[p] || !rawWater[p]) continue;
+      const x = p % w;
+      const y = (p - x) / w;
+      let wet = false;
+      let dry = false;
+      let seesWater = false;
+      for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+        const ahead = beyond(x, y, dx, dy);
+        const behind = beyond(x, y, -dx, -dy);
+        if (ahead === 1 && behind === 1) wet = true;
+        if (ahead === 0 && behind === 0) dry = true;
+        if (ahead === 1 || behind === 1) seesWater = true;
+      }
+      if (wet) keep.push(p);
+      else if (dry && !seesWater) drop.push(p);
+    }
+    for (const p of keep) if (!water[p]) thin[p] = 1;
+    for (const p of drop) {
+      water[p] = 0;
+      thin[p] = 3; // a grid line over land
+    }
+    for (let p = 0; p < n; p++) if (thin[p] === 2) wetGrid[p] = 1;
+    const channel = thin.map((t) => (t === 1 ? 1 : 0));
+    const { comp } = components(channel, w);
+    const open = new Set<number>();
+    const nb = NEIGHBOURS_4(w);
+    for (let p = 0; p < n; p++) {
+      if (!channel[p]) continue;
+      for (const off of nb) if (onGrid(p, off, w, n) && water[p + off] && !channel[p + off]) open.add(comp[p]);
+    }
+    for (let p = 0; p < n; p++) if (channel[p] && open.has(comp[p])) water[p] = 1;
+  }
   for (let p = 0; p < n; p++) if (rawWater[p] && !water[p]) cls[p] = CLASS_GRID;
   const closed = erode(dilate(water, w, h, o.waterCloseRadius), w, h, o.waterCloseRadius);
   for (let p = 0; p < n; p++) if (closed[p] && cls[p] === CLASS_GRID) cls[p] = CLASS_WATER;
+  // Label art over water (pointer arrows with their outline and shadow) is grey and white, so the
+  // colour test calls it land or grid and the nearest region grows along it: the masks make it water.
+  for (const polygon of o.masks) {
+    const xs = polygon.map((pt) => pt[0]);
+    const ys = polygon.map((pt) => pt[1]);
+    const mx0 = Math.max(0, Math.floor(Math.min(...xs) / scale));
+    const mx1 = Math.min(w - 1, Math.ceil(Math.max(...xs) / scale));
+    const my0 = Math.max(0, Math.floor(Math.min(...ys) / scale));
+    const my1 = Math.min(h - 1, Math.ceil(Math.max(...ys) / scale));
+    for (let y = my0; y <= my1; y++) {
+      for (let x = mx0; x <= mx1; x++) {
+        const p = y * w + x;
+        if (cls[p] !== CLASS_OUTSIDE && pointInPolygon([x * scale + half, y * scale + half], polygon)) cls[p] = CLASS_WATER;
+      }
+    }
+  }
 
   // Box blur over land pixels only (summed-area tables), so water and grid never tint the land.
   // Grid pixels get the blurred colour of the land around them; with no land in reach they are
@@ -1726,7 +1869,18 @@ function segment(
       for (let c = 0; c < 3; c++) lab[3 * p + c] = box(c) / count;
     }
   }
-  return { w, h, scale, cls, lab, hasColour };
+  return { w, h, scale, cls, lab, hasColour, wetGrid };
+}
+
+/** Even-odd point-in-polygon test (the polygon need not be closed). */
+function pointInPolygon([x, y]: Point, polygon: Point[]): boolean {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const [xi, yi] = polygon[i];
+    const [xj, yj] = polygon[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
 }
 
 /** Nearest land pixel to a downsampled point within `reach`, or -1. */
@@ -1994,6 +2148,307 @@ function fillHoles(labels: Int32Array, w: number, h: number, maxPx: number): voi
   }
 }
 
+/**
+ * Multi-source breadth-first growth of every region into the unlabelled non-water pixels at most
+ * `steps` away: the dark border lines, the wall band and the coast outlines go to the nearest
+ * region, so neighbours share one border and no false water gap is left between them.
+ */
+function absorbBorders(seg: Segmentation, labels: Int32Array, steps: number): void {
+  if (steps <= 0) return;
+  const { w, cls } = seg;
+  const n = labels.length;
+  const dist = new Int32Array(n).fill(-1);
+  const queue = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+  for (let p = 0; p < n; p++) {
+    if (labels[p] !== -1) {
+      dist[p] = 0;
+      queue[tail++] = p;
+    }
+  }
+  // Grid and label pixels with no land colour around them lie over water unless no water is near.
+  const wet = dilate(
+    cls.map((c) => (c === CLASS_WATER ? 1 : 0)),
+    w,
+    seg.h,
+    3,
+  );
+  const offsets = NEIGHBOURS_4(w);
+  while (head < tail) {
+    const p = queue[head++];
+    if (dist[p] >= steps) continue;
+    for (const off of offsets) {
+      if (!onGrid(p, off, w, n)) continue;
+      const q = p + off;
+      if (labels[q] !== -1 || cls[q] === CLASS_WATER || cls[q] === CLASS_OUTSIDE || seg.wetGrid[q]) continue;
+      if (cls[q] === CLASS_GRID && !seg.hasColour[q] && wet[q]) continue; // a grid line or label over water
+      labels[q] = labels[p];
+      dist[q] = dist[p] + 1;
+      queue[tail++] = q;
+    }
+  }
+  // Grid lines over water next to a coast pick up land colour from the blur: peel absorbed grid
+  // pixels off from the water side, so they do not stick out of the coast as spurs.
+  for (let pass = 0; pass < steps; pass++) {
+    const peel: number[] = [];
+    for (let i = 0; i < tail; i++) {
+      const p = queue[i];
+      if (dist[p] <= 0 || cls[p] !== CLASS_GRID || labels[p] === -1) continue;
+      for (const off of offsets) {
+        if (onGrid(p, off, w, n) && labels[p + off] === -1 && cls[p + off] !== CLASS_OUTSIDE) {
+          peel.push(p);
+          break;
+        }
+      }
+    }
+    if (peel.length === 0) break;
+    for (const p of peel) labels[p] = -1;
+  }
+}
+
+/** Islets darker than ISLET_BLACK_L join the nearest region; darker than ISLET_DARK_L or greyer than ISLET_GREY_CHROMA they count as uncoloured. */
+const ISLET_BLACK_L = 26;
+const ISLET_DARK_L = 35;
+const ISLET_GREY_CHROMA = 12;
+const ISLET_DISTANCE_WEIGHT = 0.1;
+
+/**
+ * Pockets of unlabelled pixels (water or not) enclosed by labelled land, up to `maxPx` downsampled
+ * pixels, are split between the surrounding regions by nearest region.
+ */
+function fillEnclosedWater(seg: Segmentation, labels: Int32Array, maxPx: number): void {
+  const { w, cls } = seg;
+  const n = labels.length;
+  const seen = new Uint8Array(n);
+  const claim = new Uint8Array(n);
+  const offsets = NEIGHBOURS_4(w);
+  const stack: number[] = [];
+  for (let s = 0; s < n; s++) {
+    if (seen[s] || labels[s] !== -1 || cls[s] === CLASS_OUTSIDE) continue;
+    const pocket: number[] = [];
+    let open = false;
+    seen[s] = 1;
+    stack.push(s);
+    while (stack.length > 0) {
+      const p = stack.pop() as number;
+      pocket.push(p);
+      for (const off of offsets) {
+        if (!onGrid(p, off, w, n) || cls[p + off] === CLASS_OUTSIDE) {
+          open = true;
+          continue;
+        }
+        const q = p + off;
+        if (seen[q] || labels[q] !== -1) continue;
+        seen[q] = 1;
+        stack.push(q);
+      }
+      if (pocket.length > maxPx) open = true;
+    }
+    if (!open) for (const p of pocket) claim[p] = 1;
+  }
+  const queue: number[] = [];
+  for (let p = 0; p < n; p++) if (labels[p] !== -1) queue.push(p);
+  for (let head = 0; head < queue.length; head++) {
+    const p = queue[head];
+    for (const off of offsets) {
+      if (!onGrid(p, off, w, n)) continue;
+      const q = p + off;
+      if (!claim[q] || labels[q] !== -1) continue;
+      labels[q] = labels[p];
+      queue.push(q);
+    }
+  }
+}
+
+/** Specks (label components this small, e.g. corner pixels the border absorption left) join the neighbour around them. */
+const SPECK_MAX_PX = 3;
+
+/** Relabels label components of at most `maxPx` pixels to their most common 4-neighbour label. */
+function mergeSpecks(labels: Int32Array, w: number, maxPx: number): void {
+  const n = labels.length;
+  const { comp, sizes } = components(labels, w);
+  const offsets = NEIGHBOURS_4(w);
+  const votes = new Map<number, Map<number, number>>();
+  for (let p = 0; p < n; p++) {
+    if (labels[p] < 0 || sizes[comp[p]] > maxPx) continue;
+    let v = votes.get(comp[p]);
+    if (!v) votes.set(comp[p], (v = new Map()));
+    for (const off of offsets) {
+      if (!onGrid(p, off, w, n)) continue;
+      const k = labels[p + off];
+      if (k >= 0 && k !== labels[p]) v.set(k, (v.get(k) ?? 0) + 1);
+    }
+  }
+  const target = new Map<number, number>();
+  for (const [c, v] of votes) {
+    let best = -1;
+    let most = 0;
+    for (const [k, count] of v) if (count > most) [best, most] = [k, count];
+    if (best >= 0) target.set(c, best);
+  }
+  for (let p = 0; p < n; p++) {
+    const k = labels[p] >= 0 ? target.get(comp[p]) : undefined;
+    if (k !== undefined) labels[p] = k;
+  }
+}
+
+/** Label of the region nearest to `pixels` (breadth-first, at most `reach` steps), or -1. */
+function nearestLabel(labels: Int32Array, w: number, h: number, pixels: number[], reach: number): number {
+  const n = w * h;
+  const dist = new Map<number, number>();
+  const queue = pixels.slice();
+  for (const p of pixels) dist.set(p, 0);
+  const offsets = NEIGHBOURS_4(w);
+  for (let head = 0; head < queue.length; head++) {
+    const p = queue[head];
+    const d = dist.get(p) as number;
+    if (labels[p] >= 0) return labels[p];
+    if (d >= reach) continue;
+    for (const off of offsets) {
+      if (!onGrid(p, off, w, n) || dist.has(p + off)) continue;
+      dist.set(p + off, d + 1);
+      queue.push(p + off);
+    }
+  }
+  return -1;
+}
+
+/**
+ * Offshore islets: components of unlabelled non-water pixels. Each joins the region within reach
+ * whose local colour is closest (CIE76 up to `isletMaxDeltaE`); an islet with no colour of its
+ * own (only outline and grid pixels) joins the nearest region. Islets under `isletMinPx` and
+ * islets with no matching region are dropped; every one is reported.
+ */
+function assignIslets(
+  seg: Segmentation,
+  labels: Int32Array,
+  o: Required<ExtractOptions>,
+  areas: SeedEntry[],
+): IsletInfo[] {
+  const { w, h, cls, lab, hasColour, scale } = seg;
+  const n = labels.length;
+  const free = new Int32Array(n);
+  for (let p = 0; p < n; p++) {
+    free[p] = labels[p] === -1 && cls[p] !== CLASS_WATER && cls[p] !== CLASS_OUTSIDE && !seg.wetGrid[p] && (cls[p] !== CLASS_GRID || hasColour[p]) ? 1 : 0;
+  }
+  const { comp } = components(free, w);
+  const members = new Map<number, number[]>();
+  for (let p = 0; p < n; p++) {
+    if (!free[p]) continue;
+    const list = members.get(comp[p]);
+    if (list) list.push(p);
+    else members.set(comp[p], [p]);
+  }
+  const reach = Math.max(1, Math.round(o.isletReachPx / scale));
+  const minPx = o.isletMinPx / (scale * scale);
+  const out: IsletInfo[] = [];
+  const offsets = NEIGHBOURS_4(w);
+  const assigned: [number[], number][] = [];
+  for (const pixels of members.values()) {
+    let sx = 0;
+    let sy = 0;
+    let x0 = w;
+    let y0 = h;
+    let x1 = 0;
+    let y1 = 0;
+    const own = [0, 0, 0, 0];
+    let edge = false;
+    for (const p of pixels) {
+      for (const off of offsets) if (!onGrid(p, off, w, n) || cls[p + off] === CLASS_OUTSIDE) edge = true;
+      const x = p % w;
+      const y = (p - x) / w;
+      sx += x;
+      sy += y;
+      x0 = Math.min(x0, x);
+      x1 = Math.max(x1, x);
+      y0 = Math.min(y0, y);
+      y1 = Math.max(y1, y);
+      if (cls[p] === CLASS_LAND && hasColour[p]) {
+        for (let c = 0; c < 3; c++) own[c] += lab[3 * p + c];
+        own[3]++;
+      }
+    }
+    const pixel: Point = [Math.round(((sx / pixels.length) + 0.5) * scale), Math.round(((sy / pixels.length) + 0.5) * scale)];
+    const sizePx = pixels.length * scale * scale;
+    const box: [number, number, number, number] = [x0 * scale, y0 * scale, (x1 + 1) * scale, (y1 + 1) * scale];
+    if (edge) continue; // the oval outline, not an islet
+    if (pixels.length < minPx) {
+      out.push({ pixel, sizePx, box, id: null, reason: "too small" });
+      continue;
+    }
+    // Regions within reach: nearest distance and the local mean colour of their land pixels.
+    const near = new Map<number, { d: number; acc: number[] }>();
+    for (let y = Math.max(0, y0 - reach); y <= Math.min(h - 1, y1 + reach); y++) {
+      for (let x = Math.max(0, x0 - reach); x <= Math.min(w - 1, x1 + reach); x++) {
+        const p = y * w + x;
+        const k = labels[p];
+        if (k < 0) continue;
+        const dx = x < x0 ? x0 - x : x > x1 ? x - x1 : 0;
+        const dy = y < y0 ? y0 - y : y > y1 ? y - y1 : 0;
+        const d = Math.hypot(dx, dy);
+        if (d > reach) continue;
+        let e = near.get(k);
+        if (!e) near.set(k, (e = { d, acc: [0, 0, 0, 0] }));
+        e.d = Math.min(e.d, d);
+        if (cls[p] === CLASS_LAND && hasColour[p]) {
+          for (let c = 0; c < 3; c++) e.acc[c] += lab[3 * p + c];
+          e.acc[3]++;
+        }
+      }
+    }
+    if (near.size === 0) {
+      out.push({ pixel, sizePx, box, id: null, reason: "no region in reach" });
+      continue;
+    }
+    if (own[3] === 0) {
+      // Only outline, grid or label pixels: arrow tips and label art, not land.
+      out.push({ pixel, sizePx, box, id: null, reason: "no colour of its own" });
+      continue;
+    }
+    const mean = own.slice(0, 3).map((v) => v / own[3]);
+    // Nearest region, measured from the islet's coloured pixels (its outline can touch others).
+    const nearest = () => nearestLabel(labels, w, h, pixels.filter((p) => cls[p] === CLASS_LAND && hasColour[p]), reach);
+    let best: number;
+    let reason: string;
+    if (mean[0] < ISLET_BLACK_L) {
+      // A near-black islet shows no domain colour at all: it joins the nearest region.
+      best = nearest();
+      reason = "nearest (dark)";
+    } else {
+      // Colour decides; between similar colours the nearer region wins (ISLET_DISTANCE_WEIGHT
+      // delta E per downsampled pixel of distance).
+      best = -1;
+      let bestE = Infinity;
+      let bestScore = Infinity;
+      for (const [k, e] of near) {
+        if (e.acc[3] === 0) continue;
+        const dE = labDistance(mean, e.acc.slice(0, 3).map((v) => v / e.acc[3]));
+        const score = dE + ISLET_DISTANCE_WEIGHT * e.d;
+        if (score < bestScore) [best, bestE, bestScore] = [k, dE, score];
+      }
+      if (best >= 0 && bestE <= o.isletMaxDeltaE) {
+        reason = `colour (delta E ${bestE.toFixed(1)})`;
+      } else if (mean[0] < ISLET_DARK_L || Math.hypot(mean[1], mean[2]) < ISLET_GREY_CHROMA) {
+        // No colour match, but a dark or grey (uncoloured) islet still joins the nearest region.
+        best = nearest();
+        reason = `nearest (uncoloured, delta E ${bestE.toFixed(1)})`;
+      } else {
+        out.push({ pixel, sizePx, box, id: null, reason: `no colour match (delta E ${bestE.toFixed(1)})` });
+        continue;
+      }
+    }
+    if (best < 0) {
+      out.push({ pixel, sizePx, box, id: null, reason: "no region in reach" });
+      continue;
+    }
+    assigned.push([pixels, best]);
+    out.push({ pixel, sizePx, box, id: areas[best].id, reason });
+  }
+  for (const [pixels, k] of assigned) for (const p of pixels) labels[p] = k;
+  return out;
+}
+
 // --- geometry ----------------------------------------------------------------
 
 type Ring = Point[];
@@ -2039,6 +2494,67 @@ export function simplifyLine(points: Point[], tolerance: number): Point[] {
     }
   }
   return points.filter((_, i) => keep[i] === 1);
+}
+
+/**
+ * Douglas-Peucker for one arc, run in a canonical direction (from its lexicographically smaller
+ * end), so the two regions that share the arc simplify it to the same vertices.
+ */
+function simplifyArc(points: Point[], tolerance: number): Point[] {
+  const first = points[0];
+  const last = points[points.length - 1];
+  const flip = first[0] > last[0] || (first[0] === last[0] && first[1] > last[1]);
+  if (!flip) return simplifyLine(points, tolerance);
+  return simplifyLine(points.slice().reverse(), tolerance).reverse();
+}
+
+/**
+ * A contour ring (full-resolution pixels, closed) -> a simplified closed lon/lat ring, or null if
+ * it collapses. The ring is split into runs of vertices with the same neighbour across them
+ * (`across`, per vertex), and each run is simplified on its own with both ends kept. The border
+ * two regions share is the same run of pixel-edge midpoints in both rings, so both get the same
+ * simplified border and no sliver or overlap opens between them (only a pinhole of under a
+ * pixel can remain where three regions meet).
+ */
+function simplifySharedRing(
+  pixels: Point[],
+  across: number[],
+  toLonLat: PixelToLonLat,
+  o: Required<ExtractOptions>,
+): Ring | null {
+  const pts: Point[] = [];
+  const side: number[] = [];
+  const m = pixels.length - 1; // the ring repeats its first vertex at the end
+  for (let i = 0; i < m; i++) {
+    const [p] = toLonLatPath([pixels[i]], toLonLat, o.edgeSnapDeg);
+    if (!p) continue;
+    const last = pts[pts.length - 1];
+    if (last && last[0] === p[0] && last[1] === p[1]) continue;
+    pts.push(p);
+    side.push(across[i]);
+  }
+  while (pts.length > 1 && pts[0][0] === pts[pts.length - 1][0] && pts[0][1] === pts[pts.length - 1][1]) {
+    pts.pop();
+    side.pop();
+  }
+  const len = pts.length;
+  if (len < 3) return null;
+  let start = -1;
+  for (let i = 0; i < len && start < 0; i++) if (side[i] !== side[(i + len - 1) % len]) start = i;
+  if (start < 0) return simplifyRing([...pts, pts[0]], o.simplifyDeg);
+  const out: Point[] = [];
+  let run: Point[] = [];
+  for (let k = 0; k < len; k++) {
+    const i = (start + k) % len;
+    run.push(pts[i]);
+    if (side[(i + 1) % len] !== side[i] || k === len - 1) {
+      out.push(...(run.length > 2 ? simplifyArc(run, o.simplifyDeg) : run));
+      run = [];
+    }
+  }
+  if (out.length < 3) return null;
+  out.push(out[0]);
+  return out;
 }
 
 /** Douglas-Peucker on a closed ring, split at its first vertex and the vertex farthest from it. */
@@ -2117,13 +2633,24 @@ function regionGeometry(
   for (const poly of shape.coordinates) {
     const rings: Ring[] = [];
     poly.forEach((ring, i) => {
+      // What lies across each contour vertex: it sits midway between an inside pixel centre and
+      // an outside one (pixel (i, j) has its centre at (i + 0.5, j + 0.5)).
+      const across = ring.map(([x, y]) => {
+        const gx = x + px0;
+        const gy = y + py0;
+        const cells: Point[] = Number.isInteger(gx)
+          ? [[gx - 1, Math.floor(gy)], [gx, Math.floor(gy)]]
+          : [[Math.floor(gx), gy - 1], [Math.floor(gx), gy]];
+        for (const [cx, cy] of cells) {
+          if (cx < 0 || cy < 0 || cx >= w || cy >= h) return -1;
+          const label = labels[cy * w + cx];
+          if (label !== k) return label;
+        }
+        return -1;
+      });
       const pixels = ring.map(([x, y]) => [(x + px0) * seg.scale, (y + py0) * seg.scale] as Point);
-      const path = toLonLatPath(pixels, toLonLat, o.edgeSnapDeg);
-      if (path.length < 3) return;
-      const first = path[0];
-      const last = path[path.length - 1];
-      if (first[0] !== last[0] || first[1] !== last[1]) path.push([first[0], first[1]]);
-      let ll = simplifyRing(path, o.simplifyDeg);
+      let ll = simplifySharedRing(pixels, across, toLonLat, o);
+      if (!ll) return;
       if (ll.length < 4 || Math.abs(ringArea(ll)) < MIN_RING_DEG2) return;
       // A hole is only kept when its exterior survived.
       if (i > 0 && rings.length === 0) return;
@@ -2275,6 +2802,14 @@ const DEFAULT_EXTRACT: Required<ExtractOptions> = {
   simplifyDeg: 0.1,
   edgeSnapDeg: 0.5,
   wallHalfWidthPx: 14,
+  masks: [],
+  absorbPx: 16,
+  lakeMaxPx: 4000,
+  isletMinPx: 16,
+  isletReachPx: 120,
+  isletMaxDeltaE: 30,
+  gridLines: [],
+  gridBandPx: 12,
 };
 
 /** Runs the whole extraction on an in-memory image; features come out in seed order. */
@@ -2299,6 +2834,11 @@ export function extractFeatures(
   const labels = openRegions(grown, w, h, o.openRadius);
   keepSeedComponents(labels, w, seedPixels);
   fillHoles(labels, w, h, o.holeMaxPx);
+  absorbBorders(seg, labels, Math.ceil(o.absorbPx / o.scale));
+  fillEnclosedWater(seg, labels, o.lakeMaxPx / (o.scale * o.scale));
+  const islets = assignIslets(seg, labels, o, areas);
+  fillHoles(labels, w, h, o.holeMaxPx);
+  mergeSpecks(labels, w, SPECK_MAX_PX);
 
   const pixels = new Array<number>(areas.length).fill(0);
   for (const k of labels) if (k >= 0) pixels[k]++;
@@ -2326,8 +2866,9 @@ export function extractFeatures(
     }
     if (!geometry) throw new Error(`${entry.id}: no geometry could be traced (${size} px)`);
     const parts = geometry.type === "MultiPolygon" || geometry.type === "MultiLineString" ? geometry.coordinates.length : 1;
-    if (entry.kind !== "wall" && parts > entry.seeds.length) {
-      warnings.push(`${parts} parts from ${entry.seeds.length} seed(s)`);
+    const isletCount = islets.filter((i) => i.id === entry.id).length;
+    if (entry.kind !== "wall" && parts > entry.seeds.length + isletCount) {
+      warnings.push(`${parts} parts from ${entry.seeds.length} seed(s) and ${isletCount} islet(s)`);
     }
     if (entry.kind !== "wall" && size * o.scale * o.scale < SMALL_REGION_PX) {
       warnings.push(`small: ${size * o.scale * o.scale} px at full resolution`);
@@ -2335,7 +2876,7 @@ export function extractFeatures(
     features.push({ type: "Feature", id: entry.id, properties: { kind: entry.kind }, geometry });
     stats.push({ id: entry.id, kind: entry.kind, size, parts, warnings });
   }
-  return { collection: { type: "FeatureCollection", features }, stats, labels, width: w, height: h };
+  return { collection: { type: "FeatureCollection", features }, stats, islets, labels, classes: seg.cls, width: w, height: h };
 }
 
 // --- reference wiring -------------------------------------------------------
@@ -2357,6 +2898,31 @@ export function ovalPixelToLonLat(cal: Calibration, snapPx: number): PixelToLonL
     }
     return pixelToLonLat(cal, [x, yy]);
   };
+}
+
+/**
+ * The drawn graticule as reference-pixel polylines: the parallels at (k + 0.5) x latStepDeg and
+ * the meridians at (k + 0.5) x lonStepDeg, sampled every `stepDeg` through the correction mesh.
+ */
+export function graticuleLines(cal: Calibration, stepDeg = 0.5): Point[][] {
+  const lines: Point[][] = [];
+  const trace = (at: (t: number) => Point, from: number, to: number) => {
+    const line: Point[] = [];
+    for (let t = from; t <= to + 1e-9; t += stepDeg) {
+      const p = lonLatToPixel(cal, at(Math.min(t, to)));
+      if (p) line.push(p);
+    }
+    if (line.length >= 2) lines.push(line);
+  };
+  for (let k = -Math.floor(90 / cal.latStepDeg); (k + 0.5) * cal.latStepDeg < 90; k++) {
+    const lat = (k + 0.5) * cal.latStepDeg;
+    if (lat > -90) trace((lon) => [lon, lat], -180, 180);
+  }
+  for (let k = -Math.ceil(180 / cal.lonStepDeg); (k + 0.5) * cal.lonStepDeg < 180; k++) {
+    const lon = (k + 0.5) * cal.lonStepDeg;
+    if (lon > -180) trace((lat) => [lon, lat], -90, 90);
+  }
+  return lines;
 }
 
 /** Inside test for the calibrated oval, `marginPx` inside the outline. */
@@ -2610,7 +3176,12 @@ function runExtract(paths: WorldPaths, rest: string[]): number {
   const result = extractFeatures(loadRgba(reference), seeds.features, ovalPixelToLonLat(cal, EDGE_SNAP_PX), {
     scale: seeds.scale,
     inside: ovalInside(cal, OVAL_MARGIN_PX),
+    masks: (seeds.masks ?? []).map((m) => m.polygon),
+    gridLines: graticuleLines(cal),
   });
+  if (process.env.TRACE_ISLETS) {
+    for (const i of result.islets) console.error(`  islet ${i.pixel.join(",")} ${i.sizePx}px [${i.box.join(",")}] -> ${i.id ?? "dropped"} (${i.reason})`);
+  }
   // Every region competes for pixels, so all seeds always run; a single id only filters the output.
   const features = result.collection.features.filter((f) => !wanted || f.id === wanted);
   const json = `${JSON.stringify({ type: "FeatureCollection", features })}\n`;

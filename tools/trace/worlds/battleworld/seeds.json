@@ -38,10 +38,22 @@
     { "id": "killville", "legendNumber": 34, "kind": "region", "tolerance": 14, "seeds": [[2757, 1003]] },
     { "id": "arcadia", "legendNumber": 35, "kind": "region", "tolerance": 14, "seeds": [[2990, 1800]] },
     { "id": "bar-sinister", "legendNumber": 36, "kind": "region", "tolerance": 14, "seeds": [[2980, 1576]] },
-    { "id": "limbo", "legendNumber": 37, "kind": "region", "tolerance": 14, "seeds": [[1324, 1785], [3430, 1810]] },
+    { "id": "limbo", "legendNumber": 37, "kind": "region", "tolerance": 14, "seeds": [[1324, 1785], [3430, 1810], [1197, 1677], [983, 1770]] },
     { "id": "the-deadlands", "legendNumber": 38, "kind": "region", "tolerance": 14, "seeds": [[1311, 1928], [3160, 1990]] },
     { "id": "perfection", "legendNumber": 39, "kind": "region", "tolerance": 14, "seeds": [[1610, 1980]] },
     { "id": "new-xandar", "legendNumber": 40, "kind": "region", "tolerance": 14, "seeds": [[2260, 1936]] },
     { "id": "the-shield", "legendNumber": 41, "kind": "wall", "tolerance": 25, "seeds": [[1480, 1857]] }
+  ],
+  "masks": [
+    { "note": "spider-island: arrow of label 7 over water", "polygon": [[1376,851], [1404,829], [1414,825], [1425,831], [1423,846], [1394,868], [1386,865]] },
+    { "note": "the-eye-of-agamotto: arrow of label 18 over water", "polygon": [[2088,944], [2104,942], [2109,950], [2109,988], [2088,984]] },
+    { "note": "hala-field: arrow of label 28 over water", "polygon": [[2688,1566], [2736,1510], [2746,1505], [2755,1514], [2750,1526], [2714,1570], [2704,1580]] },
+    { "note": "marville: arrow of label 17 over water", "polygon": [[1770,1659], [1799,1635], [1805,1635], [1812,1646], [1811,1651], [1790,1670], [1772,1671]] },
+    { "note": "label 7 over water", "polygon": [[1414,778], [1460,778], [1460,834], [1414,834]] },
+    { "note": "label 17 over water", "polygon": [[1720,1666], [1792,1666], [1792,1724], [1720,1724]] },
+    { "note": "label 18 over water", "polygon": [[2064,886], [2140,886], [2140,946], [2064,946]] },
+    { "note": "label 28 over water", "polygon": [[2730,1460], [2804,1460], [2804,1516], [2730,1516]] },
+    { "note": "label 41 over water", "polygon": [[1772,1812], [1856,1812], [1856,1842], [1772,1842]] },
+    { "note": "compass rose and its N, over water", "polygon": [[1290,1335], [1495,1335], [1495,1655], [1290,1655]] }
   ]
 }

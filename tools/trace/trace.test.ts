@@ -26,6 +26,8 @@ const RED: Rgb = [210, 45, 40];
 const GREEN: Rgb = [40, 170, 70];
 const WATER: Rgb = [60, 160, 205];
 const WALL: Rgb = [200, 190, 70];
+const BLACK: Rgb = [0, 0, 0];
+const GREY: Rgb = [150, 150, 150];
 
 function paint(width: number, height: number, colourAt: (x: number, y: number) => Rgb): RgbaImage {
   const data = new Uint8Array(4 * width * height);
@@ -57,6 +59,14 @@ const area = (geometry: ExtractedFeature["geometry"]) =>
   polygonsOf(geometry)
     .flat()
     .reduce((sum, ring) => sum + ringArea(ring), 0);
+
+const labelAt = (result: ReturnType<typeof extractFeatures>, x: number, y: number) => result.labels[y * result.width + x];
+
+function labelsIn(result: ReturnType<typeof extractFeatures>, x0: number, x1: number, y0: number, y1: number): number[] {
+  const out: number[] = [];
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) out.push(labelAt(result, x, y));
+  return out;
+}
 
 describe("extractFeatures", () => {
   const W = 200;
@@ -117,6 +127,106 @@ describe("extractFeatures", () => {
     expect(stats.every((s) => s.warnings.length === 0)).toBe(true);
   });
 
+  it("turns masked label art into water instead of region land", () => {
+    const width = 100;
+    const height = 80;
+    const img = paint(width, height, (x, y) => {
+      if (x >= 20 && x < 50 && y >= 20 && y < 50) return RED;
+      if (x >= 50 && x < 75 && y >= 30 && y < 38) return GREY; // a wide arrow shaft into the sea
+      return WATER;
+    });
+    const seeds = [region("red", [[30, 30]])];
+    const arrowMask: Point[] = [[48, 28], [76, 28], [76, 40], [48, 40]];
+
+    const unmasked = extractFeatures(img, seeds, linear(width, height), { openRadius: 1 });
+    const masked = extractFeatures(img, seeds, linear(width, height), { openRadius: 1, masks: [arrowMask] });
+
+    expect(labelsIn(unmasked, 50, 74, 30, 37).every((label) => label === 0)).toBe(true);
+    expect(labelsIn(masked, 50, 74, 30, 37).every((label) => label === -1)).toBe(true);
+  });
+
+  it("closes a dark border gap by absorbing it into the nearest regions", () => {
+    const width = 100;
+    const height = 80;
+    const img = paint(width, height, (x, y) => {
+      if (y >= 20 && y < 60) {
+        if (x >= 15 && x < 40) return RED;
+        if (x >= 40 && x < 52) return BLACK;
+        if (x >= 52 && x < 77) return GREEN;
+      }
+      return WATER;
+    });
+    const seeds = [region("red", [[20, 40]]), region("green", [[70, 40]])];
+    const options = { fillNeutralSteps: 0 }; // keep the pre-absorption fill from crossing the stripe
+
+    const unabsorbed = extractFeatures(img, seeds, linear(width, height), { ...options, absorbPx: 0 });
+    const absorbed = extractFeatures(img, seeds, linear(width, height), { ...options, absorbPx: 16 });
+
+    expect(labelsIn(unabsorbed, 40, 51, 25, 55).every((label) => label === -1)).toBe(true);
+    expect(labelsIn(absorbed, 40, 51, 25, 55).every((label) => label >= 0)).toBe(true);
+    expect(labelAt(absorbed, 44, 40)).toBe(0);
+    expect(labelAt(absorbed, 48, 40)).toBe(1);
+  });
+
+  it("splits a small enclosed water pocket between the regions around it", () => {
+    const width = 100;
+    const height = 80;
+    const img = paint(width, height, (x, y) => (Math.hypot(x - 50, y - 40) < 7 ? WATER : x < 50 ? RED : GREEN));
+    const seeds = [region("red", [[20, 40]]), region("green", [[80, 40]])];
+
+    const kept = extractFeatures(img, seeds, linear(width, height), { absorbPx: 0, lakeMaxPx: 0 });
+    const filled = extractFeatures(img, seeds, linear(width, height), { absorbPx: 0, lakeMaxPx: 4000 });
+
+    expect(labelAt(kept, 47, 40)).toBe(-1);
+    expect(labelAt(kept, 53, 40)).toBe(-1);
+    expect(labelAt(filled, 47, 40)).toBe(0);
+    expect(labelAt(filled, 53, 40)).toBe(1);
+  });
+
+  it("adds a coloured offshore islet to its matching region and reports a tiny one as dropped", () => {
+    const width = 100;
+    const height = 80;
+    const img = paint(width, height, (x, y) => {
+      if (x >= 20 && x < 35 && y >= 20 && y < 45) return RED;
+      if (x >= 55 && x < 60 && y >= 30 && y < 35) return RED;
+      if (x >= 70 && x < 72 && y >= 50 && y < 52) return RED;
+      return WATER;
+    });
+
+    const result = extractFeatures(img, [region("red", [[25, 30]])], linear(width, height));
+
+    expect(result.islets).toHaveLength(2);
+    expect(result.islets[0]).toMatchObject({ id: "red", sizePx: 25, pixel: [58, 33] });
+    expect(result.islets[0].reason).toMatch(/^colour/);
+    expect(result.islets[1]).toMatchObject({ id: null, sizePx: 4, reason: "too small" });
+    expect(labelAt(result, 57, 32)).toBe(0);
+    expect(labelAt(result, 70, 51)).toBe(-1);
+    expect(result.collection.features[0].geometry.type).toBe("MultiPolygon");
+  });
+
+  it("keeps a narrow water channel open when the graticule lines are known", () => {
+    const width = 100;
+    const height = 80;
+    const img = paint(width, height, (x, y) => {
+      if (y >= 15 && y < 65) {
+        if (x >= 10 && x < 39) return RED;
+        if (x >= 42 && x < 70) return GREEN;
+      }
+      return WATER;
+    });
+    const seeds = [region("red", [[20, 40]]), region("green", [[55, 40]])];
+
+    const withoutGrid = extractFeatures(img, seeds, linear(width, height), { absorbPx: 16 });
+    const withGrid = extractFeatures(img, seeds, linear(width, height), {
+      absorbPx: 16,
+      gridLines: [[[5, 40], [95, 40]]], // the channel stays open even where a graticule line crosses it
+      gridBandPx: 4,
+    });
+
+    for (const y of [20, 40, 60]) expect(labelAt(withoutGrid, 40, y)).toBeGreaterThanOrEqual(0);
+    for (const y of [20, 40, 60]) expect(labelAt(withGrid, 40, y)).toBe(-1);
+  });
+
   it("names the entry whose seed is not on land", () => {
     const img = paint(W, H, () => WATER);
     expect(() => extractFeatures(img, [region("lost", [[100, 50]])], linear(W, H))).toThrow(/lost/);
@@ -148,6 +258,12 @@ describe("parseSeeds", () => {
 
   it("accepts a valid file", () => {
     expect(parseSeeds(ok).features[0].id).toBe("a");
+  });
+
+  it("accepts optional label masks and rejects malformed ones", () => {
+    const mask = { note: "arrow over water", polygon: [[0, 0], [4, 0], [4, 4]] };
+    expect(parseSeeds({ ...ok, masks: [mask] }).masks).toHaveLength(1);
+    expect(() => parseSeeds({ ...ok, masks: [{ polygon: [[0, 0], [4, 0]] }] })).toThrow(/masks\[0\]/);
   });
 
   it.each([
