@@ -135,6 +135,7 @@ function OnMounted({ gate }: { gate: ReadyGate }) {
 }
 
 const selectView = (state: AppState) => state.view;
+const selectSubmapDomainId = (state: AppState) => (state.submap.open ? state.selectedId : null);
 
 function prefersReducedMotion(): boolean {
   return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -193,8 +194,7 @@ export default function App() {
   const [attempt, setAttempt] = useState(0);
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
   const [viewReady, setViewReady] = useState(false);
-  // S-05 keeps sub-map visibility in local React state; S-06 moves it into the store/URL.
-  const [submapDomainId, setSubmapDomainId] = useState<string | null>(null);
+  const submapDomainId = useAppState(selectSubmapDomainId);
   // One request per attempt, even when StrictMode runs the effect twice.
   const pending = useRef<{ attempt: number; promise: Promise<WorldData> } | null>(null);
 
@@ -233,7 +233,8 @@ export default function App() {
   // The URL is authoritative at startup, so sync starts right after the load, before anything else sets state.
   useEffect(() => {
     if (data === null) return;
-    return startUrlSync(appStore, new Set(data.byId.keys()), { world, defaultView: data.manifest.defaultView });
+    const submapIds = new Set(data.domains.filter((domain) => domain.submap === true).map((domain) => domain.id));
+    return startUrlSync(appStore, new Set(data.byId.keys()), { world, defaultView: data.manifest.defaultView, submapIds });
   }, [data, world]);
 
   const retry = useCallback(() => {
@@ -243,7 +244,6 @@ export default function App() {
 
   // A transition, so React may yield while it renders the panels that mount with it.
   const markViewReady = useCallback(() => startTransition(() => setViewReady(true)), []);
-  const closeSubmap = useCallback(() => setSubmapDomainId(null), []);
 
   return (
     <WorldManifestContext value={manifest}>
@@ -275,14 +275,14 @@ export default function App() {
         )}
         {data !== null && viewReady && (
           <PlanetDataContext value={data}>
-            <Inspector onOpenSubmap={setSubmapDomainId} />
+            <Inspector />
           </PlanetDataContext>
         )}
         {/* Above the active view, header, list and inspector; the view behind stays mounted. */}
-        {data !== null && viewReady && submapDomainId !== null && (
+        {data !== null && viewReady && submapDomainId !== null && data.byId.get(submapDomainId)?.submap === true && (
           <PlanetDataContext value={data}>
             <Suspense fallback={null}>
-              <SubmapOverlay world={data} domainId={submapDomainId} onClose={closeSubmap} />
+              <SubmapOverlay world={data} domainId={submapDomainId} />
             </Suspense>
           </PlanetDataContext>
         )}

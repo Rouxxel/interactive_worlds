@@ -1,11 +1,11 @@
-import { act, useState } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { FeatureCollection } from "geojson";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlanetDataContext } from "../../App.tsx";
 import { loadSubmap } from "../../data/loadSubmap.ts";
 import type { District, Domain, SubmapData, WorldData, WorldManifest } from "../../data/schema.ts";
-import { createStore, type AppStore } from "../../state/store.ts";
+import { createStore, useAppState, type AppState, type AppStore } from "../../state/store.ts";
 import Inspector from "../../ui/Inspector.tsx";
 import SubmapOverlay from "./SubmapOverlay.tsx";
 
@@ -180,6 +180,8 @@ function keydown(key: string, shiftKey = false): void {
   });
 }
 
+const selectSubmapOpen = (state: AppState) => state.submap.open;
+
 describe("SubmapOverlay", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -189,11 +191,11 @@ describe("SubmapOverlay", () => {
   const openButton = () => container.querySelector<HTMLButtonElement>("[data-open-submap]");
 
   function Harness() {
-    const [open, setOpen] = useState(false);
+    const open = useAppState(selectSubmapOpen, store);
     return (
       <PlanetDataContext value={WORLD}>
-        <Inspector store={store} onOpenSubmap={() => setOpen(true)} />
-        {open && <SubmapOverlay world={WORLD} domainId="glasswater" onClose={() => setOpen(false)} />}
+        <Inspector store={store} />
+        {open && <SubmapOverlay world={WORLD} domainId="glasswater" store={store} />}
       </PlanetDataContext>
     );
   }
@@ -253,6 +255,7 @@ describe("SubmapOverlay", () => {
     expect(panel?.className).toContain("md:w-[80vw]");
     expect(panel?.contains(document.activeElement)).toBe(true);
     expect(container.querySelector('[data-testid="submap-map"]')?.getAttribute("data-active-layer")).toBe("shore");
+    expect(store.getSnapshot().submap).toEqual({ open: true, districtId: null, layerId: null });
   });
 
   it("hides OPEN DISTRICT MAP for a domain without a sub-map", () => {
@@ -272,6 +275,7 @@ describe("SubmapOverlay", () => {
     expect(dialog()).toBeNull();
     expect(document.activeElement).toBe(button);
     expect(store.getSnapshot().selectedId).toBe("glasswater");
+    expect(store.getSnapshot().submap.open).toBe(false);
   });
 
   it("closes from the close button and restores focus", async () => {
@@ -281,6 +285,7 @@ describe("SubmapOverlay", () => {
 
     expect(dialog()).toBeNull();
     expect(document.activeElement).toBe(button);
+    expect(store.getSnapshot().submap.open).toBe(false);
   });
 
   it("shows a load failure inline and retries it", async () => {
@@ -320,6 +325,7 @@ describe("SubmapOverlay", () => {
 
     expect(sunken?.getAttribute("aria-checked")).toBe("true");
     expect(container.querySelector('[data-testid="submap-map"]')?.getAttribute("data-active-layer")).toBe("sunken");
+    expect(store.getSnapshot().submap).toEqual({ open: true, districtId: null, layerId: "sunken" });
     expect(dialog()?.querySelector("[data-ghost-outline]")).not.toBeNull();
     const rows = [...container.querySelectorAll("[data-district-row]")];
     expect(rows.map((row) => row.textContent)).toEqual(["The Drowned Archive"]);
@@ -331,6 +337,7 @@ describe("SubmapOverlay", () => {
     expect(shore?.getAttribute("aria-checked")).toBe("true");
     expect(document.activeElement).toBe(shore);
     expect(container.querySelector('[data-testid="submap-map"]')?.getAttribute("data-active-layer")).toBe("shore");
+    expect(store.getSnapshot().submap).toEqual({ open: true, districtId: null, layerId: null });
   });
 
   it("selects districts through the list with click and keyboard, updating the pane and red outline", async () => {
@@ -338,6 +345,7 @@ describe("SubmapOverlay", () => {
     const stiltRow = container.querySelector<HTMLButtonElement>('[data-district-row="stilt-market"]');
     act(() => stiltRow?.click());
     expect(stiltRow?.getAttribute("aria-current")).toBe("true");
+    expect(store.getSnapshot().submap).toEqual({ open: true, districtId: "stilt-market", layerId: null });
     expect(dialog()?.querySelector("aside h3")?.textContent).toBe("The Stilt Market");
     expect(dialog()?.textContent).toContain("Origin universe");
     expect(dialog()?.textContent).toContain("Fixture Prime");
@@ -356,6 +364,58 @@ describe("SubmapOverlay", () => {
     expect(dialog()?.querySelector("aside h3")?.textContent).toBe("The Reed Channels");
   });
 
+  it("drops unknown requested district and layer ids once the lazy pack has loaded", async () => {
+    render();
+    act(() => {
+      store.select("glasswater");
+      store.openSubmap({ districtId: "missing-district", layerId: "missing-layer" });
+    });
+    expect(dialog()).not.toBeNull();
+    await flush();
+
+    expect(store.getSnapshot().submap).toEqual({ open: true, districtId: null, layerId: null });
+    expect(container.querySelector('[data-testid="submap-map"]')?.getAttribute("data-active-layer")).toBe("shore");
+    expect(dialog()?.textContent).toContain("SELECT A DISTRICT");
+  });
+
+  it("makes a valid requested district imply its layer and canonicalizes the default layer away", async () => {
+    render();
+    act(() => {
+      store.select("glasswater");
+      store.openSubmap({ districtId: "drowned-archive", layerId: "shore" });
+    });
+    await flush();
+
+    expect(store.getSnapshot().submap).toEqual({ open: true, districtId: "drowned-archive", layerId: "sunken" });
+    expect(container.querySelector('[data-testid="submap-map"]')?.getAttribute("data-active-layer")).toBe("sunken");
+    expect(dialog()?.querySelector("aside h3")?.textContent).toBe("The Drowned Archive");
+  });
+
+  it("canonicalizes an explicitly requested default layer to null", async () => {
+    render();
+    act(() => {
+      store.select("glasswater");
+      store.openSubmap({ districtId: "stilt-market", layerId: "shore" });
+    });
+    await flush();
+
+    expect(store.getSnapshot().submap).toEqual({ open: true, districtId: "stilt-market", layerId: null });
+    expect(container.querySelector('[data-testid="submap-map"]')?.getAttribute("data-active-layer")).toBe("shore");
+  });
+
+  it("returns focus to the inspector button when the overlay was opened by state rather than by that button", async () => {
+    render();
+    act(() => store.select("glasswater"));
+    const button = openButton();
+    expect(button).not.toBeNull();
+    act(() => store.openSubmap());
+    await flush();
+    keydown("Escape");
+
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(button);
+  });
+
   it("makes a tiny district available as a 44×44 marker", async () => {
     await openOverlay();
     const marker = dialog()?.querySelector<HTMLButtonElement>('[data-marker="weir-islet"]');
@@ -365,5 +425,6 @@ describe("SubmapOverlay", () => {
 
     act(() => marker?.click());
     expect(dialog()?.querySelector("aside h3")?.textContent).toBe("Weir Islet");
+    expect(store.getSnapshot().submap).toEqual({ open: true, districtId: "weir-islet", layerId: null });
   });
 });

@@ -117,8 +117,6 @@ function SectionHeading({ children }: { children: ReactNode }) {
 export interface InspectorProps {
   /** Store to read the selection from; tests pass their own. */
   store?: AppStore;
-  /** Opens the selected domain's sub-map. App owns that state locally until S-06 wires the URL. */
-  onOpenSubmap?: (domainId: string) => void;
 }
 
 /**
@@ -128,7 +126,7 @@ export interface InspectorProps {
  * toggles 60 % ↔ 90 % (click, Enter, Space) and can be dragged: release snaps
  * to the nearer height, or closes the sheet below 30 %.
  */
-export default function Inspector({ store = appStore, onOpenSubmap }: InspectorProps) {
+export default function Inspector({ store = appStore }: InspectorProps) {
   const data = usePlanetData();
   const selectedId = useAppState(selectSelectedId, store);
   const domain = selectedId === null ? undefined : data.byId.get(selectedId);
@@ -319,7 +317,7 @@ export default function Inspector({ store = appStore, onOpenSubmap }: InspectorP
           <button
             type="button"
             data-open-submap={shown.id}
-            onClick={() => onOpenSubmap?.(shown.id)}
+            onClick={() => store.openSubmap()}
             className="relative h-8 rounded-control border border-accent px-space-4 font-display text-display-sm text-text uppercase transition-colors duration-120 ease-out before:absolute before:inset-x-0 before:-inset-y-1.5 before:content-[''] hover:bg-accent hover:text-text-on-accent"
           >
             OPEN DISTRICT MAP

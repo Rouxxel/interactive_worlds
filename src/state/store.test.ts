@@ -2,14 +2,14 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
-import { createStore, INITIAL_STATE, isView, useAppState, type AppState } from "./store.ts";
+import { CLOSED_SUBMAP, createStore, INITIAL_STATE, isView, useAppState, type AppState } from "./store.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe("createStore", () => {
   it("starts from the initial state", () => {
     expect(createStore().getSnapshot()).toEqual(INITIAL_STATE);
-    expect(INITIAL_STATE).toEqual({ view: "globe", selectedId: null, hoveredId: null });
+    expect(INITIAL_STATE).toEqual({ view: "globe", selectedId: null, hoveredId: null, submap: CLOSED_SUBMAP });
   });
 
   it("select, hover and setView update the snapshot", () => {
@@ -17,10 +17,10 @@ describe("createStore", () => {
     store.select("doomstadt");
     store.hover("limbo");
     store.setView("map");
-    expect(store.getSnapshot()).toEqual({ view: "map", selectedId: "doomstadt", hoveredId: "limbo" });
+    expect(store.getSnapshot()).toEqual({ view: "map", selectedId: "doomstadt", hoveredId: "limbo", submap: CLOSED_SUBMAP });
     store.select(null);
     store.hover(null);
-    expect(store.getSnapshot()).toEqual({ view: "map", selectedId: null, hoveredId: null });
+    expect(store.getSnapshot()).toEqual({ view: "map", selectedId: null, hoveredId: null, submap: CLOSED_SUBMAP });
   });
 
   it("notifies subscribers on change and keeps the snapshot identity when nothing changes", () => {
@@ -35,6 +35,52 @@ describe("createStore", () => {
     store.select("doomstadt");
     expect(listener).toHaveBeenCalledTimes(1);
     expect(store.getSnapshot()).not.toBe(before);
+  });
+
+  it("opens, updates and closes the sub-map state", () => {
+    const store = createStore();
+    store.openSubmap();
+    expect(store.getSnapshot().submap).toEqual(CLOSED_SUBMAP);
+
+    store.select("manhattan");
+    store.openSubmap({ districtId: "new-attilan", layerId: null });
+    expect(store.getSnapshot().submap).toEqual({ open: true, districtId: "new-attilan", layerId: null });
+
+    store.setSubmapLayer("below");
+    expect(store.getSnapshot().submap).toEqual({ open: true, districtId: null, layerId: "below" });
+    store.selectDistrict("monster-metropolis");
+    expect(store.getSnapshot().submap).toEqual({ open: true, districtId: "monster-metropolis", layerId: "below" });
+    store.setSubmapState({ open: true, districtId: "manhattan-616", layerId: null });
+    expect(store.getSnapshot().submap).toEqual({ open: true, districtId: "manhattan-616", layerId: null });
+
+    store.closeSubmap();
+    expect(store.getSnapshot().submap).toEqual(CLOSED_SUBMAP);
+    store.selectDistrict("new-attilan");
+    expect(store.getSnapshot().submap).toEqual({ open: true, districtId: "new-attilan", layerId: null });
+  });
+
+  it("clears the sub-map when another domain or no domain is selected, but not on reselecting the same one", () => {
+    const store = createStore();
+    store.select("manhattan");
+    store.openSubmap();
+    store.select("manhattan");
+    expect(store.getSnapshot().submap.open).toBe(true);
+
+    store.select("doomstadt");
+    expect(store.getSnapshot().submap).toEqual(CLOSED_SUBMAP);
+
+    store.select("manhattan");
+    store.openSubmap();
+    store.select(null);
+    expect(store.getSnapshot().submap).toEqual(CLOSED_SUBMAP);
+  });
+
+  it("normalizes an open sub-map with no selected domain away", () => {
+    const store = createStore({
+      selectedId: null,
+      submap: { open: true, districtId: "new-attilan", layerId: "surface" },
+    });
+    expect(store.getSnapshot().submap).toEqual(CLOSED_SUBMAP);
   });
 
   it("unsubscribe stops notifications", () => {
