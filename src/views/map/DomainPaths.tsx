@@ -116,7 +116,7 @@ export function WallPaths({ shapes, hoveredId, selectedId }: HighlightProps) {
             data-wall-line={wall.id}
             fill="none"
             className="pointer-events-none stroke-accent"
-            strokeWidth={wall.id === selectedId ? 4 : wall.id === hoveredId ? 3 : 2}
+            strokeWidth={wall.id === selectedId ? 5 : wall.id === hoveredId ? 4 : 3}
             strokeLinecap="round"
             {...STROKE}
           />

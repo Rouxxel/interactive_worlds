@@ -13,7 +13,7 @@ import { lonLatToVec3 } from "../../geo/coords.ts";
 /** Above the borders (1.002), so The Shield always draws on top of them. */
 export const SHIELD_RADIUS = 1.003;
 /** Screen-space line width in CSS pixels. */
-const SHIELD_WIDTH_PX = 2;
+const SHIELD_WIDTH_PX = 4;
 /** Maximum great-circle sample spacing, in degrees. */
 const SHIELD_STEP_DEG = 1;
 const RAD_TO_DEG = 180 / Math.PI;
