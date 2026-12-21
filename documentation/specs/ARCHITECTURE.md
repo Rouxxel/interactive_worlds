@@ -148,6 +148,7 @@ export interface Domain {
   color: string;                 // /^#[0-9a-f]{6}$/ — fill (region) or stroke (wall); wall domains use the
                                  // accent #e10600 and are excluded from the tone-adjacency check
   center: { lat: number; lon: number }; // label/focus point; inside geometry
+  notableCharacters?: string[];  // optional lore, inspector row "Notable characters"
   notableLocations?: string[];
   tiny?: boolean;                // true -> label marker with >= 44px hit target
   loreStatus: LoreStatus;
@@ -226,6 +227,8 @@ export interface WorldManifest {
   credits: string;       // reference and IP notice
   projection?: Record<string, unknown>; // optional 2D map projection hints;
                                         // absent = the geoNaturalEarth1 defaults
+  rumouredRegions?: { name: string; summary: string }[]; // optional lore-only regions without
+                                        // geometry: a text-only "Rumoured regions" list group
 }
 ```
 

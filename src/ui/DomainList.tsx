@@ -2,12 +2,14 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { usePlanetData } from "../App.tsx";
 import { appStore, useAppState, type AppState, type AppStore } from "../state/store.ts";
+import { useWorldManifest } from "../worlds/WorldContext.ts";
 import { searchDomains } from "./search.ts";
 
 /** At or above this width the list starts open; below it, collapsed to its toggle (AESTHETICS §7). */
 export const LIST_OPEN_QUERY = "(min-width: 1024px)";
 export const FILTER_PLACEHOLDER = "> FILTER_";
 export const NO_MATCHES_TEXT = "NO MATCHING DOMAINS";
+export const RUMOURED_HEADING = "Rumoured regions";
 
 const byName = new Intl.Collator("en", { sensitivity: "base", numeric: true });
 const selectSelectedId = (state: AppState) => state.selectedId;
@@ -66,9 +68,14 @@ export interface DomainListProps {
  * header search's matcher; empty shows every domain alphabetically) above one button per
  * domain (`#<n>` + name). Activating a row calls `store.select(id)`; the selected row carries
  * `aria-current="true"` and an `accent` left bar. Collapsed, only the 44 px toggle remains.
+ * When the manifest lists `rumouredRegions` (lore without geometry), a final text-only
+ * "Rumoured regions" group follows the domains while no filter is typed: a heading and a plain
+ * list, read by screen readers but holding no buttons, so nothing in it is focusable.
  */
 export default function DomainList({ store = appStore, defaultOpen }: DomainListProps) {
   const { domains } = usePlanetData();
+  const rumoured = useWorldManifest()?.rumouredRegions ?? [];
+  const rumouredHeadingId = useId();
   const selectedId = useAppState(selectSelectedId, store);
   const bodyId = useId();
   const [open, setOpen] = useState(() => defaultOpen ?? isWideViewport());
@@ -152,28 +159,45 @@ export default function DomainList({ store = appStore, defaultOpen }: DomainList
             className="h-9 w-full min-w-0 rounded-panel border border-border bg-elevated px-space-3 font-mono text-mono text-text outline-none transition-colors duration-120 ease-out placeholder:text-text-muted focus:border-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring focus-visible:outline-solid"
           />
         </div>
-        <ul ref={listRef} aria-label="Domain results" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          {rows.map((domain) => {
-            const selected = domain.id === selectedId;
-            return (
-              <li key={domain.id}>
-                <button
-                  type="button"
-                  data-domain-id={domain.id}
-                  aria-current={selected ? "true" : undefined}
-                  onClick={() => store.select(domain.id)}
-                  onKeyDown={(event) => onRowKeyDown(event, domain.id)}
-                  className={`flex min-h-11 w-full cursor-pointer items-center gap-space-3 border-l-2 px-space-3 text-left transition-colors duration-120 ease-out hover:bg-elevated focus-visible:-outline-offset-2 ${
-                    selected ? "border-accent bg-accent-dim text-text" : "border-transparent text-text-muted hover:text-text"
-                  }`}
-                >
-                  <span className="w-8 shrink-0 font-mono text-mono text-text-muted tabular-nums">#{domain.legendNumber}</span>
-                  <span className="min-w-0 truncate text-label">{domain.name}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <ul ref={listRef} aria-label="Domain results">
+            {rows.map((domain) => {
+              const selected = domain.id === selectedId;
+              return (
+                <li key={domain.id}>
+                  <button
+                    type="button"
+                    data-domain-id={domain.id}
+                    aria-current={selected ? "true" : undefined}
+                    onClick={() => store.select(domain.id)}
+                    onKeyDown={(event) => onRowKeyDown(event, domain.id)}
+                    className={`flex min-h-11 w-full cursor-pointer items-center gap-space-3 border-l-2 px-space-3 text-left transition-colors duration-120 ease-out hover:bg-elevated focus-visible:-outline-offset-2 ${
+                      selected ? "border-accent bg-accent-dim text-text" : "border-transparent text-text-muted hover:text-text"
+                    }`}
+                  >
+                    <span className="w-8 shrink-0 font-mono text-mono text-text-muted tabular-nums">#{domain.legendNumber}</span>
+                    <span className="min-w-0 truncate text-label">{domain.name}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {!hasQuery && rumoured.length > 0 && (
+            <section data-rumoured aria-labelledby={rumouredHeadingId} className="border-t border-border px-space-3 py-space-2">
+              <h3 id={rumouredHeadingId} className="font-display text-display-sm text-text-muted uppercase">
+                {RUMOURED_HEADING}
+              </h3>
+              <ul aria-labelledby={rumouredHeadingId} className="flex flex-col gap-space-2 py-space-2">
+                {rumoured.map((region) => (
+                  <li key={region.name} className="flex flex-col">
+                    <span className="text-label text-text-muted">{region.name}</span>
+                    <span className="text-mono font-mono text-text-muted">{region.summary}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
         {/* A bare aria-live (not role="status") keeps the boot overlay the page's only status landmark. */}
         <p
           aria-live="polite"

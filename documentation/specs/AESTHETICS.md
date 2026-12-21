@@ -11,7 +11,7 @@
   - **Chrome versus map.** The chrome (header, panels, inspector, list, controls) is restrained and uses the theme's chrome tokens; the map carries the colour, with colour-coded domain fills so the eye reads territories at a glance. The theme's `accent` stays reserved for selection, the selection pulse, wall domains and alerts, so domain fills must stay visibly apart from it (each theme states its exclusion rule, e.g. Battleworld's red band).
   - **Restraint.** Effects and animation exist but each one has a job; none loops for decoration.
   - **Reading model — Fandom wikis (`*.fandom.com`):** take the *reading* experience of the inspector:
-    - a right-hand **infobox** with a title bar and label/value rows (Ruler, Source universe, Tags);
+    - a right-hand **infobox** with a title bar and label/value rows (Ruler, Origin universe, Notable characters, Tags), each only when the data exists;
     - article-style prose below it, and section headings with a thin rule underneath;
     - dense but scannable key facts first, lore second.
 

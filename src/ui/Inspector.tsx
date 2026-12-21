@@ -263,6 +263,7 @@ export default function Inspector({ store = appStore }: InspectorProps) {
   const fade = open ? "opacity-100 starting:opacity-0" : "opacity-0";
   const tags = shown.tags;
   const locations = shown.notableLocations ?? [];
+  const characters = shown.notableCharacters ?? [];
 
   return (
     <aside
@@ -314,7 +315,16 @@ export default function Inspector({ store = appStore }: InspectorProps) {
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <dl>
           {shown.ruler !== undefined && <Row label="Ruler">{shown.ruler}</Row>}
-          {shown.sourceUniverse !== undefined && <Row label="Source universe">{shown.sourceUniverse}</Row>}
+          {shown.sourceUniverse !== undefined && <Row label="Origin universe">{shown.sourceUniverse}</Row>}
+          {characters.length > 0 && (
+            <Row label="Notable characters">
+              <ul aria-label="Notable characters">
+                {characters.map((character) => (
+                  <li key={character}>{character}</li>
+                ))}
+              </ul>
+            </Row>
+          )}
           {tags.length > 0 && (
             <Row label="Tags">
               <ul className="flex flex-wrap gap-space-1" aria-label="Tags">
