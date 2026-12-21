@@ -1,5 +1,6 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import {
   BufferGeometry,
   Color,
@@ -11,7 +12,7 @@ import {
   Vector3,
   WebGLRenderer,
 } from "three";
-import type { Camera, Mesh, Object3D, Texture, WebGLProgram, WebGLRendererParameters } from "three";
+import type { Camera, Mesh, Object3D, Scene, Texture, WebGLProgram, WebGLRendererParameters } from "three";
 import { usePlanetData, ViewReadyGateContext } from "../../App.tsx";
 import { lonLatToVec3 } from "../../geo/coords.ts";
 import type { LonLat } from "../../geo/coords.ts";
@@ -284,14 +285,74 @@ function compiledPrograms(gl: WebGLRenderer, scene: Object3D): WebGLProgram[] {
 }
 
 /**
+ * The parts of `scene` to draw one at a time while warming up: each top-level object, except
+ * that a group (such as the planet's tiles) contributes its children one by one.
+ */
+function warmUpParts(scene: Scene): Object3D[] {
+  return scene.children.flatMap((child) => (child.type === "Group" ? [...child.children] : [child]));
+}
+
+/**
+ * Draws `scene` with only `part` of it visible (module-level: it toggles visibility), so the
+ * part's geometry buffers are uploaded in a frame of their own. Every sibling of the part and
+ * of its ancestors is hidden for the frame, then shown again. The boot overlay still covers
+ * the canvas, so these partial frames are never seen.
+ */
+function drawPartAlone(gl: WebGLRenderer, scene: Scene, camera: Camera, part: Object3D): void {
+  const hidden: Object3D[] = [];
+  for (let node = part; node.parent !== null; node = node.parent) {
+    for (const sibling of node.parent.children) {
+      if (sibling === node || !sibling.visible) continue;
+      sibling.visible = false;
+      hidden.push(sibling);
+    }
+  }
+  gl.render(scene, camera);
+  for (const object of hidden) object.visible = true;
+}
+
+/**
+ * Uploads `textures` one per frame. Each upload waits until the GPU has finished the one before
+ * (a fence), because queued-up copies otherwise make one upload stall the main thread for
+ * 30 ms while the GPU catches up.
+ */
+async function uploadPaced(gl: WebGLRenderer, textures: readonly Texture[], cancelled: () => boolean): Promise<void> {
+  const context = gl.getContext();
+  const fences = context instanceof WebGL2RenderingContext;
+  let sync: WebGLSync | null = null;
+  let next = 0;
+  while (next < textures.length) {
+    await nextFrame();
+    if (cancelled()) return;
+    if (sync !== null && fences) {
+      if (context.getSyncParameter(sync, context.SYNC_STATUS) !== context.SIGNALED) continue;
+      context.deleteSync(sync);
+      sync = null;
+    }
+    const texture = textures[next];
+    next += 1;
+    if (texture === undefined) continue;
+    gl.initTexture(texture);
+    if (fences) {
+      sync = context.fenceSync(context.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      context.flush();
+    }
+  }
+  if (sync !== null && fences) context.deleteSync(sync);
+}
+
+/**
  * Holds back rendering until the scene is complete (`textures` are the painted fill tiles,
  * `null` until then; `ready` covers the other parts), then warms the GPU up in separate tasks
- * so that no main-thread task blocks for long:
- * 1. `compileAsync` compiles every shader (off the main thread where KHR_parallel_shader_compile
- *    exists; without it the first frame waits for the driver to link every program);
+ * so that no main-thread task blocks for long (Lighthouse's TTI counts every task over 50 ms
+ * at its 4× CPU slowdown, i.e. 12.5 ms here):
+ * 1. `compileAsync` compiles the shaders, one scene part per task (off the main thread where
+ *    KHR_parallel_shader_compile exists; without it the first frame waits for the driver);
  * 2. the program tables are read, one program per task;
- * 3. the fill tiles are uploaded, one per frame, so the GPU copies each before the next;
- * 4. rendering starts, and `onDrawn` fires once the first frame is out.
+ * 3. the fill tiles are uploaded, one per frame, each after the GPU finished the last;
+ * 4. each scene part (each planet tile on its own) is drawn alone once, one per frame, which
+ *    uploads its geometry;
+ * 5. rendering starts, and `onDrawn` fires once the first frame is out.
  * Rendering is taken over with a priority-1 frame callback, which runs after every other one,
  * as R3F's own render would.
  */
@@ -305,9 +366,16 @@ function useWarmStart(ready: boolean, textures: readonly Texture[] | null, onDra
   useEffect(() => {
     if (!ready || textures === null) return;
     let cancelled = false;
+    const isCancelled = () => cancelled;
     const warmUp = async () => {
       // A failed warm-up only means the first frame compiles the shaders itself.
-      await gl.compileAsync(scene, camera).catch(() => undefined);
+      const compiling: Promise<unknown>[] = [];
+      for (const part of [...scene.children]) {
+        await nextTask();
+        if (cancelled) return;
+        compiling.push(gl.compileAsync(part, camera, scene).catch(() => undefined));
+      }
+      await Promise.all(compiling);
       if (cancelled) return;
       for (const program of compiledPrograms(gl, scene)) {
         await nextTask();
@@ -315,10 +383,11 @@ function useWarmStart(ready: boolean, textures: readonly Texture[] | null, onDra
         program.getUniforms(); // three caches both tables on the program
         program.getAttributes();
       }
-      for (const texture of textures) {
+      await uploadPaced(gl, textures, isCancelled);
+      for (const part of warmUpParts(scene)) {
         await nextFrame();
         if (cancelled) return;
-        gl.initTexture(texture);
+        drawPartAlone(gl, scene, camera, part);
       }
       await nextFrame();
       if (!cancelled) setWarm(true);
@@ -357,14 +426,72 @@ function nextTask(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/** R3F's default device-pixel-ratio range for `<Canvas>` (`dpr={[1, 2]}`). */
+const DPR_RANGE = [1, 2] as const;
+
 /**
- * Creates the renderer (a transparent, antialiased WebGL context) in a task of its own: R3F
- * awaits an async factory, so the canvas mount, the context creation and the first scene
- * commit no longer run as one long task.
+ * The WebGL extensions three's renderer asks for while it starts and warms up (its
+ * `WebGLExtensions.init` list, anisotropic filtering and parallel shader compile). The first
+ * `getExtension` call for each is a round trip to the GPU process, so they are enabled ahead of
+ * time, one per task, and three's own calls then only read the browser's cache.
+ */
+const WARM_EXTENSIONS = [
+  "EXT_color_buffer_float",
+  "WEBGL_clip_cull_distance",
+  "OES_texture_float_linear",
+  "EXT_color_buffer_half_float",
+  "WEBGL_multisampled_render_to_texture",
+  "WEBGL_render_shared_exponent",
+  "EXT_texture_filter_anisotropic",
+  "KHR_parallel_shader_compile",
+] as const;
+
+/**
+ * Creates the renderer (a transparent, antialiased WebGL context) over several tasks of its
+ * own: R3F awaits an async factory, so the canvas mount, the context creation, three's
+ * renderer set-up and the first scene commit never share one task. The renderer is also sized
+ * here (device pixel ratio, then the container's size, as R3F will ask for), because each
+ * resize reallocates the antialiased drawing buffer; R3F's own calls then find nothing to change.
  */
 async function createRendererLater(defaults: WebGLRendererParameters): Promise<WebGLRenderer> {
+  const canvas = defaults.canvas as HTMLCanvasElement;
+  const pixelRatio = Math.min(Math.max(DPR_RANGE[0], window.devicePixelRatio || 1), DPR_RANGE[1]);
   await nextTask();
-  const renderer = new WebGLRenderer({ ...defaults, alpha: true, antialias: true });
+  // The drawing buffer is allocated at its final size (as `setSize` below will set it), so
+  // the antialiased buffers are not allocated twice.
+  const box = canvas.parentElement?.getBoundingClientRect();
+  const sized = box !== undefined && box.width > 0 && box.height > 0;
+  if (sized) {
+    canvas.width = Math.floor(box.width * pixelRatio);
+    canvas.height = Math.floor(box.height * pixelRatio);
+  }
+  // The attributes three would ask for with these parameters.
+  const context = canvas.getContext("webgl2", {
+    alpha: true,
+    antialias: true,
+    depth: true,
+    stencil: false,
+    premultipliedAlpha: true,
+    preserveDrawingBuffer: false,
+    powerPreference: defaults.powerPreference ?? "default",
+    failIfMajorPerformanceCaveat: false,
+  });
+  for (const name of WARM_EXTENSIONS) {
+    await nextTask();
+    context?.getExtension(name);
+  }
+  await nextTask();
+  const renderer = new WebGLRenderer({ ...defaults, ...(context === null ? {} : { context }), alpha: true, antialias: true });
+  await nextTask();
+  renderer.capabilities.getMaxAnisotropy(); // cached by three for the planet's textures
+  if (sized) {
+    // Same buffer size as the canvas already has, so neither call reallocates it (a plain
+    // `setPixelRatio` would first resize it to the CSS size times the ratio).
+    renderer.setDrawingBufferSize(box.width, box.height, pixelRatio);
+    renderer.setSize(box.width, box.height);
+  } else {
+    renderer.setPixelRatio(pixelRatio);
+  }
   await nextTask();
   return renderer;
 }
@@ -412,6 +539,20 @@ const Globe = memo(function Globe({ onPointer, onDrawn }: GlobeProps) {
     </>
   );
 });
+
+/**
+ * Renders `children` one task after it mounts. The canvas's first commit (R3F's root render,
+ * inside React DOM's commit) then holds only R3F's own set-up; the scene's components and their
+ * hooks mount in a commit of their own.
+ */
+function MountInNextTask({ children }: { children: ReactNode }) {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setMounted(true), 0);
+    return () => clearTimeout(timer);
+  }, []);
+  return mounted ? children : null;
+}
 
 /** The hovered domain's name next to the cursor (pointer devices only). */
 function GlobeTooltip({ position }: { position: PointerPosition }) {
@@ -534,10 +675,12 @@ export default function GlobeView() {
         onPointerMissed={() => appStore.select(null)}
         onCreated={disableShaderErrorChecks}
       >
-        <Globe onPointer={setPointer} onDrawn={markDrawn} />
-        {/* After Globe, so its frame callback sees the camera after controls and focus moved it. */}
-        <MarkerProjector registry={markers} />
-        <PulseProjector registry={pulses} />
+        <MountInNextTask>
+          <Globe onPointer={setPointer} onDrawn={markDrawn} />
+          {/* After Globe, so its frame callback sees the camera after controls and focus moved it. */}
+          <MarkerProjector registry={markers} />
+          <PulseProjector registry={pulses} />
+        </MountInNextTask>
       </Canvas>
     ),
     [markers, pulses, markDrawn],

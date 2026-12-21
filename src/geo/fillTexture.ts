@@ -6,7 +6,16 @@
 import { geoEquirectangular, geoPath } from "d3-geo";
 import type { GeoContext, GeoPath } from "d3-geo";
 import type { Feature } from "geojson";
-import type { PlanetData } from "../data/schema";
+import type { Domain, PlanetData } from "../data/schema";
+
+/**
+ * The part of `PlanetData` the painter reads: the features and each domain's colour. A
+ * structured-clonable subset, so the texture worker can paint from a posted copy.
+ */
+export interface FillData {
+  features: PlanetData["features"];
+  byId: ReadonlyMap<string, Pick<Domain, "color">>;
+}
 
 /** Design-token colours used by the texture (AESTHETICS.md §2). */
 export interface FillPalette {
@@ -88,7 +97,7 @@ function hatch(ctx: FillTarget, path: GeoPath, feature: Feature, spacing: number
  * Regions without a matching domain are skipped. `data.features` must be in d3 winding.
  * d3 cuts polygons at the antimeridian, so features crossing ±180 paint on both edges.
  */
-export function paintFillTexture(ctx: FillTarget, data: PlanetData, options: FillTextureOptions): void {
+export function paintFillTexture(ctx: FillTarget, data: FillData, options: FillTextureOptions): void {
   for (const step of fillTextureSteps(ctx, data, options)) step();
 }
 
@@ -97,7 +106,7 @@ export function paintFillTexture(ctx: FillTarget, data: PlanetData, options: Fil
  * feature) that must run in order. A caller can spread them over several tasks, so painting
  * a large texture never blocks the main thread for long.
  */
-export function fillTextureSteps(ctx: FillTarget, data: PlanetData, options: FillTextureOptions): (() => void)[] {
+export function fillTextureSteps(ctx: FillTarget, data: FillData, options: FillTextureOptions): (() => void)[] {
   const { width, height, palette } = options;
   const spacing = options.hatchSpacingPx ?? DEFAULT_HATCH_SPACING_PX;
   const lineWidth = options.hatchLineWidthPx ?? DEFAULT_HATCH_LINE_WIDTH_PX;
