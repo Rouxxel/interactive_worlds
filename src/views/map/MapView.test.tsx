@@ -37,6 +37,25 @@ const PLANET: PlanetData = {
   byId: new Map(domainsFile.domains.map((domain) => [domain.id, domain])),
   features: rewindForD3(PlanetFeatureCollectionSchema.parse(JSON.parse(mapRaw)) as FeatureCollection),
 };
+/**
+ * The real pack has no unclaimed land since F-22, but the renderer keeps it as a generic
+ * capability; this copy adds a small synthetic unclaimed patch (RFC 7946 winding) to test it.
+ */
+const PLANET_WITH_UNCLAIMED: PlanetData = {
+  ...PLANET,
+  features: rewindForD3({
+    ...PLANET.features,
+    features: [
+      ...PLANET.features.features,
+      {
+        type: "Feature",
+        id: "unclaimed-1",
+        properties: { kind: "unclaimed" },
+        geometry: { type: "Polygon", coordinates: [[[-100, -60], [-96, -60], [-96, -56], [-100, -56], [-100, -60]]] },
+      },
+    ],
+  }),
+};
 const TINY_IDS = ["spider-island", "marville", "the-eye-of-agamotto", "manhattan", "hala-field"];
 const PARITY_SAMPLES = 20;
 
@@ -269,19 +288,22 @@ describe("MapView (real pack)", () => {
       element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
 
+  const renderPlanet = (planet: PlanetData) =>
+    act(() => {
+      root.render(
+        <PlanetDataContext value={planet}>
+          <MapView store={store} />
+        </PlanetDataContext>,
+      );
+    });
+
   beforeEach(() => {
     stubReducedMotion();
     store = createStore();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
-    act(() => {
-      root.render(
-        <PlanetDataContext value={PLANET}>
-          <MapView store={store} />
-        </PlanetDataContext>,
-      );
-    });
+    renderPlanet(PLANET);
   });
 
   afterEach(() => {
@@ -290,7 +312,7 @@ describe("MapView (real pack)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders 40 region paths plus 1 wall path, and hatched unclaimed land", () => {
+  it("renders 40 region paths plus 1 wall path, and no unclaimed land (F-22)", () => {
     const paths = regionPaths();
     const kinds = paths.map((path) => PLANET.byId.get(path.dataset.domainId ?? "")?.kind);
     expect(kinds.filter((kind) => kind === "region")).toHaveLength(40);
@@ -298,6 +320,11 @@ describe("MapView (real pack)", () => {
     expect(paths).toHaveLength(41);
     for (const path of paths) expect(path.getAttribute("d")).toMatch(/^M/);
 
+    expect(container.querySelectorAll("path[data-unclaimed-id]")).toHaveLength(0);
+  });
+
+  it("hatches unclaimed land when a pack has some (generic capability)", () => {
+    renderPlanet(PLANET_WITH_UNCLAIMED);
     const unclaimed = container.querySelectorAll<SVGPathElement>("path[data-unclaimed-id]");
     expect(unclaimed).toHaveLength(1);
     expect(unclaimed[0].getAttribute("fill")).toMatch(/^url\(#map-hatch-/);
@@ -354,6 +381,7 @@ describe("MapView (real pack)", () => {
   });
 
   it("ignores clicks on unclaimed land, and clears the selection on water", () => {
+    renderPlanet(PLANET_WITH_UNCLAIMED);
     act(() => store.select("doomstadt"));
     click(container.querySelector("path[data-unclaimed-id]")!);
     expect(store.getSnapshot().selectedId).toBe("doomstadt");
