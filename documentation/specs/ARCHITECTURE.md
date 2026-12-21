@@ -2,7 +2,7 @@
 
 > Status: **APPROVED (2026-12-20).**
 
-A static single-page app. One world data pack per world (today only `public/data/battleworld/`) is the single source of geometry and lore; the app is being made world-generic (§5 "Worlds", planned: F-14…F-20). **Both views draw from the same data**: the 3D globe paints fills to a generated equirectangular texture, and the 2D map renders SVG paths through a d3 projection. Picking in both views goes through one shared pure function on `(lon, lat)`, so the two views can never disagree about which domain sits under the cursor. No precomputed ID texture or PNG asset exists.
+A static single-page app. One world data pack per world (today only `public/data/battleworld/`) is the single source of geometry and lore; the app is world-generic (§5 "Worlds"): a new world is data, one registry entry and an optional theme. **Both views draw from the same data**: the 3D globe paints fills to a generated equirectangular texture, and the 2D map renders SVG paths through a d3 projection. Picking in both views goes through one shared pure function on `(lon, lat)`, so the two views can never disagree about which domain sits under the cursor. No precomputed ID texture or PNG asset exists.
 
 ## 1. Directory & File Map
 ```text
@@ -21,16 +21,16 @@ A static single-page app. One world data pack per world (today only `public/data
 ├── .gitignore
 ├── public/
 │   └── data/battleworld/          # one folder per world: public/data/<slug>/ (§5)
-│       ├── world.json             # (planned: F-14) world manifest (§5 contract)
+│       ├── world.json             # world manifest (§5 contract)
 │       ├── map.geojson            # domain geometry (RFC 7946, lon/lat)
 │       └── domains.json           # domain metadata + lore
 ├── scripts/
 │   └── check-bundle-size.ts       # fails build if a chunk exceeds its gzip budget (TECH_STACK)
 ├── tools/trace/                   # dev-only authoring pipeline (never imported by src/)
-│   ├── calibration.json           # pixel <-> lon/lat correction mesh (the reference grid defines lon/lat; see tools/trace/README.md)
-│   ├── seeds.json                 # one seed pixel (x,y) + fill tolerance per domain id
-│   ├── worlds/battleworld/        # (planned: F-18) calibration.json + seeds.json move here; one folder per world: worlds/<slug>/
-│   ├── trace.ts                   # JPEG -> per-domain masks -> contours -> draft GeoJSON; (planned: F-18) --world <slug>
+│   ├── worlds/battleworld/        # one folder per world: worlds/<slug>/
+│   │   ├── calibration.json       # pixel <-> lon/lat correction mesh (the reference grid defines lon/lat; see tools/trace/README.md)
+│   │   └── seeds.json             # one seed pixel (x,y) + fill tolerance per domain id
+│   ├── trace.ts                   # JPEG -> per-domain masks -> contours -> draft GeoJSON; --world <slug> (default battleworld)
 │   ├── trace.test.ts              # unit tests on synthetic in-memory images
 │   ├── d3-geo-projection.d.ts     # minimal local typings (package ships none)
 │   ├── image-data.d.ts            # minimal DOM ImageData typing for @types/d3-array (tsconfig.node has no DOM lib)
@@ -42,14 +42,16 @@ A static single-page app. One world data pack per world (today only `public/data
 │   ├── index.css                  # Tailwind entry: token names (@theme) with neutral defaults, shared values, theme imports
 │   ├── themes/                    # one token file per theme, scoped by [data-world="<slug>"] on <html>
 │   │   └── battleworld.css        # the Battleworld "war-room" theme, incl. the F-11 domain palette
-│   ├── worlds/                    # (planned: F-14)
-│   │   ├── registry.ts            # (planned: F-14) WORLDS + DEFAULT_WORLD; the only src/ file a new world touches
-│   │   └── registry.test.ts       # (planned: F-17) fixture world loads + passes integrity via a test-only registry override
+│   ├── worlds/
+│   │   ├── registry.ts            # WORLDS + WORLD_NAMES + DEFAULT_WORLD; the only src/ file a new world touches
+│   │   ├── WorldContext.ts        # WorldManifestContext + useWorldManifest() (header title, boot line, switcher name)
+│   │   └── registry.test.ts       # fixture world loads + passes integrity via a test-only registry override
 │   ├── data/
-│   │   ├── schema.ts              # zod schemas + inferred types (contract below); (planned: F-14) WorldManifestSchema
-│   │   ├── loadPlanet.ts          # fetch + validate + normalize (rewind) -> PlanetData; (planned: F-14) loadWorld(slug)
+│   │   ├── schema.ts              # zod schemas + inferred types (contract below), incl. WorldManifestSchema
+│   │   ├── loadPlanet.ts          # loadWorld(slug): fetch + validate + normalize (rewind) -> WorldData
 │   │   ├── loadPlanet.test.ts
-│   │   └── integrity.test.ts      # cross-file checks on the real Battleworld pack; (planned: F-17) every registered world
+│   │   ├── worldIntegrity.ts      # test-only integrity checks; reads theme palettes from src/themes/<theme>.css
+│   │   └── integrity.test.ts      # cross-file checks on every registered world pack
 │   ├── geo/                       # pure, framework-free, fully unit-tested
 │   │   ├── coords.ts              # lonLatToVec3 / vec3ToLonLat / uvToLonLat
 │   │   ├── winding.ts             # rewind RFC 7946 rings to d3 spherical winding
@@ -59,7 +61,7 @@ A static single-page app. One world data pack per world (today only `public/data
 │   │   └── *.test.ts
 │   ├── state/
 │   │   ├── store.ts               # selection/hover/view store (useSyncExternalStore)
-│   │   ├── urlSync.ts             # ?domain= & ?view= <-> store (replaceState); (planned: F-15) ?world=
+│   │   ├── urlSync.ts             # ?domain= & ?view= <-> store (replaceState); resolveWorld() reads ?world=
 │   │   └── *.test.ts
 │   ├── views/
 │   │   ├── globe/                 # lazy chunk "globe" (three / r3f)
@@ -80,8 +82,8 @@ A static single-page app. One world data pack per world (today only `public/data
 │   │       ├── DomainPaths.tsx
 │   │       └── Markers2D.tsx
 │   └── ui/
-│       ├── Header.tsx             # title, SearchBox trigger, ViewToggle; (planned: F-15) title from the manifest
-│       ├── WorldSwitcher.tsx      # (planned: F-19) hidden while WORLDS.length < 2 (+ WorldSwitcher.test.tsx)
+│       ├── Header.tsx             # title from the manifest, WorldSwitcher, SearchBox trigger, ViewToggle
+│       ├── WorldSwitcher.tsx      # hidden while WORLDS.length < 2; names from WORLD_NAMES (+ WorldSwitcher.test.tsx)
 │       ├── ViewToggle.tsx
 │       ├── SearchBox.tsx          # combobox (ARIA 1.2 pattern)
 │       ├── search.ts              # normalize + substring match (pure)
@@ -94,18 +96,18 @@ A static single-page app. One world data pack per world (today only `public/data
 │       └── *.test.tsx             # further component tests
 ├── tests/e2e/
 │   ├── smoke.spec.ts              # load, both views render, toggle keeps selection
-│   └── domains.spec.ts            # every id reachable via list + deep link; (planned: F-17) for every registered world
-├── tests/fixtures/worlds/sample/  # (planned: F-17) synthetic test-only world: world.json, domains.json, map.geojson
+│   └── domains.spec.ts            # every id reachable via list + deep link, for every registered world
+├── tests/fixtures/worlds/sample/  # synthetic test-only world: world.json, domains.json, map.geojson
 └── documentation/
     ├── specs/                     # PRD, ARCHITECTURE, TECH_STACK, AESTHETICS (shared rules)
     │   └── worlds/<slug>/AESTHETICS.md  # per-world theme spec (battleworld exists)
-    ├── guides/adding-a-world.md   # (planned: F-20) step-by-step checklist for adding a world
+    ├── guides/adding-a-world.md   # step-by-step checklist for adding a world
     └── references/<slug>.<ext>    # local-only reference images, git-ignored, never shipped
 ```
 Unit tests sit next to the files they test (`*.test.ts(x)`). E2E tests live in `tests/e2e/`. `documentation/references/` holds local-only reference material: it is excluded from git, and only `tools/trace/` may read it.
 
 ## 2. Module Boundaries & Responsibilities
-- **Data (`src/data/`):** The only code that fetches. `loadPlanet(slug: "battleworld"): Promise<PlanetData>` validates both files with zod, rewinds geometry, indexes domains by id, and rejects with a typed `PlanetLoadError` on failure. It depends on `geo/winding` only (and, planned: F-14, on the `src/worlds/registry.ts` types). (planned: F-14) It becomes the generic `loadWorld(slug)`, which also fetches and validates `world.json` (§5).
+- **Data (`src/data/`):** The only code that fetches. `loadWorld(slug): Promise<WorldData>` fetches and validates `world.json`, `domains.json` and `map.geojson` with zod, rewinds geometry, indexes domains by id, and rejects with a typed `PlanetLoadError` on failure (§5.3). It depends on `geo/winding` and the `src/worlds/registry.ts` slugs only.
 - **Geo core (`src/geo/`):** Pure functions with no React, three or DOM, except `fillTexture.ts`, which needs a `CanvasRenderingContext2D`-compatible target that is passed in. This is the shared logic of both views:
   - `pickDomain` uses `geoContains` for polygons and `geoDistance` to the line for The Shield (tolerance in degrees, supplied by the caller from its CSS-px tolerance at the current zoom);
   - unclaimed land returns `null`.
@@ -113,8 +115,8 @@ Unit tests sit next to the files they test (`*.test.ts(x)`). E2E tests live in `
 - **Globe view (`src/views/globe/`):** Rendering and input for 3D. A raycast hit on the sphere gives a UV, then `uvToLonLat`, then `pickDomain`. Highlight is an overlay texture or shader uniform for the hovered or selected id; the base texture is never repainted on hover. `Markers3D` renders its labels as a DOM overlay above the canvas (`MarkerLayer`); an in-canvas `MarkerProjector` projects each anchor and writes the overlay element transforms every frame (`useFrame`), with no drei. Lazy-loaded; imports `three`, `three/addons`, `@react-three/fiber` and `geo/*`.
 - **Map view (`src/views/map/`):** Rendering and input for 2D. Each domain is an SVG `<path>` with `data-domain-id`, so hover and click come straight from the element and `pickDomain` serves tests and the Shield tolerance only. `projection.invert` exists for parity tests. `mapTransform.ts` holds the view-transform helpers: the projection factory (`createMapProjection`), cubic-bezier easing (`cubicBezier`, `easeOutExpoLike`), focus/interpolation transforms and the d3-zoom binding (`bindZoom`, 1×–8×). Lazy-loaded; must not import `three`.
 - **UI (`src/ui/`):** DOM chrome. It may import `state/`, `data/` types and `ui/search.ts`, never `views/*`. `Inspector` and `DomainList` render from `PlanetData` plus the store only.
-- **App (`src/App.tsx`):** Loads the planet ((planned: F-15) resolves the world from `?world=` and the registry, calls `loadWorld`, provides the manifest through context, and sets `data-world` on `<html>` from the manifest slug), owns loading and error states, lazy-mounts the active view with `React.lazy`, and wires `urlSync` at startup. It provides the loaded data through `PlanetDataContext`; components read it with `usePlanetData()` (both exported from `src/App.tsx`).
-- **Authoring tools (`tools/trace/`):** Dev-only Node scripts, which run through Node's built-in TypeScript type stripping. They output draft GeoJSON to stdout or to a file. A human hand-corrects the draft in geojson.io and then commits `public/data/battleworld/map.geojson` (per world: `public/data/<slug>/map.geojson`; planned: F-18 adds `--world <slug>`). `src/` never imports `tools/`.
+- **App (`src/App.tsx`):** Loads the world (resolves it from `?world=` and the registry, calls `loadWorld`, provides the manifest through `WorldManifestContext`, and sets `data-world` on `<html>` from the manifest slug), owns loading and error states, lazy-mounts the active view with `React.lazy`, and wires `urlSync` at startup. It provides the loaded data through `PlanetDataContext`; components read it with `usePlanetData()` (both exported from `src/App.tsx`).
+- **Authoring tools (`tools/trace/`):** Dev-only Node scripts, which run through Node's built-in TypeScript type stripping. They output draft GeoJSON to stdout or to a file. A human hand-corrects the draft in geojson.io and then commits `public/data/<slug>/map.geojson` (`--world <slug>` picks the world, §5.7). `src/` never imports `tools/`.
 - **Dependency direction:** `ui`, `views` → `state`, `data`, `geo` (with `data` → `geo`). `geo` and `state` import nothing app-internal except types from `data/schema.ts`.
 
 ## 3. Data Models & API Contracts
@@ -125,7 +127,7 @@ export type LoreStatus = "unverified" | "verified";
 
 export interface Domain {
   id: string;                    // kebab-case slug, matches /^[a-z0-9]+(-[a-z0-9]+)*$/
-  legendNumber: number;          // 1..41, number on the reference legend
+  legendNumber: number;          // 1..legendSize (Battleworld: 1..41), number on the reference legend
   name: string;                  // display name, e.g. "Doomstadt"
   kind: DomainKind;
   ruler?: string;
@@ -140,9 +142,9 @@ export interface Domain {
   loreStatus: LoreStatus;
 }
 
-export interface DomainsFile { planet: "battleworld"; version: 1; domains: Domain[] }
-// (planned: F-14) planet: string — any kebab-case slug, must equal the pack's folder name;
-// legendNumber: 1..manifest.legendSize instead of 1..41.
+export interface DomainsFile { planet: string; version: 1; domains: Domain[] }
+// planet: any kebab-case slug, must equal the pack's folder name (checked by loadWorld);
+// legendNumber: 1..manifest.legendSize (Battleworld: 1..41).
 
 // map.geojson — RFC 7946 FeatureCollection, coordinates [lon, lat] in degrees.
 // Feature.id === Domain.id for claimed land; feature.properties.kind:
@@ -156,19 +158,20 @@ export interface PlanetData {
   byId: ReadonlyMap<string, Domain>;
   features: GeoJSON.FeatureCollection;   // rewound to d3 spherical winding
 }
+export interface WorldData extends PlanetData { manifest: WorldManifest } // returned by loadWorld (§5.3)
 
 // src/geo/pick.ts
 export function pickDomain(p: { lon: number; lat: number }, data: PlanetData,
                            wallToleranceDeg: number): string | null;
 
 // URL contract: ?domain=<Domain.id>&view=map  (view omitted = globe)
-// (planned: F-15) + &world=<slug>  (world omitted = DEFAULT_WORLD; unknown slug dropped). See §5.
+//               + &world=<slug>  (world omitted = DEFAULT_WORLD; unknown slug dropped). See §5.4.
 ```
-**Geometry invariants (enforced by `src/data/integrity.test.ts`):**
+**Geometry invariants (enforced by `src/data/integrity.test.ts` for every registered world; checks in `src/data/worldIntegrity.ts`):**
 - Claimed feature ids and `domains.json` ids are the same set, with no duplicates.
 - After rewinding, every polygon's `geoArea` is < 2π.
 - Every `center` is inside its own geometry, or within 1° of The Shield's line.
-- `legendNumber` values are exactly 1..41 ((planned: F-14/F-17) 1..`legendSize` of the world's manifest).
+- `legendNumber` values are exactly 1..`legendSize` of the world's manifest (Battleworld: 1..41).
 - No two claimed polygons overlap by more than 0.01 % of the smaller one's area, sampled on a 0.5° grid.
 
 ## 4. Shared / High-Contention Files
@@ -176,7 +179,7 @@ Edit these serially. Never let two in-flight issues touch them at once:
 - `package.json` / `package-lock.json`: dependency changes.
 - `src/data/schema.ts`: the data contract; every view and test depends on it.
 - `public/data/battleworld/map.geojson` and `domains.json` (and every `public/data/<slug>/` pack): data issues must split by **domain id ranges** and land one at a time per file.
-- `src/worlds/registry.ts` (planned: F-14): one line per world; new worlds register one at a time.
+- `src/worlds/registry.ts`: one entry per world; new worlds register one at a time.
 - `src/state/store.ts`: the store shape.
 - `src/App.tsx`: the layout shell.
 - `src/index.css`: global tokens.
@@ -184,17 +187,17 @@ Edit these serially. Never let two in-flight issues touch them at once:
 - `tools/trace/worlds/<slug>/seeds.json` and `calibration.json`: one pair per world; edits to one world's pair must land one at a time.
 
 ## 5. Worlds
-> Multi-world readiness (PRD "Delta: Multi-world readiness"). Specified by F-13; everything marked "(planned: F-xx)" is not built yet. Goal: adding a world is **data + one registry line + an optional theme**, with no change to views, UI components or tests.
+> Multi-world readiness (PRD "Delta: Multi-world readiness"). Specified by F-13 and built in F-14…F-20. Adding a world is **data + one registry line + an optional theme**, with no change to views, UI components or tests.
 
 ### 5.1 World pack: `public/data/<slug>/`
 | File | Contents |
 | --- | --- |
-| `world.json` | The manifest (contract below) (planned: F-14) |
+| `world.json` | The manifest (contract below) |
 | `domains.json` | `DomainsFile` (§3); `planet` equals `<slug>`; `legendNumber` is exactly 1..`legendSize` |
 | `map.geojson` | RFC 7946 FeatureCollection under the same rules and integrity invariants as §3 |
 
 ```ts
-// public/data/<slug>/world.json — validated by WorldManifestSchema in src/data/schema.ts (planned: F-14).
+// public/data/<slug>/world.json — validated by WorldManifestSchema in src/data/schema.ts.
 export type ViewKind = "globe" | "map";
 
 export interface WorldManifest {
@@ -207,12 +210,12 @@ export interface WorldManifest {
   defaultView: ViewKind; // the view a visitor lands on (Battleworld: "globe")
   theme: string;         // theme id -> src/themes/<theme>.css (Battleworld: "battleworld")
   credits: string;       // reference and IP notice
-  projection?: Record<string, unknown>; // optional 2D map projection hints; exact shape fixed by F-14,
-                                        // absent = today's geoNaturalEarth1 defaults
+  projection?: Record<string, unknown>; // optional 2D map projection hints;
+                                        // absent = the geoNaturalEarth1 defaults
 }
 ```
 
-### 5.2 Registry: `src/worlds/registry.ts` (planned: F-14)
+### 5.2 Registry: `src/worlds/registry.ts`
 ```ts
 export const WORLDS = ["battleworld"] as const;   // a new world adds exactly one entry here
 export type WorldSlug = (typeof WORLDS)[number];
@@ -221,24 +224,23 @@ export const DEFAULT_WORLD: WorldSlug = "battleworld";
 - The only `src/` file a new world changes. Tests may inject extra worlds (the fixture world) only through a test-only registry override; production lists real worlds only.
 - A world exists only if it is listed here: there is no runtime discovery.
 
-### 5.3 Loader: `loadWorld(slug)` (planned: F-14)
-- `loadWorld(slug: WorldSlug): Promise<{ manifest: WorldManifest; domains: Domain[]; byId: ReadonlyMap<string, Domain>; features: GeoJSON.FeatureCollection }>` in `src/data/loadPlanet.ts` fetches and validates `world.json`, `domains.json` and `map.geojson` from `public/data/<slug>/`, rewinds geometry and indexes domains, exactly as `loadPlanet` does today.
-- Rejects with the typed `PlanetLoadError` (renamed `WorldLoadError` only if every caller changes in the same issue) when: the slug is not registered; `manifest.slug` or `domains.json.planet` differs from the folder slug; a `legendNumber` exceeds `legendSize`; or `legendSize` differs from the number of domains.
-- `loadPlanet` survives at most as a thin alias until its usages go (F-15).
+### 5.3 Loader: `loadWorld(slug)`
+- `loadWorld(slug: WorldSlug): Promise<WorldData>` (`{ manifest, domains, byId, features }`) in `src/data/loadPlanet.ts` fetches and validates `world.json`, `domains.json` and `map.geojson` from `public/data/<slug>/`, rewinds geometry and indexes domains.
+- Rejects with the typed `PlanetLoadError` when: the slug is not registered; `manifest.slug` or `domains.json.planet` differs from the folder slug; a `legendNumber` exceeds `legendSize`; or `legendSize` differs from the number of domains.
 
-### 5.4 URL rule: `?world=` (planned: F-15)
+### 5.4 URL rule: `?world=`
 - `?world=<slug>` selects a registered world; `DEFAULT_WORLD` is omitted from the URL (like `view=globe`).
 - An unknown slug falls back to `DEFAULT_WORLD` and the parameter is dropped with `history.replaceState`.
-- Combines with `view` and `domain`. Switching worlds (world switcher, planned: F-19) sets `?world=`, clears `domain` and loads the new world's data.
+- Combines with `view` and `domain`. Switching worlds (`src/ui/WorldSwitcher.tsx`) sets `?world=`, clears `domain` and loads the new world's data.
 - `urlSync` stays the only code touching `window.location`/`history`. No component contains a world name: the header title, boot line and error wording come from the manifest, which components read from context; before load the boot line is the generic `ACQUIRING WORLD…`.
 
 ### 5.5 Themes: `src/themes/<theme>.css`
 - `src/index.css` keeps the Tailwind `@theme` token **names** (AESTHETICS §2) with neutral defaults and imports every theme file.
 - Each theme file overrides the token values under `[data-world="<slug>"]` (one selector per world that uses the theme). `data-world` carries the loaded world's slug and sits on `<html>` (decided in F-16): that is where canvas/WebGL code reads tokens (`getComputedStyle(document.documentElement)`), and it also reaches portals, overlays and the body background. `index.html` ships `data-world` set to the default world, so the boot screen is themed before any script runs; `App` sets the loaded manifest's slug before it renders the views, and resets to the default world while loading or after a failed load. Theme files are unlayered, so they win over Tailwind's `@layer theme` defaults. `src/themes/themes.test.tsx` checks the wiring for every registered world and that the Battleworld tokens resolve to its spec values.
-- Battleworld's current tokens, including the F-11 domain palette, move to `src/themes/battleworld.css` with no visual change.
+- Battleworld's tokens, including the F-11 domain palette, live in `src/themes/battleworld.css`. `src/data/worldIntegrity.ts` reads each theme's `--color-domain-N` palette and `--color-accent` from its file to check domain colours; a theme without domain tokens gets only the generic checks.
 - Each world has a theme spec at `documentation/specs/worlds/<slug>/AESTHETICS.md`; the shared rules stay in `documentation/specs/AESTHETICS.md`.
 
-### 5.6 Tests over every world (planned: F-17)
+### 5.6 Tests over every world
 - `src/data/integrity.test.ts` iterates every registered world, reading legend size and tiny ids from that world's data (no hard-coded slugs or counts); `tests/e2e/domains.spec.ts` iterates every registered world.
 - The fixture world `tests/fixtures/worlds/sample/` (`world.json`, `domains.json`, `map.geojson`; 3–4 synthetic domains with original names) is injected through the test-only registry override in `src/worlds/registry.test.ts`. It proves a second world loads through `loadWorld`, renders in both views and passes integrity, with no code changes. It is never registered in production.
 
@@ -252,9 +254,9 @@ export const DEFAULT_WORLD: WorldSlug = "battleworld";
 | --- | --- |
 | `public/data/<slug>/world.json`, `domains.json`, `map.geojson` (add) | `src/views/**` (globe and map views) |
 | One entry in `src/worlds/registry.ts` (change) | `src/ui/**` (header, switcher, inspector, list, loading/error states) |
-| `src/themes/<theme>.css` (add, optional: may reuse an existing theme id) | `src/state/**`, `src/geo/**`, `src/App.tsx` |
+| `src/themes/<theme>.css` (add, optional: may reuse an existing theme id by adding its `[data-world="<slug>"]` selector); a new theme also adds its `@import` line to `src/index.css` (change) | `src/state/**`, `src/geo/**`, `src/App.tsx` |
 | `documentation/specs/worlds/<slug>/AESTHETICS.md` (add, with a new theme) | `src/data/schema.ts`, `src/data/loadPlanet.ts` (the loader) |
 | `tools/trace/worlds/<slug>/calibration.json`, `seeds.json` (add) | Tests: `src/**/*.test.ts(x)`, `tests/e2e/**`, `tests/fixtures/**` (they iterate every registered world) |
 | `documentation/references/<slug>.<ext>` (local only, never committed) | `tools/trace/trace.ts`, other worlds' packs and themes, the shared `documentation/specs/AESTHETICS.md` |
 
-If adding a world seems to need a change in the right-hand column, that is a bug in the generic layer: raise it through Triage Mode instead of patching it inside the world's PR. The step-by-step checklist is `documentation/guides/adding-a-world.md` (planned: F-20).
+If adding a world seems to need a change in the right-hand column, that is a bug in the generic layer: raise it through Triage Mode instead of patching it inside the world's PR. A new theme needs no test or integrity-check change: the palette checks read the tokens from the theme file (§5.5). The step-by-step checklist is [`documentation/guides/adding-a-world.md`](../guides/adding-a-world.md).
