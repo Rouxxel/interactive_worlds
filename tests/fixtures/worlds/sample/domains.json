@@ -1,0 +1,52 @@
+{
+  "planet": "sample",
+  "version": 1,
+  "domains": [
+    {
+      "id": "ember-reach",
+      "legendNumber": 1,
+      "name": "Ember Reach",
+      "kind": "region",
+      "summary": "A long band of warm basalt plains that wraps across the date line, so travellers leaving its western shore arrive on its eastern one. Smouldering vents keep the soil fertile and the air hazy, and the settlements cluster around old lava tubes that stay cool through the long summers. Traders from every neighbouring land cross it, because its roads are the only ones that never close for snow.",
+      "tags": ["Fixture", "Date Line"],
+      "color": "#bd7a12",
+      "center": { "lat": 10, "lon": 175 },
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "glasswater",
+      "legendNumber": 2,
+      "name": "Glasswater",
+      "kind": "region",
+      "summary": "A lowland of shallow, mirror-still lakes linked by reed channels, where the horizon is often impossible to find on calm mornings. Its people build on stilts and travel by flat-bottomed boat, measuring wealth in the number of fish weirs a family keeps. The lakes freeze for a few weeks each winter, and the whole country then gathers on the ice for a market that lasts until the first crack.",
+      "tags": ["Fixture", "Lakes"],
+      "color": "#1890b4",
+      "center": { "lat": 5, "lon": 15 },
+      "notableLocations": ["The Stilt Market"],
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "the-lantern-isle",
+      "legendNumber": 3,
+      "name": "The Lantern Isle",
+      "kind": "region",
+      "summary": "A rocky islet off the eastern shore of Glasswater, crowned by a lighthouse that has burned without pause for longer than anyone has kept records. The keepers are chosen by lot from the mainland villages and serve a single year. It is far too small to pick out on a map, which is why sailors and test suites alike mark it with a label of its own.",
+      "tags": ["Fixture", "Island"],
+      "color": "#8b3fc4",
+      "center": { "lat": 0.75, "lon": 30.75 },
+      "tiny": true,
+      "loreStatus": "unverified"
+    },
+    {
+      "id": "the-hollow-wall",
+      "legendNumber": 4,
+      "name": "The Hollow Wall",
+      "kind": "wall",
+      "summary": "A line of weathered stone towers that runs north to south across the open western ocean, standing on reefs that barely break the surface. Nobody remembers who raised it or what it was meant to keep apart, and its towers are empty now. Ships still give it a wide berth, because the currents along its length are fierce and the reefs shift with every storm season.",
+      "tags": ["Fixture", "Wall"],
+      "color": "#e10600",
+      "center": { "lat": 0, "lon": -100 },
+      "loreStatus": "unverified"
+    }
+  ]
+}
