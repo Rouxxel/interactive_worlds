@@ -1,5 +1,6 @@
-// Data contract for a planet data pack (ARCHITECTURE.md §3). The zod schemas are
-// authoritative; the exported types are inferred from them.
+// Data contract for a world data pack (ARCHITECTURE.md §3 and §5). The zod schemas are
+// authoritative; the exported types are inferred from them. The schemas are generic over
+// worlds: per-world rules (slug match, legend size) are enforced by `loadWorld`.
 import * as z from "zod/mini";
 import type { FeatureCollection } from "geojson";
 
@@ -19,7 +20,8 @@ export const LatLonSchema = z.object({
 
 export const DomainSchema = z.object({
   id: slug,
-  legendNumber: z.int().check(z.gte(1), z.lte(41)),
+  /** 1..`WorldManifest.legendSize`; the upper bound is checked per world by `loadWorld`. */
+  legendNumber: z.int().check(z.gte(1)),
   name: nonEmptyString,
   kind: DomainKindSchema,
   ruler: z.optional(nonEmptyString),
@@ -34,9 +36,28 @@ export const DomainSchema = z.object({
 });
 
 export const DomainsFileSchema = z.object({
-  planet: z.literal("battleworld"),
+  /** The world slug; equals the pack's folder name (checked by `loadWorld`). */
+  planet: slug,
   version: z.literal(1),
   domains: z.array(DomainSchema),
+});
+
+// --- world.json (ARCHITECTURE.md §5.1) ---
+
+export const ViewKindSchema = z.enum(["globe", "map"]);
+
+export const WorldManifestSchema = z.object({
+  slug,
+  name: nonEmptyString,
+  title: nonEmptyString,
+  bootLine: nonEmptyString,
+  universe: nonEmptyString,
+  legendSize: z.int().check(z.gte(1)),
+  defaultView: ViewKindSchema,
+  theme: slug,
+  credits: nonEmptyString,
+  /** Optional 2D map projection hints; absent = the geoNaturalEarth1 defaults. */
+  projection: z.optional(z.record(z.string(), z.unknown())),
 });
 
 // --- map.geojson (RFC 7946, coordinates [lon, lat] in degrees) ---
@@ -94,6 +115,8 @@ export const PlanetFeatureCollectionSchema = z.object({
   features: z.array(PlanetFeatureSchema),
 });
 
+export type ViewKind = z.infer<typeof ViewKindSchema>;
+export type WorldManifest = z.infer<typeof WorldManifestSchema>;
 export type DomainKind = z.infer<typeof DomainKindSchema>;
 export type LoreStatus = z.infer<typeof LoreStatusSchema>;
 export type Domain = z.infer<typeof DomainSchema>;
@@ -110,4 +133,9 @@ export interface PlanetData {
   byId: ReadonlyMap<string, Domain>;
   /** Rewound to d3 spherical winding (see `geo/winding.ts`). */
   features: FeatureCollection;
+}
+
+/** A loaded world: its manifest plus the planet data (ARCHITECTURE.md §5.3). */
+export interface WorldData extends PlanetData {
+  manifest: WorldManifest;
 }
