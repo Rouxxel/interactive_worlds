@@ -1,5 +1,5 @@
 import { useFrame, useThree } from "@react-three/fiber";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 /** Camera distance clamps (globe radius is 1). */
@@ -39,16 +39,31 @@ export function getReducedMotionQuery(): MediaQueryList | null {
 }
 
 /**
+ * Cleanup function returned by `bindAutoRotate`, with `hold()` attached: while held (a domain
+ * is selected), auto-rotate stays off and no resume is pending.
+ */
+export type AutoRotateBinding = (() => void) & {
+  /**
+   * `hold(true)` stops auto-rotate until `hold(false)` or the next pointer/wheel interaction;
+   * `hold(false)` restarts the 30 s idle window. Repeating the current state is a no-op.
+   */
+  hold(held: boolean): void;
+};
+
+/**
  * Stops auto-rotate on the first pointer or wheel event on `target` and resumes it after
  * `AUTO_ROTATE_RESUME_MS` without one. While reduced motion matches, auto-rotate stays off.
+ * `hold(true)` (any selection) keeps it off until the selection is cleared or the user
+ * interacts; both restart the 30 s idle window.
  * Returns a cleanup function that removes every listener and pending timer.
  */
 export function bindAutoRotate(
   controls: OrbitControlsSettings,
   target: EventTarget,
   reducedMotionQuery: MediaQueryList | null,
-): () => void {
+): AutoRotateBinding {
   let reducedMotion = reducedMotionQuery?.matches ?? false;
+  let held = false;
   let resumeTimer: ReturnType<typeof setTimeout> | undefined;
 
   const clearResume = () => {
@@ -56,20 +71,33 @@ export function bindAutoRotate(
     resumeTimer = undefined;
   };
 
-  const onInteraction = () => {
+  /** Auto-rotate off now; back on after 30 s idle unless held or reduced motion. */
+  const scheduleResume = () => {
     controls.autoRotate = false;
     clearResume();
-    if (reducedMotion) return;
+    if (reducedMotion || held) return;
     resumeTimer = setTimeout(() => {
       resumeTimer = undefined;
-      if (!reducedMotion) controls.autoRotate = true;
+      if (!reducedMotion && !held) controls.autoRotate = true;
     }, AUTO_ROTATE_RESUME_MS);
+  };
+
+  // Grabbing or zooming the globe hands control back to the user: it releases a hold.
+  const onInteraction = () => {
+    held = false;
+    scheduleResume();
   };
 
   const onReducedMotionChange = (event: MediaQueryListEvent) => {
     reducedMotion = event.matches;
     clearResume();
-    controls.autoRotate = !reducedMotion;
+    controls.autoRotate = !reducedMotion && !held;
+  };
+
+  const hold = (next: boolean) => {
+    if (next === held) return;
+    held = next;
+    scheduleResume();
   };
 
   configureOrbitControls(controls, reducedMotion);
@@ -77,27 +105,39 @@ export function bindAutoRotate(
   target.addEventListener("wheel", onInteraction, { passive: true });
   reducedMotionQuery?.addEventListener("change", onReducedMotionChange);
 
-  return () => {
+  const cleanup = () => {
     clearResume();
     target.removeEventListener("pointerdown", onInteraction);
     target.removeEventListener("wheel", onInteraction);
     reducedMotionQuery?.removeEventListener("change", onReducedMotionChange);
   };
+  return Object.assign(cleanup, { hold });
+}
+
+/** Handle returned by `useOrbitControls`; stable for the component's lifetime. */
+export interface AutoRotateHandle {
+  /** Holds auto-rotate off while `true` (see `AutoRotateBinding.hold`); survives control rebinds. */
+  hold(held: boolean): void;
 }
 
 /** Attaches globe OrbitControls to the R3F camera and canvas; call inside `<Canvas>`. */
-export function useOrbitControls(): void {
+export function useOrbitControls(): AutoRotateHandle {
   const camera = useThree((state) => state.camera);
   const domElement = useThree((state) => state.gl.domElement);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const bindingRef = useRef<AutoRotateBinding | null>(null);
+  const heldRef = useRef(false);
 
   useEffect(() => {
     const controls = new OrbitControls(camera, domElement);
-    const unbind = bindAutoRotate(controls, domElement, getReducedMotionQuery());
+    const binding = bindAutoRotate(controls, domElement, getReducedMotionQuery());
+    binding.hold(heldRef.current);
     controlsRef.current = controls;
+    bindingRef.current = binding;
     return () => {
       controlsRef.current = null;
-      unbind();
+      bindingRef.current = null;
+      binding();
       controls.dispose();
     };
   }, [camera, domElement]);
@@ -106,4 +146,12 @@ export function useOrbitControls(): void {
   useFrame((_, delta) => {
     controlsRef.current?.update(delta);
   });
+
+  const [handle] = useState<AutoRotateHandle>(() => ({
+    hold(held) {
+      heldRef.current = held;
+      bindingRef.current?.hold(held);
+    },
+  }));
+  return handle;
 }

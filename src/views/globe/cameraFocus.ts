@@ -121,6 +121,63 @@ export function focusPosition(center: LonLat, distance: number): Vec3 {
   return lonLatToVec3(center.lon, lat, distance);
 }
 
+/**
+ * Where on screen the focused domain should land, instead of the canvas centre: a pixel
+ * offset from the centre (+x right, +y down, CSS px) plus the camera's projection.
+ */
+export interface FocusScreenOffset {
+  /** Horizontal offset from the canvas centre in CSS px (+ right). */
+  xPx: number;
+  /** Vertical offset from the canvas centre in CSS px (+ down). */
+  yPx: number;
+  /** Canvas size in CSS px. */
+  viewportWidth: number;
+  viewportHeight: number;
+  /** Vertical field of view of the perspective camera, in degrees. */
+  fovDeg: number;
+}
+
+/**
+ * Unit direction of a camera that looks at the origin from `distance` (with +y up, as
+ * `lookAt` does) and sees `center` at `offset` px from the middle of the canvas rather than at
+ * the middle itself. Casts the ray through that pixel against the unit globe (near hit, or the
+ * limb if it misses) to get the point in camera space, then solves for the camera latitude and
+ * longitude that map this point onto `center`. With no offset this is `focusPosition(center, 1)`.
+ */
+export function offsetFocusDirection(center: LonLat, distance: number, offset: FocusScreenOffset): Vec3 {
+  const n = focusPosition(center, 1);
+  const { viewportWidth: w, viewportHeight: h } = offset;
+  if (w <= 0 || h <= 0 || (offset.xPx === 0 && offset.yPx === 0)) return n;
+
+  // Ray through the pixel, in camera space (camera at +z `distance`, looking down -z).
+  const tanV = Math.tan((offset.fovDeg * Math.PI) / 360);
+  const ray = normalize({
+    x: ((2 * offset.xPx) / w) * tanV * (w / h),
+    y: ((-2 * offset.yPx) / h) * tanV,
+    z: -1,
+  });
+  const along = distance * ray.z; // camera · ray, with the camera at (0, 0, distance)
+  const disc = along * along - (distance * distance - 1);
+  const t = -along - Math.sqrt(Math.max(0, disc));
+  const p = normalize({ x: t * ray.x, y: t * ray.y, z: distance + t * ray.z });
+
+  // Camera latitude: n.y = p.y·cos(lat) + p.z·sin(lat).
+  const reach = Math.hypot(p.y, p.z);
+  const phase = Math.atan2(p.y, p.z);
+  const latLimit = (MAX_FOCUS_LAT * Math.PI) / 180;
+  const lat = Math.min(latLimit, Math.max(-latLimit, Math.asin(Math.min(1, Math.max(-1, n.y / reach))) - phase));
+
+  // Camera longitude: in the horizontal plane, n sits at angle `alpha` from the camera's
+  // heading towards its right-hand (east) vector e = (h.z, 0, -h.x).
+  const alpha = Math.atan2(p.x, p.z * Math.cos(lat) - p.y * Math.sin(lat));
+  const ringLen = Math.hypot(n.x, n.z);
+  const mx = ringLen === 0 ? 0 : n.x / ringLen;
+  const mz = ringLen === 0 ? 1 : n.z / ringLen;
+  const hx = Math.cos(alpha) * mx - Math.sin(alpha) * mz;
+  const hz = Math.cos(alpha) * mz + Math.sin(alpha) * mx;
+  return { x: Math.cos(lat) * hx, y: Math.sin(lat), z: Math.cos(lat) * hz };
+}
+
 export interface CameraFocusOptions {
   /** Camera position when the focus starts; its distance from the origin is kept. */
   from: Vec3;
@@ -132,6 +189,8 @@ export interface CameraFocusOptions {
   reducedMotion: boolean;
   /** Defaults to `FOCUS_DURATION_MS`. */
   durationMs?: number;
+  /** Land the domain off-centre (clear of an open drawer or sheet); centred when omitted. */
+  offset?: FocusScreenOffset;
 }
 
 export interface CameraFocusSample {
@@ -154,7 +213,7 @@ export function startCameraFocus(options: CameraFocusOptions): CameraFocus {
   const { from, center, startMs, reducedMotion } = options;
   const durationMs = reducedMotion ? 0 : (options.durationMs ?? FOCUS_DURATION_MS);
   const distance = length(from);
-  const to = focusPosition(center, 1);
+  const to = options.offset === undefined ? focusPosition(center, 1) : offsetFocusDirection(center, distance, options.offset);
   let cancelled = false;
 
   return {
@@ -185,4 +244,51 @@ export function screenPxToSurfaceDeg(px: number, cameraDistance: number, fovDeg:
   const surfaceGap = Math.max(cameraDistance - 1, 0);
   const worldPerPx = (2 * surfaceGap * Math.tan((fovDeg * Math.PI) / 360)) / viewportHeightPx;
   return (px * worldPerPx * 180) / Math.PI;
+}
+
+/** Hover highlight change: 120 ms `ease-out` (AESTHETICS.md §6). */
+export const HOVER_FADE_MS = 120;
+
+/** CSS `ease-out`: `cubic-bezier(0, 0, 0.58, 1)`. */
+export const easeOut = cubicBezier(0, 0, 0.58, 1);
+
+/**
+ * An opacity fade on an injected clock. `to()` retargets from wherever the fade is now (or from
+ * `from` when given), and `value()` reads the eased opacity; under reduced motion every change
+ * is instant.
+ */
+export class OpacityFade {
+  private start = 0;
+  private end = 0;
+  private startMs = 0;
+
+  constructor(
+    private readonly durationMs: number = HOVER_FADE_MS,
+    private readonly easing: (t: number) => number = easeOut,
+  ) {}
+
+  /** Opacity at clock reading `nowMs`. */
+  value(nowMs: number): number {
+    if (this.durationMs <= 0) return this.end;
+    const progress = Math.min(1, Math.max(0, (nowMs - this.startMs) / this.durationMs));
+    return this.start + (this.end - this.start) * this.easing(progress);
+  }
+
+  /** True while the fade has not reached its target at `nowMs`. */
+  running(nowMs: number): boolean {
+    return this.value(nowMs) !== this.end;
+  }
+
+  /** Fades to `target` starting at `nowMs`, from `from` or else the current value. */
+  to(target: number, nowMs: number, reducedMotion: boolean, from?: number): void {
+    const current = from ?? this.value(nowMs);
+    this.startMs = nowMs;
+    this.start = reducedMotion ? target : current;
+    this.end = target;
+  }
+}
+
+/** Writes the fade's opacity at `nowMs` to a material (or anything with an `opacity`). */
+export function applyFadeOpacity(target: { opacity: number }, fade: OpacityFade, nowMs: number): void {
+  target.opacity = fade.value(nowMs);
 }

@@ -1,12 +1,22 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { BufferGeometry, Color, Float32BufferAttribute, LineBasicMaterial, LineSegments, Vector3 } from "three";
+import {
+  BufferGeometry,
+  Color,
+  Float32BufferAttribute,
+  LineBasicMaterial,
+  LineSegments,
+  PerspectiveCamera,
+  Vector3,
+} from "three";
 import type { Camera } from "three";
 import { usePlanetData } from "../../App.tsx";
 import { lonLatToVec3 } from "../../geo/coords.ts";
+import type { LonLat } from "../../geo/coords.ts";
 import type { FillPalette } from "../../geo/fillTexture.ts";
 import { appStore, useAppState } from "../../state/store.ts";
 import type { AppState, AppStore } from "../../state/store.ts";
+import { DRAWER_QUERY, SHEET_COLLAPSED } from "../../ui/Inspector.tsx";
 import { useSelectionPulse } from "../../ui/selectionPulse.ts";
 import Tooltip from "../../ui/Tooltip.tsx";
 import { BorderLines } from "./BorderLines.tsx";
@@ -20,6 +30,8 @@ import { getReducedMotionQuery, useOrbitControls } from "./useOrbitControls.ts";
 
 /** Starting camera distance: between the 1.3–4 clamps, with the whole globe in frame. */
 const CAMERA_DISTANCE = 2.8;
+/** Vertical field of view of the globe camera, in degrees. */
+const DEFAULT_FOV_DEG = 45;
 
 /** AESTHETICS §6 / §9: the globe graticule is a static 15° lat/lon grid, like the map's. */
 const GRATICULE_STEP_DEG = 15;
@@ -121,32 +133,101 @@ function Graticule({ color, opacity }: { color: Color; opacity: number }) {
 const selectSelectedId = (state: AppState) => state.selectedId;
 const selectHoveredId = (state: AppState) => state.hoveredId;
 
+/** Width of the inspector drawer at >= 768 px (AESTHETICS.md §7, `w-[400px]` in `Inspector.tsx`). */
+export const DRAWER_WIDTH_PX = 400;
+/** Below this angle (radians) the camera still sits where the last focus left it. */
+const UNMOVED_EPSILON_RAD = 0.002;
+
+/**
+ * Where the selected domain should land while the inspector is open: the centre of the area the
+ * panel leaves visible, as a px offset from the canvas centre. At >= 768 px the 400 px right
+ * drawer hides the right edge, so x moves left by half its width; below, the 60 % bottom sheet
+ * leaves the top 40 %, whose centre lies 30 % of the height above the canvas centre.
+ */
+export function drawerFocusOffset(
+  size: { width: number; height: number },
+  isDrawer: boolean,
+): { xPx: number; yPx: number } {
+  if (isDrawer) return { xPx: -Math.min(DRAWER_WIDTH_PX, size.width) / 2, yPx: 0 };
+  return { xPx: 0, yPx: -(SHEET_COLLAPSED * size.height) / 2 };
+}
+
+function isDrawerViewport(width: number): boolean {
+  if (typeof globalThis.matchMedia === "function") return globalThis.matchMedia(DRAWER_QUERY).matches;
+  return width >= 768;
+}
+
+/**
+ * Moves the camera to `position`, looking at the origin, and refreshes its world matrix so a
+ * click before the next frame already raycasts from there (module-level: it mutates the camera).
+ */
+function placeCamera(camera: Camera, position: { x: number; y: number; z: number }): void {
+  camera.position.set(position.x, position.y, position.z);
+  camera.lookAt(0, 0, 0);
+  camera.updateMatrixWorld();
+}
+
+function cameraFov(camera: Camera): number {
+  return camera instanceof PerspectiveCamera ? camera.fov : DEFAULT_FOV_DEG;
+}
+
 /**
  * Eases the camera to the selected domain's centre whenever the selection changes, including
- * a deep-linked selection at mount (AESTHETICS.md §6). The move cancels as soon as the user
- * grabs or zooms the globe. Must be called after `useOrbitControls()` in the same component:
- * its frame callback then runs after `controls.update()`, so the focus position wins for the
- * frames it animates, and OrbitControls simply continues from wherever the move left the camera.
+ * a deep-linked selection at mount (AESTHETICS.md §6). The inspector opens with any selection,
+ * so the domain lands in the middle of the area the drawer or sheet leaves visible. When the
+ * selection is cleared (the panel closes) and the camera has not moved since, it eases back so
+ * that point sits at the canvas centre again. The move cancels as soon as the user grabs or
+ * zooms the globe. Must be called after `useOrbitControls()` in the same component: its frame
+ * callback then runs after `controls.update()`, so the focus position wins for the frames it
+ * animates, and OrbitControls simply continues from wherever the move left the camera.
  */
 function useCameraFocus(): void {
   const data = usePlanetData();
   const selectedId = useAppState(selectSelectedId);
   const camera = useThree((state) => state.camera);
   const domElement = useThree((state) => state.gl.domElement);
+  const getState = useThree((state) => state.get);
   const focusRef = useRef<CameraFocus | null>(null);
+  /** The last off-centre focus: its domain centre and the camera position it ended at. */
+  const lastFocusRef = useRef<{ center: LonLat; end: Vector3 } | null>(null);
 
   useEffect(() => {
     const domain = selectedId === null ? undefined : data.byId.get(selectedId);
-    if (domain === undefined) return;
-    const focus = startCameraFocus({
-      from: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
-      center: domain.center,
-      startMs: performance.now(),
-      reducedMotion: getReducedMotionQuery()?.matches ?? false,
-    });
+    const from = { x: camera.position.x, y: camera.position.y, z: camera.position.z };
+    const reducedMotion = getReducedMotionQuery()?.matches ?? false;
+    let focus: CameraFocus;
+    if (domain === undefined) {
+      // Panel closed: re-centre the last focused point, unless the user has moved the globe.
+      const last = lastFocusRef.current;
+      lastFocusRef.current = null;
+      if (last === null || camera.position.angleTo(last.end) > UNMOVED_EPSILON_RAD) return;
+      focus = startCameraFocus({ from, center: last.center, startMs: performance.now(), reducedMotion });
+    } else {
+      // Read the viewport size only when a focus starts: resizing never re-runs it.
+      const { size } = getState();
+      const { xPx, yPx } = drawerFocusOffset(size, isDrawerViewport(size.width));
+      const offset = {
+        xPx,
+        yPx,
+        viewportWidth: size.width,
+        viewportHeight: size.height,
+        fovDeg: cameraFov(camera),
+      };
+      focus = startCameraFocus({ from, center: domain.center, startMs: performance.now(), reducedMotion, offset });
+      const end = focus.sample(Number.POSITIVE_INFINITY)?.position;
+      lastFocusRef.current = end === undefined ? null : { center: domain.center, end: new Vector3(end.x, end.y, end.z) };
+    }
+    // An instant move (reduced motion) lands now, not on the next frame: a click right after
+    // the selection changes must already hit what the user sees.
+    const now = focus.sample(performance.now());
+    if (now?.done === true) {
+      placeCamera(camera, now.position);
+      focusRef.current = null;
+      return;
+    }
     focusRef.current = focus;
     return () => focus.cancel();
-  }, [selectedId, data, camera]);
+  }, [selectedId, data, camera, getState]);
 
   useEffect(() => {
     const cancel = () => {
@@ -169,8 +250,7 @@ function useCameraFocus(): void {
       focusRef.current = null;
       return;
     }
-    camera.position.set(sample.position.x, sample.position.y, sample.position.z);
-    camera.lookAt(0, 0, 0);
+    placeCamera(camera, sample.position);
     if (sample.done) focusRef.current = null;
   });
 }
@@ -180,8 +260,12 @@ interface GlobeProps {
 }
 
 const Globe = memo(function Globe({ onPointer }: GlobeProps) {
-  useOrbitControls();
+  const autoRotate = useOrbitControls();
   useCameraFocus();
+  // Any selection (globe, list, search, deep link) holds auto-rotate off, so it never turns
+  // the focused domain away; clearing it restarts the 30 s idle window.
+  const selectedId = useAppState(selectSelectedId);
+  useEffect(() => autoRotate.hold(selectedId !== null), [autoRotate, selectedId]);
   const colors = useMemo(() => readGlobeColors(), []);
 
   return (
@@ -299,7 +383,7 @@ export default function GlobeView() {
     () => (
       <Canvas
         gl={{ alpha: true, antialias: true }}
-        camera={{ position: [0, 0, CAMERA_DISTANCE], fov: 45, near: 0.1, far: 100 }}
+        camera={{ position: [0, 0, CAMERA_DISTANCE], fov: DEFAULT_FOV_DEG, near: 0.1, far: 100 }}
         // A click on empty space (no globe under the cursor, no drag) clears the selection.
         onPointerMissed={() => appStore.select(null)}
       >
