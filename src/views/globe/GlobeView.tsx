@@ -23,7 +23,17 @@ import { DRAWER_QUERY, SHEET_COLLAPSED } from "../../ui/Inspector.tsx";
 import { useSelectionPulse } from "../../ui/selectionPulse.ts";
 import Tooltip from "../../ui/Tooltip.tsx";
 import { BorderLines } from "./BorderLines.tsx";
-import { isFacingCamera, MarkerLayer, MarkerProjector, MarkerRegistry, placeMarker } from "./Markers3D.tsx";
+import {
+  computeGlobeLabels,
+  isFacingCamera,
+  LabelProjector,
+  LabelRegistry,
+  MarkerLayer,
+  MarkerProjector,
+  MarkerRegistry,
+  placeMarker,
+} from "./Markers3D.tsx";
+import type { GlobeLabelItem, GlobeLabels } from "./Markers3D.tsx";
 import { startCameraFocus } from "./cameraFocus.ts";
 import type { CameraFocus } from "./cameraFocus.ts";
 import { PlanetMesh } from "./PlanetMesh.tsx";
@@ -657,9 +667,47 @@ export function GlobePulseLayer({ registry, store = appStore }: GlobePulseLayerP
 /** The 3D globe view: a transparent canvas, so `bg` and the vignette show through. */
 export default function GlobeView() {
   const [pointer, setPointer] = useState<PointerPosition>(null);
+  const data = usePlanetData();
   // Shared between the projector inside the canvas and the DOM marker layer above it.
   const [markers] = useState(() => new MarkerRegistry());
   const [pulses] = useState(() => new MarkerRegistry());
+  // F-33 region-name labels: computed once per data load / viewport-height change,
+  // projected every frame by `LabelProjector` through a ref (never re-creates the canvas).
+  const [labelRegistry] = useState(() => new LabelRegistry());
+  const labelSetRef = useRef<GlobeLabels>({ items: [], isFree: () => true, isWater: () => true });
+  const [labels, setLabels] = useState<GlobeLabelItem[]>([]);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [viewportHeight, setViewportHeight] = useState(0);
+
+  // Label placement depends on the viewport height (px-per-degree); recompute when it
+  // settles. jsdom has no ResizeObserver: the compute falls back to a default height.
+  useEffect(() => {
+    const element = rootRef.current;
+    if (element === null || typeof ResizeObserver === "undefined") return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const observer = new ResizeObserver(() => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => setViewportHeight(element.clientHeight), 150);
+    });
+    observer.observe(element);
+    setViewportHeight(element.clientHeight);
+    return () => {
+      observer.disconnect();
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void computeGlobeLabels(data, viewportHeight).then((result) => {
+      if (cancelled) return;
+      labelSetRef.current = result;
+      setLabels(result.items);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [data, viewportHeight]);
 
   // Keep the boot overlay up until the first frame is drawn (see `useWarmStart`).
   const gate = useContext(ViewReadyGateContext);
@@ -686,20 +734,21 @@ export default function GlobeView() {
           <Globe onPointer={setPointer} onDrawn={markDrawn} />
           {/* After Globe, so its frame callback sees the camera after controls and focus moved it. */}
           <MarkerProjector registry={markers} />
+          <LabelProjector registry={labelRegistry} labels={labelSetRef} />
           <PulseProjector registry={pulses} />
         </MountInNextTask>
       </Canvas>
     ),
-    [markers, pulses, markDrawn],
+    [markers, pulses, labelRegistry, markDrawn],
   );
 
   return (
     // The vignette sits behind the transparent canvas; the scanlines lie over it, under the markers.
-    <div data-testid="globe-view" className="globe-vignette absolute inset-0">
+    <div ref={rootRef} data-testid="globe-view" className="globe-vignette absolute inset-0">
       {canvas}
       <div aria-hidden="true" className="scanlines pointer-events-none absolute inset-0" />
       <GlobePulseLayer registry={pulses} />
-      <MarkerLayer registry={markers} />
+      <MarkerLayer registry={markers} labelRegistry={labelRegistry} labels={labels} />
       <GlobeTooltip position={pointer} />
     </div>
   );

@@ -1,14 +1,19 @@
 import { useFrame, useThree } from "@react-three/fiber";
-import type { CSSProperties, MouseEvent, PointerEvent } from "react";
+import type { CSSProperties, MouseEvent, PointerEvent, RefObject } from "react";
 import { useMemo } from "react";
-import { Vector3 } from "three";
+import { PerspectiveCamera, Vector3 } from "three";
 import type { Camera } from "three";
+import type { Feature, Position } from "geojson";
 import { usePlanetData } from "../../App.tsx";
-import type { Domain } from "../../data/schema.ts";
+import type { Domain, PlanetData } from "../../data/schema.ts";
 import { lonLatToVec3 } from "../../geo/coords.ts";
 import type { Vec3 } from "../../geo/coords.ts";
+import { placeDomainLabels, prepareDomain } from "../../geo/labels.ts";
+import type { LabelPoint, PreparedDomain } from "../../geo/labels.ts";
 import { appStore, useAppState } from "../../state/store.ts";
 import type { AppState, AppStore } from "../../state/store.ts";
+import { LABEL_FONT_BASE_PX, labelSizePx } from "../map/RegionLabels.tsx";
+import type { PreparedLabelDomain } from "../map/RegionLabels.tsx";
 
 /** Minimum hit target of a marker, in CSS px (AESTHETICS.md §8 touch targets). */
 export const MARKER_HIT_PX = 44;
@@ -27,11 +32,6 @@ export function isFacingCamera(point: Vec3, cameraPosition: Vec3): boolean {
     z: cameraPosition.z - point.z,
   };
   return point.x * toCamera.x + point.y * toCamera.y + point.z * toCamera.z >= 0;
-}
-
-/** Mono label of a tiny-domain marker: `#<legendNumber> <name>`. */
-export function markerLabel(domain: Pick<Domain, "legendNumber" | "name">): string {
-  return `#${domain.legendNumber} ${domain.name}`;
 }
 
 /** The tiny domains (PRD §2) in legend order. */
@@ -176,16 +176,514 @@ export function MarkerProjector({ registry }: { registry: MarkerRegistry }) {
   return null;
 }
 
-/** A 3 px `bg` halo so `text` labels stay legible over every tone (AESTHETICS.md §2, §8). */
-const HALO_STYLE: CSSProperties = {
-  textShadow: [
-    "0 0 3px var(--color-bg)",
-    "1px 1px 0 var(--color-bg)",
-    "-1px -1px 0 var(--color-bg)",
-    "1px -1px 0 var(--color-bg)",
-    "-1px 1px 0 var(--color-bg)",
-  ].join(", "),
-};
+// ---------------------------------------------------------------------------
+// Region-name labels (F-33; PRD "Labels", AESTHETICS.md §2)
+//
+// `computeGlobeLabels` runs the F-31 `placeDomainLabels` search ONCE per data load
+// (and per viewport-height change) against a reference equirectangular viewport, and
+// returns lon/lat anchors. `projectGlobeLabels` then runs every frame inside the
+// canvas: it projects each anchor through the camera, culls back-facing/off-screen
+// labels, applies the zoom gate and a fit check from the region's apparent size,
+// re-validates outside (water) placements against a precomputed free-space grid,
+// and greedily de-collides screen rects — all O(domains), no React re-renders.
+//
+// Why not `placeDomainLabels` per frame (the F-32 warning): placements are lon/lat
+// and rotation-invariant — only facing, apparent scale and screen overlap change
+// per frame, and all three are cheap projections/gates. The expensive part of
+// F-31 is the `isFree` search, so it runs once against a 1° lon/lat occupancy grid
+// rasterized from the pack's polygon features (region/wall = occupied, unclaimed =
+// free-but-not-water, everything else = water), the same render-truth trick F-32
+// used with projected rings. Outside placements are re-checked against that grid
+// per frame because their degree footprint grows as the camera pulls back.
+// ---------------------------------------------------------------------------
+
+/** Zoom gate: a region whose apparent extent drops below this hides its label (F-31 default). */
+export const GLOBE_LABEL_MIN_REGION_PX = 24;
+/** Extra air kept between two label rects when de-colliding, in px (same as the map). */
+const LABEL_GAP_PX = 4;
+/** Clearance F-31 pads around a label rect, in px (its `paddingPx` default). */
+const LABEL_PAD_PX = 2;
+/** Inside placements must keep this margin over the label size at the live scale. */
+const INSIDE_FIT = 1.15;
+/** Reference camera for the one-shot placement pass: the globe's default distance and fov. */
+const LABEL_REF_DISTANCE = 2.8;
+const LABEL_FOV_DEG = 45;
+const DEG = Math.PI / 180;
+
+/** One accepted label placement, ready for per-frame projection. */
+export interface GlobeLabelItem {
+  /** Unique React key; seam sides of one domain share `id` but differ in `key`. */
+  key: string;
+  id: string;
+  name: string;
+  /** Label anchor in lon/lat (what gets projected) and its unit-sphere position. */
+  center: LabelPoint;
+  anchor: Vec3;
+  /** Region-edge anchor for the leader line (`null` = inside placement). */
+  leaderTo: LabelPoint | null;
+  leaderAnchor: Vec3 | null;
+  inside: boolean;
+  widthPx: number;
+  heightPx: number;
+  /** Region extent in radians (lon span scaled by cos latitude, lat span) for the gates. */
+  wRad: number;
+  hRad: number;
+  /** cos(latitude of the anchor): longitude degrees shrink by this on the sphere. */
+  cosLat: number;
+  /** Approximate region size for label-vs-label priority (larger regions keep names). */
+  area: number;
+}
+
+/** The computed label set plus the free-space predicate the per-frame pass reuses. */
+export interface GlobeLabels {
+  /** Sorted by descending `area`: the per-frame de-collision keeps the earlier ones. */
+  items: GlobeLabelItem[];
+  /** True only on water and unclaimed land (never inside a region or on a wall). */
+  isFree(lon: number, lat: number): boolean;
+  /** True over open water only (the F-31 water preference). */
+  isWater(lon: number, lat: number): boolean;
+}
+
+// --- Free-space grid -------------------------------------------------------
+
+const GRID_LON_CELLS = 360;
+const GRID_LAT_CELLS = 180;
+const GRID_OCCUPIED = 1;
+const GRID_UNCLAIMED = 2;
+
+interface LabelPoly {
+  /** Rings with longitudes unwrapped across the ±180 seam. */
+  rings: [number, number][][];
+  minLon: number;
+  maxLon: number;
+  minLat: number;
+  maxLat: number;
+}
+
+/** Linear rings of a Polygon/MultiPolygon geometry (empty for anything else, e.g. wall lines). */
+function ringsOfGeometry(geometry: Feature["geometry"]): Position[][] {
+  if (geometry === null) return [];
+  if (geometry.type === "Polygon") return geometry.coordinates;
+  if (geometry.type === "MultiPolygon") return geometry.coordinates.flat();
+  return [];
+}
+
+/** Unwraps a ring's longitudes so neighbours never jump more than 180° (seam safety). */
+function unwrapRing(ring: readonly Position[]): [number, number][] {
+  const out: [number, number][] = [];
+  let prev = 0;
+  for (const p of ring) {
+    let lon = p[0];
+    if (out.length > 0) lon += 360 * Math.round((prev - lon) / 360);
+    out.push([lon, p[1]]);
+    prev = lon;
+  }
+  return out;
+}
+
+/** Even-odd point-in-polygon over unwrapped lon/lat rings (same rule as the map's `pointInRings`). */
+function pointInPoly(rings: readonly [number, number][][], x: number, y: number): boolean {
+  let inside = false;
+  for (const ring of rings) {
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i];
+      const [xj, yj] = ring[j];
+      if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/** Polygon features of the given `kind`s (`region`/`wall` occupied, `unclaimed` free land). */
+function labelPolys(features: readonly Feature[], kinds: ReadonlySet<string>): LabelPoly[] {
+  const polys: LabelPoly[] = [];
+  for (const feature of features) {
+    const kind = feature.properties?.kind;
+    if (typeof kind !== "string" || !kinds.has(kind)) continue;
+    const rings = ringsOfGeometry(feature.geometry).map(unwrapRing);
+    if (rings.length === 0) continue;
+    let minLon = Infinity;
+    let maxLon = -Infinity;
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    for (const ring of rings) {
+      for (const [lon, lat] of ring) {
+        if (lon < minLon) minLon = lon;
+        if (lon > maxLon) maxLon = lon;
+        if (lat < minLat) minLat = lat;
+        if (lat > maxLat) maxLat = lat;
+      }
+    }
+    polys.push({ rings, minLon, maxLon, minLat, maxLat });
+  }
+  return polys;
+}
+
+/**
+ * Rasterizes one polygon into the 1° grid at cell centres (unwrapped longitude chosen
+ * next to the polygon's mid-longitude, so seam-crossing rings classify correctly).
+ */
+function rasterizePoly(grid: Uint8Array, poly: LabelPoly, cls: number): void {
+  const midLon = (poly.minLon + poly.maxLon) / 2;
+  const ix0 = Math.floor(poly.minLon + 180) - 1;
+  const ix1 = Math.ceil(poly.maxLon + 180) + 1;
+  const iy0 = Math.max(0, Math.floor(poly.minLat + 90) - 1);
+  const iy1 = Math.min(GRID_LAT_CELLS - 1, Math.ceil(poly.maxLat + 90) + 1);
+  for (let iy = iy0; iy <= iy1; iy++) {
+    const lat = -89.5 + iy;
+    for (let ix = ix0; ix <= ix1; ix++) {
+      const wrapped = ((ix % GRID_LON_CELLS) + GRID_LON_CELLS) % GRID_LON_CELLS;
+      const base = -180 + wrapped + 0.5;
+      const lon = base + 360 * Math.round((midLon - base) / 360);
+      if (!pointInPoly(poly.rings, lon, lat)) continue;
+      grid[iy * GRID_LON_CELLS + wrapped] = cls;
+    }
+  }
+}
+
+/** Grid index of the 1° cell containing `lon`/`lat` (longitude wraps, latitude clamps). */
+function gridIndex(lon: number, lat: number): number {
+  const l = ((((lon + 180) % 360) + 360) % 360) - 180;
+  const ix = Math.min(GRID_LON_CELLS - 1, Math.max(0, Math.floor(l + 180)));
+  const iy = Math.min(GRID_LAT_CELLS - 1, Math.max(0, Math.floor(lat + 90)));
+  return iy * GRID_LON_CELLS + ix;
+}
+
+const OCCUPIED_KINDS: ReadonlySet<string> = new Set(["region", "wall"]);
+const UNCLAIMED_KINDS: ReadonlySet<string> = new Set(["unclaimed"]);
+const YIELD_EVERY = 8;
+
+/**
+ * Builds the 1° free-space grid once per data load: `unclaimed` cells first, then
+ * `region`/`wall` cells overwrite them, so occupied always wins any overlap. Yields to
+ * the event loop every `YIELD_EVERY` polygons so pack load never blocks.
+ */
+async function buildFreeGrid(features: readonly Feature[]): Promise<Uint8Array> {
+  const grid = new Uint8Array(GRID_LON_CELLS * GRID_LAT_CELLS);
+  let sinceYield = 0;
+  const bump = async () => {
+    sinceYield += 1;
+    if (sinceYield >= YIELD_EVERY) {
+      sinceYield = 0;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  };
+  for (const poly of labelPolys(features, UNCLAIMED_KINDS)) {
+    rasterizePoly(grid, poly, GRID_UNCLAIMED);
+    await bump();
+  }
+  for (const poly of labelPolys(features, OCCUPIED_KINDS)) {
+    rasterizePoly(grid, poly, GRID_OCCUPIED);
+    await bump();
+  }
+  return grid;
+}
+
+// --- One-shot placement ------------------------------------------------------
+
+type LabelSide = PreparedDomain["sides"][number];
+
+/** The seam side a placement belongs to (its centre's longitude sign picks the side). */
+function sideForPlacement(prepared: PreparedDomain, center: LabelPoint): LabelSide | undefined {
+  const sign = center.lon > 0 ? 1 : center.lon < 0 ? -1 : 0;
+  return (
+    prepared.sides.find((side) => side.sign === sign) ??
+    prepared.sides.find((side) => side.sign === 0) ??
+    prepared.sides[0]
+  );
+}
+
+/**
+ * Runs the F-31 placement search for every domain at the reference scale (the globe's
+ * default camera: `LABEL_REF_DISTANCE` out, `LABEL_FOV_DEG`, the current viewport
+ * height) and returns the lon/lat anchors plus the free-space grid. Async and chunked:
+ * each domain is one `placeDomainLabels` call, yielding every few domains.
+ */
+export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: number): Promise<GlobeLabels> {
+  const featureById = new Map<string, Feature>();
+  for (const feature of data.features.features) {
+    const kind = feature.properties?.kind;
+    if (feature.id === undefined || (kind !== "region" && kind !== "wall" && kind !== "unclaimed")) continue;
+    const type = feature.geometry?.type;
+    if (type !== "Polygon" && type !== "MultiPolygon") continue;
+    featureById.set(String(feature.id), feature);
+  }
+  const entries: PreparedLabelDomain[] = [];
+  for (const domain of data.domains) {
+    const feature = featureById.get(domain.id);
+    if (feature === undefined) continue;
+    const prepared = prepareDomain(feature, { lon: domain.center.lon, lat: domain.center.lat });
+    // Larger regions win label-vs-label de-collision; sum each seam side's degree span.
+    const area = prepared.sides.reduce(
+      (sum, side) => sum + (side.bounds.maxLon - side.bounds.minLon) * (side.bounds.maxLat - side.bounds.minLat),
+      0,
+    );
+    entries.push({ id: domain.id, name: domain.name, prepared, area });
+  }
+
+  const grid = await buildFreeGrid(data.features.features);
+  const isFree = (lon: number, lat: number) => grid[gridIndex(lon, lat)] !== GRID_OCCUPIED;
+  const isWater = (lon: number, lat: number) => grid[gridIndex(lon, lat)] === 0;
+
+  // Reference scale: px per degree at the equator for the default globe view
+  // (focal length / distance, degrees per radian). Uniform, like the map's
+  // equirectangular-ish metric — a good enough local scale for the search.
+  const height = viewportHeightPx > 0 ? viewportHeightPx : 800;
+  const focalPx = height / 2 / Math.tan((LABEL_FOV_DEG * Math.PI) / 360);
+  const pxPerDeg = (focalPx / LABEL_REF_DISTANCE) * DEG;
+  const viewport = {
+    project: (lon: number, lat: number) => ({ x: lon * pxPerDeg, y: -lat * pxPerDeg }),
+    isFree,
+    isWater,
+    pxPerDeg: { lon: pxPerDeg, lat: pxPerDeg },
+  };
+
+  const items: GlobeLabelItem[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const size = labelSizePx(entry.name, LABEL_FONT_BASE_PX);
+    const placements = placeDomainLabels(entry.prepared, size, viewport);
+    for (const [index, placement] of placements.entries()) {
+      const side = sideForPlacement(entry.prepared, placement.center);
+      const spanLon = side === undefined ? 0 : side.bounds.maxLon - side.bounds.minLon;
+      const spanLat = side === undefined ? 0 : side.bounds.maxLat - side.bounds.minLat;
+      const midLat = side === undefined ? 0 : (side.bounds.minLat + side.bounds.maxLat) / 2;
+      const anchor = lonLatToVec3(placement.center.lon, placement.center.lat, 1);
+      items.push({
+        key: `${entry.id}:${index}`,
+        id: entry.id,
+        name: entry.name,
+        center: placement.center,
+        anchor,
+        leaderTo: placement.leaderTo,
+        leaderAnchor: placement.leaderTo === null ? null : lonLatToVec3(placement.leaderTo.lon, placement.leaderTo.lat, 1),
+        inside: placement.inside,
+        widthPx: placement.widthPx,
+        heightPx: placement.heightPx,
+        wRad: spanLon * DEG * Math.cos(midLat * DEG),
+        hRad: spanLat * DEG,
+        cosLat: Math.cos(placement.center.lat * DEG),
+        area: entry.area,
+      });
+    }
+    if ((i + 1) % YIELD_EVERY === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  // De-collision priority: larger regions keep their names (ties keep input order).
+  items.sort((a, b) => b.area - a.area);
+  return { items, isFree, isWater };
+}
+
+// --- Per-frame projection ----------------------------------------------------
+
+/** Label elements by placement key (the DOM layer registers them; see `LabelRegistry`). */
+export interface LabelParts {
+  element: HTMLElement;
+  line: SVGLineElement | null;
+  dot: SVGCircleElement | null;
+}
+
+/**
+ * DOM label elements by placement key — the label counterpart of `MarkerRegistry`.
+ * `attach` grabs the leader line/dot once so the per-frame pass never queries the DOM.
+ */
+export class LabelRegistry {
+  private readonly items = new Map<string, LabelParts>();
+
+  attach(key: string, element: HTMLElement): void {
+    this.items.set(key, {
+      element,
+      line: element.querySelector("line[data-gl-line]"),
+      dot: element.querySelector("circle[data-gl-dot]"),
+    });
+    // Hidden until the first frame has placed it.
+    placeMarker(element, null);
+  }
+
+  detach(key: string, element: HTMLElement): void {
+    if (this.items.get(key)?.element === element) this.items.delete(key);
+  }
+
+  get(key: string): LabelParts | undefined {
+    return this.items.get(key);
+  }
+}
+
+const labelScratch = new Vector3();
+const acceptedLabels: { x: number; y: number; w: number; h: number }[] = [];
+
+/** Hides a label's leader line and edge dot (the text stays governed by `placeMarker`). */
+function hideLabelLeader(parts: LabelParts): void {
+  parts.line?.setAttribute("visibility", "hidden");
+  parts.dot?.setAttribute("visibility", "hidden");
+}
+
+/**
+ * The live degree footprint of an outside label still sits on free space: at the
+ * current camera distance the fixed-px label covers `hwDeg`/`hhDeg` degrees, and all
+ * nine rect samples must stay off regions and walls (the F-31 `rectFree` rule).
+ */
+function outsideStillFree(item: GlobeLabelItem, isFree: (lon: number, lat: number) => boolean, pxPerRad: number, g: number): boolean {
+  const pxPerDegLat = pxPerRad * DEG * g;
+  const pxPerDegLon = pxPerDegLat * item.cosLat;
+  if (pxPerDegLon < 1e-9 || pxPerDegLat < 1e-9) return false;
+  const hwDeg = (item.widthPx / 2 + LABEL_PAD_PX) / pxPerDegLon;
+  const hhDeg = (item.heightPx / 2 + LABEL_PAD_PX) / pxPerDegLat;
+  for (const fx of [-1, 0, 1]) {
+    for (const fy of [-1, 0, 1]) {
+      if (!isFree(item.center.lon + fx * hwDeg, item.center.lat + fy * hhDeg)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Screen position of one label anchor, or `null` when it must stay hidden: selected
+ * domain (its accent plate carries the name), back-facing, off screen, below the zoom
+ * gate, an inside label that no longer fits its (shrunken) region, or an outside label
+ * whose rect now covers a region.
+ */
+function projectLabelAnchor(
+  item: GlobeLabelItem,
+  camera: Camera,
+  size: { width: number; height: number },
+  focalPx: number,
+  labels: GlobeLabels,
+  selectedId: string | null,
+): { x: number; y: number } | null {
+  if (selectedId === item.id) return null;
+  const a = item.anchor;
+  if (!isFacingCamera(a, camera.position)) return null;
+  labelScratch.set(a.x, a.y, a.z).project(camera);
+  if (Math.abs(labelScratch.x) > 1 || Math.abs(labelScratch.y) > 1) return null;
+  const x = ((labelScratch.x + 1) / 2) * size.width;
+  const y = ((1 - labelScratch.y) / 2) * size.height;
+
+  // Apparent scale at the anchor: focal length / distance to the surface point,
+  // foreshortened by the incidence angle `g` (1 face-on, →0 at the limb).
+  const tx = camera.position.x - a.x;
+  const ty = camera.position.y - a.y;
+  const tz = camera.position.z - a.z;
+  const dist = Math.hypot(tx, ty, tz);
+  if (!(dist > 1e-6) || focalPx <= 0) return null;
+  const g = Math.min(1, Math.max(0.05, (a.x * tx + a.y * ty + a.z * tz) / dist));
+  const pxPerRad = focalPx / dist;
+  const appW = item.wRad * pxPerRad * g;
+  const appH = item.hRad * pxPerRad * g;
+  if (Math.min(appW, appH) < GLOBE_LABEL_MIN_REGION_PX) return null;
+  if (item.inside) {
+    // The degree-space rect was verified inside at compute time; as the camera pulls
+    // back the same px label covers more degrees, so require the region to still
+    // clear the label with a margin (rotation never changes this — `g` does).
+    if (appW < item.widthPx * INSIDE_FIT || appH < item.heightPx * INSIDE_FIT) return null;
+  } else if (!outsideStillFree(item, labels.isFree, pxPerRad, g)) {
+    return null;
+  }
+  return { x, y };
+}
+
+/** Draws (or hides) the leader line + edge dot for an accepted label, in label-local px. */
+function placeLabelLeader(
+  parts: LabelParts,
+  item: GlobeLabelItem,
+  center: { x: number; y: number },
+  camera: Camera,
+  size: { width: number; height: number },
+): void {
+  const { line, dot } = parts;
+  const leader = item.leaderAnchor;
+  let lx = Number.NaN;
+  let ly = Number.NaN;
+  if (line !== null && dot !== null && leader !== null && isFacingCamera(leader, camera.position)) {
+    labelScratch.set(leader.x, leader.y, leader.z).project(camera);
+    if (Math.abs(labelScratch.x) <= 1 && Math.abs(labelScratch.y) <= 1) {
+      lx = ((labelScratch.x + 1) / 2) * size.width;
+      ly = ((1 - labelScratch.y) / 2) * size.height;
+    }
+  }
+  const dx = lx - center.x;
+  const dy = ly - center.y;
+  const length = Math.hypot(dx, dy);
+  if (line === null || dot === null || !Number.isFinite(length) || length < 1) {
+    hideLabelLeader(parts);
+    return;
+  }
+  // The label's <svg> origin is its top-left corner, so the centre sits at (w/2, h/2).
+  const halfW = item.widthPx / 2;
+  const halfH = item.heightPx / 2;
+  const ux = dx / length;
+  const uy = dy / length;
+  // The line starts at the label rect's edge along the leader direction (F-32 rule).
+  const edge = Math.abs(ux) * halfW + Math.abs(uy) * halfH;
+  line.setAttribute("x1", String(halfW + ux * edge));
+  line.setAttribute("y1", String(halfH + uy * edge));
+  line.setAttribute("x2", String(halfW + dx));
+  line.setAttribute("y2", String(halfH + dy));
+  line.removeAttribute("visibility");
+  dot.setAttribute("cx", String(halfW + dx));
+  dot.setAttribute("cy", String(halfH + dy));
+  dot.removeAttribute("visibility");
+}
+
+/**
+ * Projects every computed label anchor through the camera and places its DOM element
+ * (module-level: it mutates the camera's matrices). Runs inside `<Canvas>` after the
+ * controls and camera focus so it sees the camera's final position for the frame.
+ * `items` arrive area-sorted, so the greedy de-collision below keeps the largest
+ * regions' names first — the same priority rule as the map's `computeRegionLabels`.
+ */
+export function projectGlobeLabels(
+  registry: LabelRegistry,
+  labels: GlobeLabels,
+  camera: Camera,
+  size: { width: number; height: number },
+  selectedId: string | null,
+): void {
+  camera.updateMatrixWorld();
+  const fov = camera instanceof PerspectiveCamera ? camera.fov : LABEL_FOV_DEG;
+  const focalPx = size.height > 0 ? size.height / 2 / Math.tan((fov * Math.PI) / 360) : 0;
+  acceptedLabels.length = 0;
+  for (const item of labels.items) {
+    const parts = registry.get(item.key);
+    if (parts === undefined) continue;
+    const point = projectLabelAnchor(item, camera, size, focalPx, labels, selectedId);
+    const w = item.widthPx;
+    const h = item.heightPx;
+    const overlaps =
+      point !== null &&
+      acceptedLabels.some(
+        (other) =>
+          Math.abs(point.x - other.x) < (w + other.w) / 2 + LABEL_GAP_PX &&
+          Math.abs(point.y - other.y) < (h + other.h) / 2 + LABEL_GAP_PX,
+      );
+    if (point === null || overlaps) {
+      placeMarker(parts.element, null);
+      hideLabelLeader(parts);
+      continue;
+    }
+    acceptedLabels.push({ x: point.x, y: point.y, w, h });
+    placeMarker(parts.element, point);
+    placeLabelLeader(parts, item, point, camera, size);
+  }
+}
+
+/**
+ * Inside the `<Canvas>`: projects the computed region labels every frame (see
+ * `projectGlobeLabels`). Mount it after `MarkerProjector` so it sees the final camera.
+ */
+export function LabelProjector({
+  registry,
+  labels,
+}: {
+  registry: LabelRegistry;
+  /** Ref to the latest `GlobeLabels`; a ref so compute finishing never re-creates the canvas. */
+  labels: RefObject<GlobeLabels>;
+}) {
+  const camera = useThree((state) => state.camera);
+  const size = useThree((state) => state.size);
+  const selectedId = useAppState(selectSelectedId);
+  useFrame(() => projectGlobeLabels(registry, labels.current, camera, size, selectedId));
+  return null;
+}
 
 const HIT_STYLE: CSSProperties = { minWidth: MARKER_HIT_PX, minHeight: MARKER_HIT_PX };
 
@@ -198,38 +696,100 @@ function stop(event: MouseEvent | PointerEvent): void {
 
 interface MarkerLayerProps {
   registry: MarkerRegistry;
+  /** Computed region-name labels (F-33); empty until `computeGlobeLabels` finishes. */
+  labels?: readonly GlobeLabelItem[];
+  /** Registry the projector uses to find each label's element and leader parts. */
+  labelRegistry?: LabelRegistry;
   /** Store to read and update; defaults to the app singleton (tests pass their own). */
   store?: AppStore;
 }
 
 /**
- * DOM overlay above the globe canvas with one label button per tiny domain (PRD §2): too small
- * to hit on the globe, so each gets a mono `#<n> <name>` label with a ≥ 44×44 px target.
- * The selected marker sits on an `accent` plate in `text-on-accent`.
+ * DOM overlay above the globe canvas: the F-33 region-name labels (one per accepted
+ * placement, styled like the map's `RegionLabels`: mono uppercase, 3 px `bg` halo via
+ * SVG `paint-order: stroke`, 1 px `text-muted` leader + `text` dot for water
+ * placements), one dot button per tiny domain (PRD §2 — the name moved to the label
+ * layer, same as the map's F-32 `Markers2D`), and the selected region's accent plate.
  *
- * Any other selected domain gets one name label on the same plate at its projected centre
- * (F-12): names otherwise show only in the hover tooltip. The label is decorative
- * (`aria-hidden`, never focusable, no pointer events): the inspector carries the name.
+ * The selected label shows for ANY selected domain (F-12): `LabelProjector` suppresses
+ * that domain's layer labels while it is selected, so the plate never duplicates them.
+ * Labels are decorative (`aria-hidden`, `pointer-events-none`, never focusable): the
+ * inspector carries the name.
  */
-export function MarkerLayer({ registry, store = appStore }: MarkerLayerProps) {
+export function MarkerLayer({
+  registry,
+  labels = [],
+  labelRegistry,
+  store = appStore,
+}: MarkerLayerProps) {
   const data = usePlanetData();
   const selectedId = useAppState(selectSelectedId, store);
   const markers = useMemo(() => tinyDomains(data.domains), [data]);
   const selected = selectedId === null ? undefined : data.byId.get(selectedId);
-  // A tiny domain's marker already shows its name on the plate.
-  const labelled = selected !== undefined && selected.tiny !== true ? selected : undefined;
 
   return (
     <div data-slot="globe-markers" className="pointer-events-none absolute inset-0 overflow-hidden">
+      {labelRegistry !== undefined &&
+        labels.map((item) => (
+          <div
+            key={item.key}
+            aria-hidden="true"
+            data-globe-label={item.key}
+            ref={(element) => {
+              if (element === null) return;
+              labelRegistry.attach(item.key, element);
+              return () => labelRegistry.detach(item.key, element);
+            }}
+            className="pointer-events-none absolute top-0 left-0"
+          >
+            {/* overflow visible: the leader line reaches outside the label's box. */}
+            <svg
+              width={item.widthPx}
+              height={item.heightPx}
+              style={{ display: "block", overflow: "visible" }}
+              aria-hidden="true"
+            >
+              {item.leaderTo !== null && (
+                <>
+                  {/* 1 px text-muted leader line ending in a 3 px text dot on the region edge. */}
+                  <line
+                    data-gl-line
+                    x1={0}
+                    y1={0}
+                    x2={0}
+                    y2={0}
+                    visibility="hidden"
+                    className="stroke-text-muted"
+                    strokeWidth={1}
+                  />
+                  <circle data-gl-dot cx={0} cy={0} r={1.5} visibility="hidden" className="fill-text" />
+                </>
+              )}
+              <text
+                x={item.widthPx / 2}
+                y={item.heightPx / 2}
+                textAnchor="middle"
+                dominantBaseline="central"
+                letterSpacing="0.08em"
+                strokeWidth={3}
+                paintOrder="stroke"
+                fontSize={LABEL_FONT_BASE_PX}
+                className="fill-text stroke-bg font-mono uppercase"
+              >
+                {item.name}
+              </text>
+            </svg>
+          </div>
+        ))}
       {markers.map((domain) => {
-        const selected = domain.id === selectedId;
+        const isSelected = domain.id === selectedId;
         return (
           <button
             key={domain.id}
             type="button"
             aria-label={domain.name}
             data-marker={domain.id}
-            data-selected={selected ? "true" : undefined}
+            data-selected={isSelected ? "true" : undefined}
             ref={(element) => {
               if (element === null) return;
               registry.attach(domain.id, element);
@@ -240,36 +800,34 @@ export function MarkerLayer({ registry, store = appStore }: MarkerLayerProps) {
               stop(event);
               store.select(domain.id);
             }}
-            className="group pointer-events-auto absolute top-0 left-0 flex cursor-pointer items-center justify-center rounded-control"
+            className="group pointer-events-auto absolute top-0 left-0 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full"
             style={HIT_STYLE}
           >
+            {/* Dot-only hit target (F-32 parity): the name lives in the label layer. */}
             <span
               aria-hidden="true"
               className={
-                selected
-                  ? "bg-accent px-space-1 font-mono text-mono whitespace-nowrap text-text-on-accent uppercase"
-                  : "px-space-1 font-mono text-mono whitespace-nowrap text-text uppercase group-hover:text-accent-hover"
+                isSelected
+                  ? "h-2.5 w-2.5 rounded-full border-2 border-accent bg-accent"
+                  : "h-2.5 w-2.5 rounded-full border-2 border-text bg-bg group-hover:border-accent-hover"
               }
-              style={selected ? undefined : HALO_STYLE}
-            >
-              {markerLabel(domain)}
-            </span>
+            />
           </button>
         );
       })}
-      {labelled !== undefined && (
+      {selected !== undefined && (
         <div
-          key={labelled.id}
+          key={selected.id}
           aria-hidden="true"
-          data-selected-label={labelled.id}
+          data-selected-label={selected.id}
           ref={(element) => {
             if (element === null) return;
-            registry.attachLabel(labelled.id, element);
+            registry.attachLabel(selected.id, element);
             return () => registry.detachLabel(element);
           }}
           className="pointer-events-none absolute top-0 left-0 bg-accent px-space-1 font-mono text-mono whitespace-nowrap text-text-on-accent uppercase select-none"
         >
-          {labelled.name}
+          {selected.name}
         </div>
       )}
     </div>

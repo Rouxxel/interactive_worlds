@@ -3,22 +3,27 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import domainsRaw from "../../../public/data/battleworld/domains.json?raw";
+import mapRaw from "../../../public/data/battleworld/map.geojson?raw";
 import { PlanetDataContext } from "../../App.tsx";
 import { DomainsFileSchema } from "../../data/schema.ts";
 import type { PlanetData } from "../../data/schema.ts";
 import { lonLatToVec3 } from "../../geo/coords.ts";
+import { rewindForD3 } from "../../geo/winding.ts";
 import { createStore, type AppStore } from "../../state/store.ts";
 import { PerspectiveCamera, Vector3 } from "three";
 import {
+  computeGlobeLabels,
   domainCenters,
   isFacingCamera,
+  LabelRegistry,
   MARKER_HIT_PX,
   MarkerLayer,
-  markerLabel,
   MarkerRegistry,
   placeMarker,
+  projectGlobeLabels,
   projectMarkers,
 } from "./Markers3D.tsx";
+import type { GlobeLabelItem, GlobeLabels } from "./Markers3D.tsx";
 
 // React only enables act() warnings-free rendering when this flag is set.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -37,6 +42,11 @@ const PLANET: PlanetData = {
   domains,
   byId: new Map(domains.map((domain) => [domain.id, domain])),
   features: { type: "FeatureCollection", features: [] },
+};
+/** The real pack with its (d3-rewound) features, for the F-33 label computation. */
+const REAL_PLANET: PlanetData = {
+  ...PLANET,
+  features: rewindForD3(JSON.parse(mapRaw)),
 };
 
 describe("isFacingCamera", () => {
@@ -123,11 +133,11 @@ describe("MarkerLayer", () => {
 
   const buttons = () => [...container.querySelectorAll<HTMLButtonElement>("button[data-marker]")];
 
-  function render(): void {
+  function render(props: { labels?: readonly GlobeLabelItem[]; labelRegistry?: LabelRegistry } = {}): void {
     act(() =>
       root.render(
         <PlanetDataContext value={PLANET}>
-          <MarkerLayer registry={registry} store={store} />
+          <MarkerLayer registry={registry} store={store} {...props} />
         </PlanetDataContext>,
       ),
     );
@@ -146,16 +156,17 @@ describe("MarkerLayer", () => {
     container.remove();
   });
 
-  it("renders one labelled button per tiny domain of the real pack", () => {
+  it("renders one dot-only button per tiny domain of the real pack (F-32 parity: names live in the label layer)", () => {
     render();
     expect(buttons().map((button) => button.getAttribute("aria-label"))).toEqual(TINY.map((tiny) => tiny.name));
     expect(buttons().map((button) => button.dataset.marker)).toEqual(TINY.map((tiny) => tiny.id));
     for (const button of buttons()) {
-      const domain = PLANET.byId.get(button.dataset.marker ?? "");
-      expect(domain).toBeDefined();
       expect(button.type).toBe("button");
-      expect(button.textContent).toBe(markerLabel(domain!));
-      expect(button.textContent).toMatch(/^#\d+ /);
+      // No always-on name text: the dot is the only marker chrome.
+      expect(button.textContent?.trim()).toBe("");
+      const dot = button.querySelector("span[aria-hidden='true']");
+      expect(dot?.className).toContain("rounded-full");
+      expect(dot?.className).toContain("border-text");
     }
   });
 
@@ -190,15 +201,15 @@ describe("MarkerLayer", () => {
     document.body.removeEventListener("click", outside);
   });
 
-  it("puts the selected marker's label on an accent plate", () => {
+  it("puts the selected marker's dot on an accent plate", () => {
     store.select("marville");
     render();
-    const label = (id: string) => container.querySelector(`[data-marker="${id}"] span`)!;
-    expect(label("marville").className).toContain("bg-accent");
-    expect(label("marville").className).toContain("text-text-on-accent");
+    const dot = (id: string) => container.querySelector(`[data-marker="${id}"] span`)!;
+    expect(dot("marville").className).toContain("border-accent");
+    expect(dot("marville").className).toContain("bg-accent");
     expect(container.querySelector('[data-marker="marville"]')?.getAttribute("data-selected")).toBe("true");
-    expect(label("manhattan").className).not.toContain("bg-accent");
-    expect(label("manhattan").className).toContain("text-text");
+    expect(dot("manhattan").className).not.toContain("bg-accent");
+    expect(dot("manhattan").className).toContain("bg-bg");
   });
 
   describe("selected-region label (F-12)", () => {
@@ -244,11 +255,12 @@ describe("MarkerLayer", () => {
       expect(registry.selectedLabel()).toBeNull();
     });
 
-    it("does not duplicate the name for a tiny selection: its marker already shows the plate", () => {
+    it("renders the accent plate for a tiny selection too: its marker is a dot now", () => {
       store.select("manhattan");
       render();
-      expect(labels()).toHaveLength(0);
-      expect(registry.selectedLabel()).toBeNull();
+      expect(labels()).toHaveLength(1);
+      expect(labels()[0].dataset.selectedLabel).toBe("manhattan");
+      expect(registry.selectedLabel()).toEqual({ id: "manhattan", element: labels()[0] });
       expect(container.querySelector('[data-marker="manhattan"] span')?.className).toContain("bg-accent");
     });
   });
@@ -257,5 +269,253 @@ describe("MarkerLayer", () => {
     render();
     act(() => root.render(null));
     expect(registry.get("manhattan")).toBeUndefined();
+  });
+});
+
+// --- F-33 region-name labels --------------------------------------------------
+
+const LABEL_SIZE = { width: 1440, height: 900 };
+
+/** A camera `distance` globe radii out along `direction`, looking at the origin. */
+function labelCamera(direction: { x: number; y: number; z: number }, distance = 2.8): PerspectiveCamera {
+  const camera = new PerspectiveCamera(45, LABEL_SIZE.width / LABEL_SIZE.height, 0.1, 100);
+  camera.position.set(direction.x * distance, direction.y * distance, direction.z * distance);
+  camera.lookAt(0, 0, 0);
+  return camera;
+}
+
+function makeLabelItem(overrides: Partial<GlobeLabelItem> = {}): GlobeLabelItem {
+  return {
+    key: "test:0",
+    id: "test",
+    name: "Test",
+    center: { lon: 0, lat: 0 },
+    anchor: lonLatToVec3(0, 0, 1),
+    leaderTo: null,
+    leaderAnchor: null,
+    inside: true,
+    widthPx: 60,
+    heightPx: 15,
+    wRad: 0.5,
+    hRad: 0.3,
+    cosLat: 1,
+    area: 1,
+    ...overrides,
+  };
+}
+
+function makeLabelElement(withLeader = true): HTMLElement {
+  const element = document.createElement("div");
+  element.innerHTML = `<svg width="60" height="15">${
+    withLeader
+      ? '<line data-gl-line x1="0" y1="0" x2="0" y2="0" visibility="hidden" class="stroke-text-muted" stroke-width="1"/><circle data-gl-dot cx="0" cy="0" r="1.5" visibility="hidden" class="fill-text"/>'
+      : ""
+  }<text>Test</text></svg>`;
+  return element;
+}
+
+function labelSet(items: GlobeLabelItem[], isFree: (lon: number, lat: number) => boolean = () => true): GlobeLabels {
+  return { items, isFree, isWater: () => false };
+}
+
+describe("projectGlobeLabels", () => {
+  const front = { x: 1, y: 0, z: 0 };
+
+  it("places a facing label at its projected anchor and hides it on the far side", () => {
+    const registry = new LabelRegistry();
+    const element = makeLabelElement();
+    registry.attach("test:0", element);
+    const labels = labelSet([makeLabelItem()]);
+
+    projectGlobeLabels(registry, labels, labelCamera(front), LABEL_SIZE, null);
+    expect(element.hidden).toBe(false);
+    expect(element.style.transform).toBe("translate(720px, 450px) translate(-50%, -50%)");
+
+    projectGlobeLabels(registry, labels, labelCamera({ x: -1, y: 0, z: 0 }), LABEL_SIZE, null);
+    expect(element.hidden).toBe(true);
+  });
+
+  it("hides labels below the zoom gate and inside labels that no longer fit", () => {
+    const registry = new LabelRegistry();
+    const element = makeLabelElement();
+    registry.attach("test:0", element);
+    const labels = labelSet([makeLabelItem()]);
+
+    // Camera pulled far out: the region's apparent extent drops under 24 px.
+    projectGlobeLabels(registry, labels, labelCamera(front, 40), LABEL_SIZE, null);
+    expect(element.hidden).toBe(true);
+
+    // A region that passes the gate but is too small for the label rect stays hidden.
+    const tight = labelSet([makeLabelItem({ wRad: 0.1, hRad: 0.05 })]);
+    projectGlobeLabels(registry, tight, labelCamera(front), LABEL_SIZE, null);
+    expect(element.hidden).toBe(true);
+
+    // Same region with enough extent shows again.
+    const fits = labelSet([makeLabelItem({ wRad: 0.2, hRad: 0.1 })]);
+    projectGlobeLabels(registry, fits, labelCamera(front), LABEL_SIZE, null);
+    expect(element.hidden).toBe(false);
+  });
+
+  it("de-collides overlapping labels, keeping the higher-priority (earlier) one", () => {
+    const registry = new LabelRegistry();
+    const big = makeLabelElement();
+    const small = makeLabelElement();
+    registry.attach("big:0", big);
+    registry.attach("small:0", small);
+    const labels = labelSet([
+      makeLabelItem({ key: "big:0", id: "big", name: "Big", area: 2 }),
+      makeLabelItem({ key: "small:0", id: "small", name: "Small", area: 1 }),
+    ]);
+
+    projectGlobeLabels(registry, labels, labelCamera(front), LABEL_SIZE, null);
+    expect(big.hidden).toBe(false);
+    expect(small.hidden).toBe(true);
+  });
+
+  it("suppresses the selected domain's layer label (its accent plate carries the name)", () => {
+    const registry = new LabelRegistry();
+    const element = makeLabelElement();
+    registry.attach("test:0", element);
+    const labels = labelSet([makeLabelItem()]);
+
+    projectGlobeLabels(registry, labels, labelCamera(front), LABEL_SIZE, "test");
+    expect(element.hidden).toBe(true);
+  });
+
+  it("draws the leader line for a water placement and hides it when the rect leaves free space", () => {
+    const registry = new LabelRegistry();
+    const element = makeLabelElement();
+    registry.attach("test:0", element);
+    const leaderAnchor = lonLatToVec3(5, 0, 1);
+    const item = makeLabelItem({
+      inside: false,
+      leaderTo: { lon: 5, lat: 0 },
+      leaderAnchor,
+    });
+
+    projectGlobeLabels(registry, labelSet([item], () => true), labelCamera(front), LABEL_SIZE, null);
+    expect(element.hidden).toBe(false);
+    const line = element.querySelector("line[data-gl-line]")!;
+    const dot = element.querySelector("circle[data-gl-dot]")!;
+    expect(line.getAttribute("visibility")).toBeNull();
+    expect(dot.getAttribute("visibility")).toBeNull();
+    expect(Number(line.getAttribute("x2"))).toBeGreaterThan(0);
+    expect(Number(dot.getAttribute("cx"))).toBeGreaterThan(0);
+
+    // The same anchor now sits on a region: the whole label hides.
+    projectGlobeLabels(registry, labelSet([item], () => false), labelCamera(front), LABEL_SIZE, null);
+    expect(element.hidden).toBe(true);
+    expect(line.getAttribute("visibility")).toBe("hidden");
+  });
+});
+
+describe("computeGlobeLabels", () => {
+  it("places labels for the real pack's fitting regions", async () => {
+    const result = await computeGlobeLabels(REAL_PLANET, 800);
+    expect(result.items.length).toBeGreaterThan(0);
+    const ids = new Set(REAL_PLANET.domains.map((domain) => domain.id));
+    const keys = new Set<string>();
+    let previousArea = Number.POSITIVE_INFINITY;
+    for (const item of result.items) {
+      expect(ids.has(item.id)).toBe(true);
+      expect(keys.has(item.key)).toBe(false);
+      keys.add(item.key);
+      expect(item.name.length).toBeGreaterThan(0);
+      expect(item.widthPx).toBeGreaterThan(0);
+      expect(item.heightPx).toBeGreaterThan(0);
+      // Sorted by descending area: the de-collision priority order.
+      expect(item.area).toBeLessThanOrEqual(previousArea);
+      previousArea = item.area;
+    }
+    expect(typeof result.isFree).toBe("function");
+    expect(typeof result.isWater).toBe("function");
+  }, 30000);
+
+  it("agrees with pickDomain-based isFree on the vast majority of samples", async () => {
+    const { pickDomain } = await import("../../geo/pick.ts");
+    const result = await computeGlobeLabels(REAL_PLANET, 800);
+    // Deterministic lattice samples; the 1° grid may disagree within ~a cell of a border.
+    let agree = 0;
+    let total = 0;
+    for (let lon = -175; lon <= 175; lon += 25) {
+      for (let lat = -75; lat <= 75; lat += 25) {
+        total += 1;
+        const truth = pickDomain({ lon, lat }, REAL_PLANET, 0.5) === null;
+        if (result.isFree(lon, lat) === truth) agree += 1;
+      }
+    }
+    expect(agree / total).toBeGreaterThan(0.8);
+  }, 30000);
+});
+
+describe("MarkerLayer region labels (F-33)", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let store: AppStore;
+  let registry: MarkerRegistry;
+  let labelRegistry: LabelRegistry;
+
+  const labelElements = () => [...container.querySelectorAll<HTMLElement>("[data-globe-label]")];
+
+  function renderLabels(items: readonly GlobeLabelItem[]): void {
+    act(() =>
+      root.render(
+        <PlanetDataContext value={PLANET}>
+          <MarkerLayer registry={registry} labelRegistry={labelRegistry} labels={items} store={store} />
+        </PlanetDataContext>,
+      ),
+    );
+  }
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    store = createStore();
+    registry = new MarkerRegistry();
+    labelRegistry = new LabelRegistry();
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it("renders each label as decorative, non-focusable svg text registered for the projector", () => {
+    renderLabels([makeLabelItem({ key: "doomstadt:0", id: "doomstadt", name: "Doomstadt" })]);
+    expect(labelElements()).toHaveLength(1);
+    const label = labelElements()[0];
+    expect(label.dataset.globeLabel).toBe("doomstadt:0");
+    expect(label.getAttribute("aria-hidden")).toBe("true");
+    expect(label.className).toContain("pointer-events-none");
+    expect(label.tabIndex).toBe(-1);
+    expect(label.textContent).toBe("Doomstadt");
+    const text = label.querySelector("text")!;
+    expect(text.getAttribute("paint-order")).toBe("stroke");
+    expect(text.getAttribute("letter-spacing")).toBe("0.08em");
+    expect(text.getAttribute("font-size")).toBe("11");
+    // Registered hidden until the projector places it.
+    const parts = labelRegistry.get("doomstadt:0");
+    expect(parts?.element).toBe(label);
+    expect(label.hidden).toBe(true);
+  });
+
+  it("renders the leader line and dot only for water placements", () => {
+    renderLabels([
+      makeLabelItem({ key: "inside:0", id: "inside", name: "Inside" }),
+      makeLabelItem({
+        key: "outside:0",
+        id: "outside",
+        name: "Outside",
+        inside: false,
+        leaderTo: { lon: 5, lat: 0 },
+        leaderAnchor: lonLatToVec3(5, 0, 1),
+      }),
+    ]);
+    const inside = container.querySelector('[data-globe-label="inside:0"]')!;
+    const outside = container.querySelector('[data-globe-label="outside:0"]')!;
+    expect(inside.querySelector("line[data-gl-line]")).toBeNull();
+    expect(outside.querySelector("line[data-gl-line]")).not.toBeNull();
+    expect(outside.querySelector("circle[data-gl-dot]")?.getAttribute("visibility")).toBe("hidden");
   });
 });
