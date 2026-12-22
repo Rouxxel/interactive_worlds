@@ -462,7 +462,10 @@ describe("MapView (real pack)", () => {
     const pxPerDeg = (projection.scale() * Math.PI) / 180;
     const wallToleranceDeg = SHIELD_TOLERANCE_PX / pxPerDeg;
     const regions = regionPaths()
-      .filter((path) => PLANET.byId.get(path.dataset.domainId ?? "")?.kind === "region")
+      .filter((path) => {
+        const kind = PLANET.byId.get(path.dataset.domainId ?? "")?.kind;
+        return kind === "region" || kind === "wall";
+      })
       .map((path) => ({ id: path.dataset.domainId!, rings: ringsOf(path.getAttribute("d") ?? "") }));
     const random = mulberry32(41);
 
