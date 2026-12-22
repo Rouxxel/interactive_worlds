@@ -105,7 +105,7 @@ export function DomainHighlights({ shapes, hoveredId, selectedId }: HighlightPro
  * hit stroke for picking within SHIELD_TOLERANCE_PX of a line wall.
  * Currently renders nothing — The Shield is a polygon wall and is handled by DomainPaths.
  */
-export function WallPaths(_props: HighlightProps) {
+export function WallPaths() {
   // Polygon walls are rendered as filled paths in DomainPaths.
   // If a future world has a line-geometry wall, re-add line rendering here.
   return null;
