@@ -416,6 +416,60 @@ describe("projectGlobeLabels", () => {
     expect(separated).toBe(true);
   });
 
+  it("de-collides on the rotated bounding box, not the unrotated rect (F-37)", () => {
+    const registry = new LabelRegistry();
+    const tilted = makeLabelElement();
+    const upright = makeLabelElement();
+    registry.attach("tilted:0", tilted);
+    registry.attach("upright:0", upright);
+    // A 100×10 label tilted 45° paints a ~78×78 px footprint; the upright label sits
+    // ~42 px "above" it on screen — the unrotated 10 px boxes would never collide,
+    // the rotated bounds do, so the upright label must be repositioned, not overlap.
+    const tiltedItem = makeLabelItem({
+      key: "tilted:0",
+      id: "tilted",
+      name: "Tilted",
+      widthPx: 100,
+      heightPx: 10,
+      rotationDeg: 45,
+      wRad: 0.5,
+      hRad: 0.3,
+    });
+    const uprightItem = makeLabelItem({
+      key: "upright:0",
+      id: "upright",
+      name: "Upright",
+      widthPx: 100,
+      heightPx: 10,
+      center: { lon: 0, lat: 4 },
+      anchor: lonLatToVec3(0, 4, 1),
+      wRad: 0.5,
+      hRad: 0.3,
+    });
+    // isFree = false everywhere: inside-label offsets stay legal at any centre.
+    const labels = labelSet([tiltedItem, uprightItem], () => false);
+
+    projectGlobeLabels(registry, labels, labelCamera(front), LABEL_SIZE, null);
+    expect(tilted.hidden).toBe(false);
+    expect(upright.hidden).toBe(false);
+    const center = (element: HTMLElement) => {
+      const match = /translate\(([-\d.]+)px, ([-\d.]+)px\)/.exec(element.style.transform);
+      expect(match).not.toBeNull();
+      return { x: Number(match![1]), y: Number(match![2]) };
+    };
+    const pt = center(tilted);
+    const pu = center(upright);
+    // Final separation must clear the ROTATED bounds plus the 4 px gap: the tilted
+    // footprint is ~78 px tall, so the y gap must exceed ~38.9 + 5 + 4 ≈ 48 px —
+    // far more than the ~14 px the unrotated boxes would have required.
+    const tiltedFoot = 100 * Math.SQRT1_2 + 10 * Math.SQRT1_2; // ≈ 77.8 px per axis
+    const needed = tiltedFoot / 2 + 10 / 2 + 4;
+    const separated =
+      Math.abs(pt.x - pu.x) >= needed || Math.abs(pt.y - pu.y) >= needed;
+    expect(separated).toBe(true);
+    expect(Math.abs(pt.y - pu.y)).toBeGreaterThan(20);
+  });
+
   it("suppresses the selected domain's layer label (its accent plate carries the name)", () => {
     const registry = new LabelRegistry();
     const element = makeLabelElement();
@@ -481,6 +535,8 @@ describe("computeGlobeLabels", () => {
     }
     expect(typeof result.isFree).toBe("function");
     expect(typeof result.isWater).toBe("function");
+    // F-37: the opt-in wrapped/tilted layouts show up on the real pack.
+    expect(result.items.some((item) => item.lines !== undefined || (item.rotationDeg ?? 0) !== 0)).toBe(true);
   }, 30000);
 
   it("agrees with pickDomain-based isFree on the vast majority of samples", async () => {
@@ -584,5 +640,35 @@ describe("MarkerLayer region labels (F-33)", () => {
       5,
     );
     expect(outside.querySelector<SVGCircleElement>("circle[data-gl-dot]")?.getAttribute("fill")).toBe("#3a5f8c");
+  });
+
+  it("renders wrapped lines as tspans and a rotate transform for tilted labels (F-37)", () => {
+    renderLabels([
+      makeLabelItem({
+        key: "wrapped:0",
+        id: "wrapped",
+        name: "Valley of Doom",
+        lines: ["Valley", "of Doom"],
+      }),
+      makeLabelItem({
+        key: "tilted:0",
+        id: "tilted",
+        name: "Tilted",
+        widthPx: 100,
+        heightPx: 10,
+        rotationDeg: 30,
+      }),
+    ]);
+    const wrapped = container.querySelector('[data-globe-label="wrapped:0"] text')!;
+    expect(wrapped.getAttribute("transform")).toBeNull();
+    const tspans = [...wrapped.querySelectorAll("tspan")];
+    expect(tspans.map((t) => t.textContent)).toEqual(["Valley", "of Doom"]);
+    expect(tspans[0].getAttribute("dy")).toBe("-0.7em");
+    expect(tspans[1].getAttribute("dy")).toBe("1.4em");
+
+    const tilted = container.querySelector('[data-globe-label="tilted:0"] text')!;
+    // Rotates around the label centre: the svg box centre (50, 5) for a 100×10 label.
+    expect(tilted.getAttribute("transform")).toBe("rotate(30 50 5)");
+    expect(tilted.querySelectorAll("tspan")).toHaveLength(0);
   });
 });
