@@ -153,7 +153,7 @@ export default function MapView({ store = appStore }: MapViewProps) {
         (sum, side) => sum + (side.bounds.maxLon - side.bounds.minLon) * (side.bounds.maxLat - side.bounds.minLat),
         0,
       );
-      labelEntries.push({ id: domain.id, name: domain.name, prepared, area });
+      labelEntries.push({ id: domain.id, name: domain.name, color: domain.color, prepared, area });
     }
     const labels: MapAnchor[] = [];
     const markers: MapAnchor[] = [];

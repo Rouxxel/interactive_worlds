@@ -289,6 +289,7 @@ function makeLabelItem(overrides: Partial<GlobeLabelItem> = {}): GlobeLabelItem 
     key: "test:0",
     id: "test",
     name: "Test",
+    color: "#3a5f8c",
     center: { lon: 0, lat: 0 },
     anchor: lonLatToVec3(0, 0, 1),
     leaderTo: null,
@@ -308,7 +309,7 @@ function makeLabelElement(withLeader = true): HTMLElement {
   const element = document.createElement("div");
   element.innerHTML = `<svg width="60" height="15">${
     withLeader
-      ? '<line data-gl-line x1="0" y1="0" x2="0" y2="0" visibility="hidden" class="stroke-text-muted" stroke-width="1"/><circle data-gl-dot cx="0" cy="0" r="1.5" visibility="hidden" class="fill-text"/>'
+      ? '<line data-gl-halo x1="0" y1="0" x2="0" y2="0" visibility="hidden" class="stroke-text" stroke-width="5.5"/><line data-gl-line x1="0" y1="0" x2="0" y2="0" visibility="hidden" stroke="#3a5f8c" stroke-width="2.5"/><line data-gl-underline x1="0" y1="0" x2="0" y2="0" visibility="hidden" stroke="#3a5f8c" stroke-width="2.5"/><circle data-gl-dot cx="0" cy="0" r="2.42" visibility="hidden" fill="#3a5f8c" class="stroke-text" stroke-width="1.43"/>'
       : ""
   }<text>Test</text></svg>`;
   return element;
@@ -396,16 +397,24 @@ describe("projectGlobeLabels", () => {
     projectGlobeLabels(registry, labelSet([item], () => true), labelCamera(front), LABEL_SIZE, null);
     expect(element.hidden).toBe(false);
     const line = element.querySelector("line[data-gl-line]")!;
+    const halo = element.querySelector("line[data-gl-halo]")!;
+    const underline = element.querySelector("line[data-gl-underline]")!;
     const dot = element.querySelector("circle[data-gl-dot]")!;
     expect(line.getAttribute("visibility")).toBeNull();
+    expect(halo.getAttribute("visibility")).toBeNull();
+    expect(underline.getAttribute("visibility")).toBeNull();
     expect(dot.getAttribute("visibility")).toBeNull();
     expect(Number(line.getAttribute("x2"))).toBeGreaterThan(0);
     expect(Number(dot.getAttribute("cx"))).toBeGreaterThan(0);
+    // F-35: the leader's label-side end sits at the underline's centre (halfW, halfH + 0.72 em).
+    expect(Number(line.getAttribute("x1"))).toBeCloseTo(item.widthPx / 2, 5);
+    expect(Number(line.getAttribute("y1"))).toBeCloseTo(item.heightPx / 2 + 11 * 0.72, 5);
 
     // The same anchor now sits on a region: the whole label hides.
     projectGlobeLabels(registry, labelSet([item], () => false), labelCamera(front), LABEL_SIZE, null);
     expect(element.hidden).toBe(true);
     expect(line.getAttribute("visibility")).toBe("hidden");
+    expect(underline.getAttribute("visibility")).toBe("hidden");
   });
 });
 
@@ -515,7 +524,22 @@ describe("MarkerLayer region labels (F-33)", () => {
     const inside = container.querySelector('[data-globe-label="inside:0"]')!;
     const outside = container.querySelector('[data-globe-label="outside:0"]')!;
     expect(inside.querySelector("line[data-gl-line]")).toBeNull();
+    expect(inside.querySelector("line[data-gl-underline]")).toBeNull();
     expect(outside.querySelector("line[data-gl-line]")).not.toBeNull();
+    expect(outside.querySelector("line[data-gl-halo]")).not.toBeNull();
+    expect(outside.querySelector("line[data-gl-underline]")).not.toBeNull();
     expect(outside.querySelector("circle[data-gl-dot]")?.getAttribute("visibility")).toBe("hidden");
+    // F-35: the callout core, underline and dot take the pointing region's colour.
+    const core = outside.querySelector<SVGLineElement>("line[data-gl-line]")!;
+    expect(core.getAttribute("stroke")).toBe("#3a5f8c");
+    const renderedUnderline = outside.querySelector<SVGLineElement>("line[data-gl-underline]")!;
+    expect(renderedUnderline.getAttribute("stroke")).toBe("#3a5f8c");
+    // The underline sits centred under the name at the same point the leader ends.
+    expect(Number(renderedUnderline.getAttribute("y1"))).toBeCloseTo(15 / 2 + 11 * 0.72, 5);
+    expect(Number(renderedUnderline.getAttribute("x1")) + Number(renderedUnderline.getAttribute("x2"))).toBeCloseTo(
+      2 * (60 / 2),
+      5,
+    );
+    expect(outside.querySelector<SVGCircleElement>("circle[data-gl-dot]")?.getAttribute("fill")).toBe("#3a5f8c");
   });
 });
