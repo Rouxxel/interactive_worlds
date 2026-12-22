@@ -32,7 +32,7 @@ A static single-page app. One world data pack per world (today only `public/data
 â”‚   â”‚   â”œâ”€â”€ calibration.json       # pixel <-> lon/lat correction mesh (the reference grid defines lon/lat; see tools/trace/README.md)
 â”‚   â”‚   â”œâ”€â”€ seeds.json             # one seed pixel (x,y) + fill tolerance per domain id
 â”‚   â”‚   â””â”€â”€ submaps/manhattan.json # --submap crop rectangle, layers + seeds (Â§6.8)
-â”‚   â”œâ”€â”€ trace.ts                   # JPEG -> per-domain masks -> contours -> draft GeoJSON; --world <slug> (default battleworld)
+â”‚   â”œâ”€â”€ trace.ts                   # JPEG -> per-domain masks -> contours -> draft GeoJSON; --world <slug> (default battleworld)
 â”‚   â”œâ”€â”€ overlay.ts                 # before/after geometry review overlays (--changed-only)
 â”‚   â”œâ”€â”€ overlay.test.ts            # overlay crop/colour/argument unit tests
 â”‚   â”œâ”€â”€ trace.test.ts              # unit tests on synthetic in-memory images
