@@ -14,7 +14,8 @@ import { pickDomain } from "../../geo/pick.ts";
 import { rewindForD3 } from "../../geo/winding.ts";
 import { createStore, type AppStore } from "../../state/store.ts";
 import { SHIELD_TOLERANCE_PX } from "./DomainPaths.tsx";
-import MapView, { FALLBACK_SIZE } from "./MapView.tsx";
+import MapView, { FALLBACK_SIZE, LABEL_SETTLE_MS } from "./MapView.tsx";
+import { labelFontPx } from "./RegionLabels.tsx";
 import { zoomIdentity, zoomTransform } from "d3-zoom";
 import {
   bindZoom,
@@ -353,14 +354,53 @@ describe("MapView (real pack)", () => {
     expect(container.querySelector('[data-highlight="selected"]')).not.toBeNull();
   });
 
-  it("shows no region names without a selection at 1× or 4×, and exactly one (the selected) with one (F-12)", () => {
-    const mapView = container.querySelector<HTMLElement>('[data-testid="map-view"]')!;
-    const labels = () => [...container.querySelectorAll<SVGElement>("[data-label]")];
-    const markerIds = () => [...container.querySelectorAll<HTMLButtonElement>("button[data-marker]")].map((m) => m.dataset.marker).sort();
-    expect(zoomTransform(mapView).k).toBe(1);
-    expect(labels()).toHaveLength(0);
-    expect(markerIds()).toEqual([...TINY_IDS].sort());
+  /*
+   * F-32: every domain now carries a permanent name label (inside its borders, or outside on
+   * a water leader line). Placements compute asynchronously after the zoom settles, so tests
+   * wait for the `[data-rl]` layer to populate.
+   */
+  const labelGroups = () => [...container.querySelectorAll<SVGGElement>("g[data-rl]")];
+  const labelTexts = () => [...container.querySelectorAll<SVGTextElement>("[data-rl-text]")];
+  /**
+   * Waits out the async label pass (settle debounce + chunked placement, ~2 s at 1×).
+   * A plain sleep inside `act`, not `vi.waitFor`: React buffers updates until `act` exits,
+   * so polling the DOM inside it would never see the labels.
+   */
+  const flushLabels = () =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, LABEL_SETTLE_MS + 3000));
+    });
 
+  it("renders name labels for the regions at 1×, and the selected domain's plate replaces its own (F-32)", async () => {
+    await flushLabels();
+    const mapView = container.querySelector<HTMLElement>('[data-testid="map-view"]')!;
+    expect(zoomTransform(mapView).k).toBe(1);
+    // 27 placements on the real pack at 1×: the rest are zoom-gated (tiny regions under
+    // the 24 px legibility gate, e.g. Marville) or yielded label-vs-label de-collision.
+    expect(labelGroups().length).toBeGreaterThanOrEqual(25);
+    for (const group of labelGroups()) {
+      expect(group.dataset.rl).toBeTruthy();
+      expect(group.closest('[aria-hidden="true"]')).not.toBeNull();
+      expect(group.closest(".pointer-events-none")).not.toBeNull();
+    }
+    // Font starts at the 11 px minimum-zoom size.
+    expect(labelTexts()[0].getAttribute("font-size")).toBe(String(labelFontPx(1)));
+
+    // The selected domain's accent plate replaces its label items — no double-draw.
+    act(() => store.select("the-wastelands"));
+    expect(labelGroups().filter((g) => g.dataset.rl === "the-wastelands")).toHaveLength(0);
+    expect(container.querySelector('g[data-label="the-wastelands"]')).not.toBeNull();
+    // A selected tiny domain gets no accent plate (its marker is a bare dot); its name
+    // comes from the label layer once it clears the zoom gate.
+    act(() => store.select("marville"));
+    expect(container.querySelector('g[data-label="marville"]')).toBeNull();
+    act(() => store.select(null));
+    expect(labelGroups().filter((g) => g.dataset.rl === "the-wastelands").length).toBeGreaterThan(0);
+  }, 20000);
+
+  it("rescales label fonts with zoom and recomputes placements at the gate (F-32)", async () => {
+    await flushLabels();
+    const mapView = container.querySelector<HTMLElement>('[data-testid="map-view"]')!;
     const zoomIn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
     while (zoomTransform(mapView).k < 4) {
       act(() => {
@@ -368,19 +408,73 @@ describe("MapView (real pack)", () => {
       });
     }
     expect(zoomTransform(mapView).k).toBeGreaterThanOrEqual(4);
-    expect(labels()).toHaveLength(0);
-    expect(markerIds()).toEqual([...TINY_IDS].sort());
+    // placeRegionLabels runs on every zoom frame: the font is already at the clamped max.
+    expect(labelTexts()[0].getAttribute("font-size")).toBe(String(labelFontPx(4)));
+    expect(labelFontPx(4)).toBe(18);
+    // After the settle debounce, placements are recomputed for the new scale.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, LABEL_SETTLE_MS + 3000));
+    });
+    expect(labelGroups().length).toBeGreaterThanOrEqual(30);
+  }, 20000);
 
-    act(() => store.select("the-wastelands"));
-    expect(labels().map((label) => label.dataset.label)).toEqual(["the-wastelands"]);
-    expect(labels()[0].querySelector("rect")?.getAttribute("class")).toContain("fill-accent");
-    expect(labels()[0].querySelector("text")?.getAttribute("class")).toContain("fill-text-on-accent");
-    expect(labels()[0].closest('[aria-hidden="true"]')?.getAttribute("class")).toContain("pointer-events-none");
-    expect(markerIds()).toEqual([...TINY_IDS].sort());
+  it("keeps leader-line labels off other regions; tiny domains label on water (F-32, Marville)", async () => {
+    await flushLabels();
+    // Tiny domains sit under the 24 px legibility gate at 1×; zoom in so Marville qualifies.
+    const mapView = container.querySelector<HTMLElement>('[data-testid="map-view"]')!;
+    const zoomIn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
+    while (zoomTransform(mapView).k < 4) {
+      act(() => {
+        zoomIn.click();
+      });
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, LABEL_SETTLE_MS + 3000));
+    });
+    const projection = createMapProjection(FALLBACK_SIZE);
+    const wallToleranceDeg = 0;
+    let outside = 0;
+    for (const group of labelGroups()) {
+      const lx = group.dataset.rlLx;
+      if (lx === undefined) continue; // inside placement
+      outside++;
+      const lonLat = projection.invert?.([Number(group.dataset.rlX), Number(group.dataset.rlY)]);
+      expect(lonLat, `label ${group.dataset.rl}`).toBeDefined();
+      // The label centre must sit on water or unclaimed land — never inside a region.
+      expect(pickDomain({ lon: lonLat![0], lat: lonLat![1] }, PLANET, wallToleranceDeg)).toBeNull();
+    }
+    expect(outside).toBeGreaterThan(0);
 
-    act(() => store.select(null));
-    expect(labels()).toHaveLength(0);
-  });
+    // Marville (tiny): dot marker stays, name comes from the label layer on adjacent water.
+    const marville = labelGroups().filter((g) => g.dataset.rl === "marville");
+    expect(marville.length).toBeGreaterThan(0);
+    const marvilleLabel = marville[0];
+    const lonLat = projection.invert?.([Number(marvilleLabel.dataset.rlX), Number(marvilleLabel.dataset.rlY)]);
+    expect(pickDomain({ lon: lonLat![0], lat: lonLat![1] }, PLANET, 0)).toBeNull();
+    // The marker is a bare 44 px dot now — no floating name next to it.
+    const marker = container.querySelector<HTMLButtonElement>('button[data-marker="marville"]')!;
+    expect(marker.textContent).toBe("");
+  }, 20000);
+
+  it("draws seam-crossing domains' names on both ±180 edges (F-32)", async () => {
+    await flushLabels();
+    const zoomIn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
+    const mapView = container.querySelector<HTMLElement>('[data-testid="map-view"]')!;
+    while (zoomTransform(mapView).k < 4) {
+      act(() => {
+        zoomIn.click();
+      });
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, LABEL_SETTLE_MS + 3000));
+    });
+    for (const id of ["limbo", "domain-of-apocalypse", "greenland"]) {
+      const sides = labelGroups().filter((g) => g.dataset.rl === id);
+      expect(sides.length, `${id} seam sides`).toBe(2);
+      // The two anchors sit at opposite screen edges (different projected x).
+      expect(sides[0].dataset.rlX).not.toBe(sides[1].dataset.rlX);
+    }
+  }, 20000);
 
   it("ignores clicks on unclaimed land, and clears the selection on water", () => {
     renderPlanet(PLANET_WITH_UNCLAIMED);
