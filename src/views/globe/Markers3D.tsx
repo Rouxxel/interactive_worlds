@@ -18,6 +18,7 @@ import {
   CALLOUT_UNDERLINE_WIDTH,
   CALLOUT_UNDERLINE_Y_EM,
   LABEL_FONT_BASE_PX,
+  LABEL_LINE_EM,
   labelCollisionOffsets,
   labelSizePx,
 } from "../map/RegionLabels.tsx";
@@ -235,6 +236,10 @@ export interface GlobeLabelItem {
   inside: boolean;
   widthPx: number;
   heightPx: number;
+  /** Wrapped layout (F-37): the name split into centred lines; render instead of `name`. */
+  lines?: string[];
+  /** Tilted layout (F-37): screen-space rotation around the label centre, degrees. */
+  rotationDeg?: number;
   /** Region extent in radians (lon span scaled by cos latitude, lat span) for the gates. */
   wRad: number;
   hRad: number;
@@ -452,7 +457,12 @@ export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: num
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     const size = labelSizePx(entry.name, LABEL_FONT_BASE_PX);
-    const placements = placeDomainLabels(entry.prepared, size, viewport);
+    // F-37 opt-in: horizontal → wrapped → tilted inside layouts; `lines` and
+    // `rotationDeg` come back on the placement and drive the DOM render below.
+    const placements = placeDomainLabels(entry.prepared, size, viewport, {
+      text: entry.name,
+      allowRotated: true,
+    });
     for (const [index, placement] of placements.entries()) {
       const side = sideForPlacement(entry.prepared, placement.center);
       const spanLon = side === undefined ? 0 : side.bounds.maxLon - side.bounds.minLon;
@@ -471,6 +481,10 @@ export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: num
         inside: placement.inside,
         widthPx: placement.widthPx,
         heightPx: placement.heightPx,
+        ...(placement.lines !== undefined ? { lines: placement.lines } : {}),
+        ...(placement.rotationDeg !== undefined && placement.rotationDeg !== 0
+          ? { rotationDeg: placement.rotationDeg }
+          : {}),
         wRad: spanLon * DEG * Math.cos(midLat * DEG),
         hRad: spanLat * DEG,
         cosLat: Math.cos(placement.center.lat * DEG),
@@ -598,8 +612,16 @@ function projectLabelAnchor(
   if (item.inside) {
     // The degree-space rect was verified inside at compute time; as the camera pulls
     // back the same px label covers more degrees, so require the region to still
-    // clear the label with a margin (rotation never changes this — `g` does).
-    if (appW < item.widthPx * INSIDE_FIT || appH < item.heightPx * INSIDE_FIT) return null;
+    // clear the label with a margin. F-37: the footprint is the rotated bounding
+    // box — a tilted label needs the region to clear its full screen extent.
+    // (Inline, allocation-free: this runs per item per frame.)
+    const rot = item.rotationDeg ?? 0;
+    const rad = (rot * Math.PI) / 180;
+    const c = Math.abs(Math.cos(rad));
+    const s = Math.abs(Math.sin(rad));
+    const footW = item.widthPx * c + item.heightPx * s;
+    const footH = item.widthPx * s + item.heightPx * c;
+    if (appW < footW * INSIDE_FIT || appH < footH * INSIDE_FIT) return null;
   } else if (!outsideStillFree(item, item.center, labels.isFree, pxPerRad, g)) {
     return null;
   }
@@ -714,8 +736,15 @@ export function projectGlobeLabels(
     const parts = registry.get(item.key);
     if (parts === undefined) continue;
     const point = projectLabelAnchor(item, camera, size, focalPx, labels, selectedId);
-    const w = item.widthPx;
-    const h = item.heightPx;
+    // F-37: de-collision runs on the rotated bounding box, so a tilted label
+    // reserves the screen space it actually paints, not its unrotated rect.
+    // (Inline, allocation-free: this runs per item per frame.)
+    const rot = item.rotationDeg ?? 0;
+    const rad = (rot * Math.PI) / 180;
+    const c = Math.abs(Math.cos(rad));
+    const s = Math.abs(Math.sin(rad));
+    const w = item.widthPx * c + item.heightPx * s;
+    const h = item.widthPx * s + item.heightPx * c;
     const overlaps = (x: number, y: number) =>
       acceptedLabels.some(
         (other) =>
@@ -919,9 +948,31 @@ export function MarkerLayer({
                 strokeWidth={3}
                 paintOrder="stroke"
                 fontSize={LABEL_FONT_BASE_PX}
+                // F-37: a tilted placement rotates around the label centre (the
+                // svg box centre the projector anchors). em tspan offsets track the
+                // fixed 11 px font, so wrapped lines stay centred on the anchor.
+                transform={
+                  item.rotationDeg !== undefined && item.rotationDeg !== 0
+                    ? `rotate(${item.rotationDeg} ${item.widthPx / 2} ${item.heightPx / 2})`
+                    : undefined
+                }
                 className="fill-text stroke-bg font-mono uppercase"
               >
-                {item.name}
+                {item.lines === undefined
+                  ? item.name
+                  : item.lines.map((line, i) => (
+                      <tspan
+                        key={i}
+                        x={item.widthPx / 2}
+                        dy={
+                          i === 0
+                            ? `${-((item.lines!.length - 1) * LABEL_LINE_EM) / 2}em`
+                            : `${LABEL_LINE_EM}em`
+                        }
+                      >
+                        {line}
+                      </tspan>
+                    ))}
               </text>
             </svg>
           </div>

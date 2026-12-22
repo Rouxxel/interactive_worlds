@@ -25,8 +25,8 @@ export const LABEL_FONT_MIN_PX = 11;
 export const LABEL_FONT_MAX_PX = 18;
 /** JetBrains Mono advance (~0.6 em) plus the 0.08 em label tracking, as a fraction of font size. */
 const LABEL_CHAR_EM = 0.68;
-/** Label line-height, matching the mono 1.4 role. */
-const LABEL_LINE_EM = 1.4;
+/** Label line-height, matching the mono 1.4 role (also the wrapped-line pitch, F-37). */
+export const LABEL_LINE_EM = 1.4;
 /** Extra air kept between two label rects when de-colliding, in px. */
 const LABEL_COLLISION_GAP_PX = 4;
 /** Clearance re-checked around a relocated label rect (F-31's `paddingPx` default). */
@@ -75,6 +75,10 @@ export interface RegionLabelItem {
   lx: number | null;
   ly: number | null;
   inside: boolean;
+  /** Wrapped layout (F-37): the name split into centred lines; render instead of `name`. */
+  lines?: string[];
+  /** Tilted layout (F-37): screen-space rotation around the label centre, degrees. */
+  rotationDeg?: number;
 }
 
 /** Screen-px label size for zoom scale `k`: 11 px at 1×, growing with zoom, clamped. */
@@ -88,6 +92,23 @@ export function labelSizePx(name: string, fontPx: number): { widthPx: number; he
     widthPx: Math.ceil(name.length * fontPx * LABEL_CHAR_EM),
     heightPx: Math.ceil(fontPx * LABEL_LINE_EM),
   };
+}
+
+/**
+ * Screen-px bounding box of a `widthPx`×`heightPx` label rect rotated `rotationDeg`
+ * around its centre (SVG `rotate` convention, y-down). F-37: label-vs-label
+ * de-collision and the globe's fit gate use this footprint, not the unrotated box.
+ */
+export function rotatedLabelFootprint(
+  widthPx: number,
+  heightPx: number,
+  rotationDeg: number,
+): { widthPx: number; heightPx: number } {
+  if (rotationDeg === 0) return { widthPx, heightPx };
+  const rad = (rotationDeg * Math.PI) / 180;
+  const c = Math.abs(Math.cos(rad));
+  const s = Math.abs(Math.sin(rad));
+  return { widthPx: widthPx * c + heightPx * s, heightPx: widthPx * s + heightPx * c };
 }
 
 type ScreenRing = Array<[number, number]>;
@@ -141,19 +162,26 @@ interface Candidate {
   cy: number;
 }
 
-/** An axis-aligned label rect in screen px at the compute `k`. */
+/** A label rect in screen px at the compute `k`, as rotated-bounds half extents
+ *  (`ex`/`ey` already include `rotationDeg`, so overlap stays axis-aligned). */
 interface LabelRect {
   cx: number;
   cy: number;
-  w: number;
-  h: number;
+  ex: number;
+  ey: number;
 }
 
 function rectsOverlap(a: LabelRect, b: LabelRect): boolean {
   return (
-    Math.abs(a.cx - b.cx) < (a.w + b.w) / 2 + LABEL_COLLISION_GAP_PX &&
-    Math.abs(a.cy - b.cy) < (a.h + b.h) / 2 + LABEL_COLLISION_GAP_PX
+    Math.abs(a.cx - b.cx) < a.ex + b.ex + LABEL_COLLISION_GAP_PX &&
+    Math.abs(a.cy - b.cy) < a.ey + b.ey + LABEL_COLLISION_GAP_PX
   );
+}
+
+/** Half extents of a placement's on-screen footprint (rotated bounding box, F-37). */
+function placementHalfExtents(placement: LabelPlacement): { ex: number; ey: number } {
+  const foot = rotatedLabelFootprint(placement.widthPx, placement.heightPx, placement.rotationDeg ?? 0);
+  return { ex: foot.widthPx / 2, ey: foot.heightPx / 2 };
 }
 
 /**
@@ -258,7 +286,12 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     const size = labelSizePx(entry.name, fontPx);
-    const placements = placeDomainLabels(entry.prepared, size, viewport);
+    // F-37 opt-in: the engine tries horizontal → wrapped → tilted inside layouts;
+    // `lines`/`rotationDeg` come back on the placement and are rendered below.
+    const placements = placeDomainLabels(entry.prepared, size, viewport, {
+      text: entry.name,
+      allowRotated: true,
+    });
     for (const placement of placements) {
       const c = project(placement.center.lon, placement.center.lat);
       candidates.push({ entry, placement, cx: c.x, cy: c.y });
@@ -293,8 +326,6 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     const { entry, placement } = candidate;
     const scale = scaleAt(center.lon, center.lat);
     if (scale === null) return false;
-    const hwDeg = (placement.widthPx / 2 + LABEL_RELOCATE_PAD_PX) / (k * scale.lon);
-    const hhDeg = (placement.heightPx / 2 + LABEL_RELOCATE_PAD_PX) / (k * scale.lat);
     if (placement.inside) {
       const feature = entry.prepared.feature;
       const sign = placement.center.lon > 0 ? 1 : placement.center.lon < 0 ? -1 : 0;
@@ -302,10 +333,22 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
         entry.prepared.sides.find((s) => s.sign === sign) ??
         entry.prepared.sides.find((s) => s.sign === 0) ??
         entry.prepared.sides[0];
+      // F-37: sample the rect the way labels.ts `rectInside` does — screen-px
+      // offsets rotated by `rotationDeg` (0 for upright), then back to degrees.
+      const rot = placement.rotationDeg ?? 0;
+      const rad = (rot * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const hwPx = placement.widthPx / 2 + LABEL_RELOCATE_PAD_PX;
+      const hhPx = placement.heightPx / 2 + LABEL_RELOCATE_PAD_PX;
       for (const fx of RELOCATE_INSIDE_FRACS) {
         for (const fy of RELOCATE_INSIDE_FRACS) {
-          const lon = center.lon + fx * hwDeg;
-          const lat = center.lat + fy * hhDeg;
+          const px = fx * hwPx;
+          const py = fy * hhPx;
+          const rx = px * cos - py * sin;
+          const ry = px * sin + py * cos;
+          const lon = center.lon + rx / (k * scale.lon);
+          const lat = center.lat - ry / (k * scale.lat);
           if (side !== undefined && side.sign !== 0) {
             const s = wrapDeg(lon) > 0 ? 1 : wrapDeg(lon) < 0 ? -1 : 0;
             if (s !== side.sign) return false;
@@ -315,6 +358,8 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
       }
       return true;
     }
+    const hwDeg = (placement.widthPx / 2 + LABEL_RELOCATE_PAD_PX) / (k * scale.lon);
+    const hhDeg = (placement.heightPx / 2 + LABEL_RELOCATE_PAD_PX) / (k * scale.lat);
     for (const fx of RELOCATE_OUTSIDE_FRACS) {
       for (const fy of RELOCATE_OUTSIDE_FRACS) {
         if (!fastFree(center.lon + fx * hwDeg, center.lat + fy * hhDeg)) return false;
@@ -354,12 +399,9 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
   const accepted: { entry: PreparedLabelDomain; placement: LabelPlacement; center: LabelPoint }[] = [];
   for (const candidate of candidates) {
     const { placement } = candidate;
-    const rect: LabelRect = {
-      cx: candidate.cx,
-      cy: candidate.cy,
-      w: placement.widthPx,
-      h: placement.heightPx,
-    };
+    // F-37: de-collide on the rotated bounding box, not the unrotated label rect.
+    const half = placementHalfExtents(placement);
+    const rect: LabelRect = { cx: candidate.cx, cy: candidate.cy, ex: half.ex, ey: half.ey };
     if (!occupied.some((other) => rectsOverlap(other, rect))) {
       occupied.push(rect);
       accepted.push({ entry: candidate.entry, placement, center: placement.center });
@@ -378,7 +420,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     for (const [ox, oy] of labelCollisionOffsets(ldx, ldy, placement.widthPx, placement.heightPx)) {
       const moved = moveCenter(candidate, ox, oy);
       if (moved === null) continue;
-      const movedRect: LabelRect = { cx: moved.cx, cy: moved.cy, w: rect.w, h: rect.h };
+      const movedRect: LabelRect = { cx: moved.cx, cy: moved.cy, ex: half.ex, ey: half.ey };
       if (occupied.some((other) => rectsOverlap(other, movedRect))) continue;
       if (!relocatedValid(candidate, moved.center)) continue;
       occupied.push(movedRect);
@@ -413,6 +455,10 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
       lx,
       ly,
       inside: placement.inside,
+      ...(placement.lines !== undefined ? { lines: placement.lines } : {}),
+      ...(placement.rotationDeg !== undefined && placement.rotationDeg !== 0
+        ? { rotationDeg: placement.rotationDeg }
+        : {}),
     });
   }
   return items;
@@ -531,9 +577,27 @@ export function RegionLabels({ items }: RegionLabelsProps) {
             strokeWidth={3}
             paintOrder="stroke"
             fontSize={labelFontPx(1)}
+            // F-37: a tilted placement rotates around the label centre (the <g>
+            // origin `placeRegionLabels` translates to). em-relative tspan offsets
+            // track the live font size `placeRegionLabels` writes each frame.
+            transform={
+              item.rotationDeg !== undefined && item.rotationDeg !== 0
+                ? `rotate(${item.rotationDeg})`
+                : undefined
+            }
             className="fill-text stroke-bg"
           >
-            {item.name}
+            {item.lines === undefined
+              ? item.name
+              : item.lines.map((line, i) => (
+                  <tspan
+                    key={i}
+                    x={0}
+                    dy={i === 0 ? `${-((item.lines!.length - 1) * LABEL_LINE_EM) / 2}em` : `${LABEL_LINE_EM}em`}
+                  >
+                    {line}
+                  </tspan>
+                ))}
           </text>
         </g>
       ))}

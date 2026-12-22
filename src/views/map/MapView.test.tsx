@@ -1,7 +1,7 @@
 ﻿// @vitest-environment jsdom
 // The 2D map against the real Battleworld pack (read with Vite `?raw`, as integrity.test.ts does).
 import type { Feature, FeatureCollection } from "geojson";
-import { geoPath } from "d3-geo";
+import { geoNaturalEarth1, geoPath } from "d3-geo";
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -17,7 +17,14 @@ import { rewindForD3 } from "../../geo/winding.ts";
 import { createStore, type AppStore } from "../../state/store.ts";
 import { SHIELD_TOLERANCE_PX } from "./DomainPaths.tsx";
 import MapView, { FALLBACK_SIZE, LABEL_SETTLE_MS } from "./MapView.tsx";
-import { computeRegionLabels, labelFontPx, labelSizePx, ringsOfPath } from "./RegionLabels.tsx";
+import {
+  computeRegionLabels,
+  labelFontPx,
+  labelSizePx,
+  RegionLabels,
+  ringsOfPath,
+  rotatedLabelFootprint,
+} from "./RegionLabels.tsx";
 import type { PreparedLabelDomain, RegionLabelItem } from "./RegionLabels.tsx";
 import { zoomIdentity, zoomTransform } from "d3-zoom";
 import {
@@ -462,12 +469,19 @@ describe("MapView (real pack)", () => {
     }
     expect(outside).toBeGreaterThan(0);
 
-    // Marville (tiny): dot marker stays, name comes from the label layer on adjacent water.
+    // Marville (tiny): dot marker stays, name comes from the label layer. F-37: at
+    // this zoom it can fit its name INSIDE (wrapped/tilted) — then the centre sits in
+    // its own region; an outside callout still sits on water/unclaimed land.
     const marville = labelGroups().filter((g) => g.dataset.rl === "marville");
     expect(marville.length).toBeGreaterThan(0);
     const marvilleLabel = marville[0];
     const lonLat = projection.invert?.([Number(marvilleLabel.dataset.rlX), Number(marvilleLabel.dataset.rlY)]);
-    expect(pickDomain({ lon: lonLat![0], lat: lonLat![1] }, PLANET, 0)).toBeNull();
+    const picked = pickDomain({ lon: lonLat![0], lat: lonLat![1] }, PLANET, 0);
+    if (marvilleLabel.dataset.rlLx === undefined) {
+      expect(picked).toBe("marville");
+    } else {
+      expect(picked).toBeNull();
+    }
     // The marker is a bare 44 px dot now — no floating name next to it.
     const marker = container.querySelector<HTMLButtonElement>('button[data-marker="marville"]')!;
     expect(marker.textContent).toBe("");
@@ -616,13 +630,13 @@ describe("MapView (real pack)", () => {
  * the same region-edge anchor), and a label may only be gated out when no legal
  * non-overlapping spot exists at that zoom.
  */
-describe("computeRegionLabels de-collision (F-36)", () => {
+describe("computeRegionLabels de-collision (F-36/F-37)", () => {
   type RingSet = ReturnType<typeof ringsOfPath>;
 
   /** The same inputs MapView feeds `computeRegionLabels`: projected occupied/unclaimed
-   *  rings plus one prepared domain per feature-backed domain. */
-  function realPackInputs() {
-    const projection = createMapProjection(FALLBACK_SIZE);
+   *  rings plus one prepared domain per feature-backed domain. `projection` defaults to
+   *  the jsdom FALLBACK_SIZE map; F-37 tests pass a 1440×900-class projection instead. */
+  function realPackInputs(projection: ReturnType<typeof createMapProjection> = createMapProjection(FALLBACK_SIZE)) {
     const path = geoPath(projection).digits(2);
     const occRings: RingSet[] = [];
     const unclRings: RingSet[] = [];
@@ -651,12 +665,23 @@ describe("computeRegionLabels de-collision (F-36)", () => {
     return { projection, occRings, unclRings, entries };
   }
 
-  /** Asserts no two accepted label rects overlap at zoom `k` (4 px gap, as the placer uses). */
+  /** Asserts no two accepted label rects overlap at zoom `k` (4 px gap, as the placer
+   *  uses). F-37: wrapped labels reserve the multi-line box and tilted labels the
+   *  rotated bounding box — the same footprints `computeRegionLabels` de-collides on. */
   function expectNoLabelOverlap(items: readonly RegionLabelItem[], k: number): void {
     const fontPx = labelFontPx(k);
     const rects = items.map((item) => {
-      const size = labelSizePx(item.name, fontPx);
-      return { id: item.id, cx: item.x * k, cy: item.y * k, w: size.widthPx, h: size.heightPx };
+      const single = labelSizePx(item.name, fontPx);
+      let widthPx = single.widthPx;
+      let heightPx = single.heightPx;
+      if (item.lines !== undefined && item.lines.length > 0) {
+        // Same estimate labels.ts `wrapCandidates` used: widest line, one line-height each.
+        const charW = single.widthPx / Math.max(1, item.name.trim().length);
+        widthPx = Math.ceil(Math.max(...item.lines.map((line) => line.length)) * charW);
+        heightPx = single.heightPx * item.lines.length;
+      }
+      const foot = rotatedLabelFootprint(widthPx, heightPx, item.rotationDeg ?? 0);
+      return { id: item.id, cx: item.x * k, cy: item.y * k, w: foot.widthPx, h: foot.heightPx };
     });
     for (let i = 0; i < rects.length; i++) {
       for (let j = i + 1; j < rects.length; j++) {
@@ -679,12 +704,11 @@ describe("computeRegionLabels de-collision (F-36)", () => {
       expect(ids.has("doomgard"), `doomgard at k=${k}`).toBe(true);
       expect(ids.has("higher-avalon"), `higher-avalon at k=${k}`).toBe(true);
       expectNoLabelOverlap(items, k);
-      // Both are outside callouts here: the whole group (name + leader + dot) moved
-      // together, so the leader anchor is still present.
+      // Both are present at every zoom. F-37: either may now fit INSIDE its region
+      // (wrapped/tilted); outside placements still carry their leader anchor.
       for (const id of ["doomgard", "higher-avalon"]) {
         const item = items.find((i) => i.id === id)!;
-        expect(item.inside, `${id} at k=${k}`).toBe(false);
-        expect(item.lx, `${id} leader at k=${k}`).not.toBeNull();
+        if (!item.inside) expect(item.lx, `${id} leader at k=${k}`).not.toBeNull();
       }
     }
   }, 60000);
@@ -736,4 +760,102 @@ describe("computeRegionLabels de-collision (F-36)", () => {
     }
     expectNoLabelOverlap(items, 1);
   }, 30000);
+
+  /*
+   * F-37: `computeRegionLabels` opts into the F-34 wrapped/tilted layouts — the domain
+   * name goes in as `options.text` with `allowRotated`, and the items carry `lines` /
+   * `rotationDeg` through to the renderer, which de-collides on the rotated bounds.
+   */
+  it("places Valley of Doom inside with wrapped lines at 1440×900, and tilted regions carry rotationDeg (real pack)", async () => {
+    // The 1440×900-class viewport from labels.test's real-pack F-34 regression.
+    const projection = geoNaturalEarth1().fitExtent(
+      [
+        [12, 60],
+        [1428, 888],
+      ],
+      { type: "Sphere" },
+    );
+    const { occRings, unclRings, entries } = realPackInputs(projection);
+    const items = await computeRegionLabels({ projection, k: 1, entries, occRings, unclRings });
+
+    const valley = items.filter((item) => item.id === "valley-of-doom");
+    expect(valley.length).toBeGreaterThan(0);
+    for (const item of valley) {
+      expect(item.inside).toBe(true);
+      expect(item.lx).toBeNull();
+    }
+    // The acceptance case: the name wraps onto multiple centred lines inside the region.
+    expect(valley.some((item) => item.lines !== undefined && item.lines.length > 1)).toBe(true);
+    // And regions that only fit tilted come back with a rotation (Doomgard/Arachnia here).
+    expect(items.some((item) => (item.rotationDeg ?? 0) !== 0)).toBe(true);
+    // De-collision used the wrapped/rotated footprints: nothing overlaps.
+    expectNoLabelOverlap(items, 1);
+  }, 60000);
+
+  it("renders wrapped lines as tspans and tilted labels with a rotate transform (F-37)", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      const items: RegionLabelItem[] = [
+        {
+          key: "valley-of-doom:0",
+          id: "valley-of-doom",
+          name: "Valley of Doom",
+          color: "#ffffff",
+          x: 100,
+          y: 100,
+          lx: null,
+          ly: null,
+          inside: true,
+          lines: ["Valley", "of Doom"],
+        },
+        {
+          key: "doomgard:0",
+          id: "doomgard",
+          name: "Doomgard",
+          color: "#ffffff",
+          x: 300,
+          y: 300,
+          lx: null,
+          ly: null,
+          inside: true,
+          rotationDeg: 61.3,
+        },
+        {
+          key: "plain:0",
+          id: "plain",
+          name: "Plain",
+          color: "#ffffff",
+          x: 500,
+          y: 500,
+          lx: null,
+          ly: null,
+          inside: true,
+        },
+      ];
+      act(() => root.render(<svg><RegionLabels items={items} /></svg>));
+      const group = (id: string) =>
+        [...container.querySelectorAll<SVGGElement>("g[data-rl]")].find((g) => g.dataset.rl === id)!;
+
+      const wrapped = group("valley-of-doom");
+      const tspans = [...wrapped.querySelectorAll("tspan")];
+      expect(tspans.map((t) => t.textContent)).toEqual(["Valley", "of Doom"]);
+      // Centred block: first line sits half a pitch above centre, the rest step by 1.4 em.
+      expect(tspans[0].getAttribute("dy")).toBe("-0.7em");
+      expect(tspans[1].getAttribute("dy")).toBe("1.4em");
+      expect(wrapped.querySelector("text")!.getAttribute("transform")).toBeNull();
+
+      const tilted = group("doomgard");
+      expect(tilted.querySelector("text")!.getAttribute("transform")).toBe("rotate(61.3)");
+
+      const plain = group("plain");
+      expect(plain.querySelector("text")!.textContent).toBe("Plain");
+      expect(plain.querySelector("tspan")).toBeNull();
+      expect(plain.querySelector("text")!.getAttribute("transform")).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
 });
