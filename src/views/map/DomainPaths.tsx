@@ -40,7 +40,7 @@ export const DomainPaths = memo(function DomainPaths({ shapes, byId, hatchId }: 
   return (
     <g>
       {shapes.map((shape) => {
-        if (shape.kind === "region") {
+        if (shape.kind === "region" || shape.kind === "wall") {
           return (
             <path
               key={shape.id}
@@ -84,10 +84,10 @@ export function DomainHighlights({ shapes, hoveredId, selectedId }: HighlightPro
   const selected = selectedId === null ? undefined : shapes.get(selectedId);
   return (
     <g className="pointer-events-none" aria-hidden="true">
-      {selected?.kind === "region" && (
+      {(selected?.kind === "region" || selected?.kind === "wall") && (
         <path d={selected.d} data-highlight="selected" className="fill-accent-dim stroke-accent" strokeWidth={2} {...STROKE} />
       )}
-      {hovered?.kind === "region" && (
+      {(hovered?.kind === "region" || hovered?.kind === "wall") && (
         <path
           d={hovered.d}
           data-highlight="hover"
@@ -101,40 +101,14 @@ export function DomainHighlights({ shapes, hoveredId, selectedId }: HighlightPro
 }
 
 /**
- * The Shield: always a 2 px `accent` line (thicker while hovered or selected), with an
- * invisible hit stroke on top that takes clicks within `SHIELD_TOLERANCE_PX` of the line,
- * so near the wall it wins over the region underneath.
+ * Line-geometry walls only (polygon walls render via DomainPaths). Keeps an invisible
+ * hit stroke for picking within SHIELD_TOLERANCE_PX of a line wall.
+ * Currently renders nothing — The Shield is a polygon wall and is handled by DomainPaths.
  */
-export function WallPaths({ shapes, hoveredId, selectedId }: HighlightProps) {
-  const walls = [...shapes.values()].filter((shape) => shape.kind === "wall");
-  return (
-    <g>
-      {walls.map((wall) => (
-        <g key={wall.id}>
-          <path
-            d={wall.d}
-            data-wall-line={wall.id}
-            fill="none"
-            className="pointer-events-none stroke-accent"
-            strokeWidth={wall.id === selectedId ? 5 : wall.id === hoveredId ? 4 : 3}
-            strokeLinecap="round"
-            {...STROKE}
-          />
-          <path
-            d={wall.d}
-            data-domain-id={wall.id}
-            fill="none"
-            stroke="transparent"
-            strokeWidth={SHIELD_TOLERANCE_PX * 2}
-            pointerEvents="stroke"
-            className="cursor-pointer"
-            strokeLinecap="round"
-            {...STROKE}
-          />
-        </g>
-      ))}
-    </g>
-  );
+export function WallPaths(_props: HighlightProps) {
+  // Polygon walls are rendered as filled paths in DomainPaths.
+  // If a future world has a line-geometry wall, re-add line rendering here.
+  return null;
 }
 
 /** Approximate advance of one 12 px JetBrains Mono glyph, for sizing the selected label's plate. */

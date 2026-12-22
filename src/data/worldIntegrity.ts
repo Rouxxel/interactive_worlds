@@ -126,7 +126,14 @@ function areaOf(feature: Feature): number {
 }
 
 function areaFeatures(pack: WorldPack): Feature[] {
+  // Polygon walls are excluded from the overlap test: they intentionally share borders
+  // with their neighbours and the grid-sampling check would always flag those shared edges.
   return pack.features.filter((f) => kindOf(f) === "region" || kindOf(f) === "unclaimed");
+}
+
+/** Area features INCLUDING polygon walls — used for fill texture and border generation only. */
+export function areaAndWallFeatures(pack: WorldPack): Feature[] {
+  return pack.features.filter((f) => kindOf(f) === "region" || kindOf(f) === "unclaimed" || (kindOf(f) === "wall" && polygonsOf(f.geometry).length > 0));
 }
 
 /** HSL hue (degrees, 0–360) of a `#rrggbb` colour; greys report 0. */
@@ -339,8 +346,13 @@ export function centerViolations(pack: WorldPack): string[] {
     if (!feature) continue; // reported by pairingViolations
     const point: [number, number] = [domain.center.lon, domain.center.lat];
     if (domain.kind === "wall") {
-      const distance = distanceToLinesDeg(point, linesOf(feature.geometry));
-      if (distance > WALL_CENTER_TOLERANCE_DEG) out.push(`${domain.id} center is ${distance.toFixed(2)}° off its wall`);
+      // Polygon wall: use geoContains; line wall: use distance to line.
+      if (polygonsOf(feature.geometry).length > 0) {
+        if (!geoContains(feature, point)) out.push(`${domain.id} center lies outside its geometry`);
+      } else {
+        const distance = distanceToLinesDeg(point, linesOf(feature.geometry));
+        if (distance > WALL_CENTER_TOLERANCE_DEG) out.push(`${domain.id} center is ${distance.toFixed(2)}° off its wall`);
+      }
     } else if (!geoContains(feature, point)) {
       out.push(`${domain.id} center lies outside its geometry`);
     }

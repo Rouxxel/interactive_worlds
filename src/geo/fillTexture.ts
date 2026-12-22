@@ -120,7 +120,8 @@ export function fillTextureSteps(ctx: FillTarget, data: FillData, options: FillT
 
   const features = data.features.features;
   for (const feature of features) {
-    if (feature.properties?.kind !== "region" || feature.geometry === null) continue;
+    if ((feature.properties?.kind !== "region" && feature.properties?.kind !== "wall") || feature.geometry === null) continue;
+    if (feature.geometry.type !== "Polygon" && feature.geometry.type !== "MultiPolygon") continue;
     const id = featureId(feature);
     const domain = id === null ? undefined : data.byId.get(id);
     if (domain === undefined) continue;

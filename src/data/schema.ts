@@ -101,12 +101,12 @@ export const RegionFeatureSchema = z.object({
   geometry: AreaGeometrySchema,
 });
 
-/** The Shield. */
+/** The Shield. Walls may be LineString/MultiLineString (the classic line) or Polygon/MultiPolygon (a filled band). */
 export const WallFeatureSchema = z.object({
   type: z.literal("Feature"),
   id: slug,
   properties: z.object({ kind: z.literal("wall") }),
-  geometry: LineGeometrySchema,
+  geometry: z.union([LineGeometrySchema, AreaGeometrySchema]),
 });
 
 /** Land with no legend number: id `unclaimed-<n>`, no `domains.json` entry. */

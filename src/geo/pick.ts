@@ -61,6 +61,8 @@ export function pickDomain(p: { lon: number; lat: number }, data: PlanetData, wa
   let wallDistance = Infinity;
   for (const feature of data.features.features) {
     if (feature.properties?.kind !== "wall" || feature.geometry === null) continue;
+    // Polygon walls are checked after regions (below); only line walls win here.
+    if (feature.geometry.type === "Polygon" || feature.geometry.type === "MultiPolygon") continue;
     const distance = distanceToLinesDeg(point, wallLines(feature.geometry), stepDeg);
     if (distance <= wallToleranceDeg && distance < wallDistance) {
       wallDistance = distance;

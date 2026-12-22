@@ -18,12 +18,13 @@ const SHIELD_WIDTH_PX = 4;
 const SHIELD_STEP_DEG = 1;
 const RAD_TO_DEG = 180 / Math.PI;
 
-/** Every wall polyline of `data`, as lon/lat vertex lists. */
+/** Every wall polyline of `data`, as lon/lat vertex lists. Only line-geometry walls. */
 function wallLines(data: PlanetData): Position[][] {
   const lines: Position[][] = [];
   for (const feature of data.features.features) {
     if (feature.properties?.kind !== "wall") continue;
     const { geometry } = feature;
+    // Polygon walls are rendered by PlanetMesh (fill texture) and BorderLines.
     if (geometry?.type === "LineString") lines.push(geometry.coordinates);
     else if (geometry?.type === "MultiLineString") lines.push(...geometry.coordinates);
   }
