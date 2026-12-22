@@ -50,8 +50,10 @@ Every theme defines **all** of these tokens (values in its theme spec §2 and it
 - **Map states (all worlds):**
   - hover: the fill lightens (an 18 % `text` wash, strong enough to read on vivid fills) and the border turns `text`;
   - selected: `accent-dim` fill over the domain colour, a 2 px `accent` border, and the label on an `accent` plate in `text-on-accent`;
-  - map labels are `text` with a 3 px `bg` halo (SVG `paint-order: stroke`; canvas stroke-then-fill), so they stay legible over every tone;
-  - wall domains (Battleworld: The Shield) are always drawn in `accent` as a 2 px line.
+  - region labels are `text` in mono uppercase with a 3 px `bg` halo (SVG `paint-order: stroke`; canvas stroke-then-fill), so they stay legible over every tone. They are `pointer-events: none` and `aria-hidden` — the inspector carries the name for assistive tech;
+  - label placement (all worlds): a name draws inside its own region, centred as close to the region's visual middle as fits. When no inside position holds the whole label at the current scale, the name moves just outside the region on a 1 px `text-muted` leader line that ends in a 3 px `text` dot on the region's edge — the label itself always sits on water or unclaimed land, never on another region's interior, and labels never overlap each other (the lower-priority one yields). Below the legibility gate the label hides entirely;
+  - a domain crossing the map's ±180° seam draws its name once per side;
+  - wall domains (Battleworld: The Shield) are always drawn in `accent` — a filled band for polygon walls, a 2 px line for line walls.
 
 ## 3. Typography
 Three type roles; each theme names the families in its spec §3 (self-hosted only, no third-party font CDN):
