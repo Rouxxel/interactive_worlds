@@ -1,6 +1,7 @@
 ﻿// @vitest-environment jsdom
 // The 2D map against the real Battleworld pack (read with Vite `?raw`, as integrity.test.ts does).
-import type { FeatureCollection } from "geojson";
+import type { Feature, FeatureCollection } from "geojson";
+import { geoPath } from "d3-geo";
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -10,12 +11,14 @@ import mapRaw from "../../../public/data/battleworld/map.geojson?raw";
 import { PlanetDataContext } from "../../App.tsx";
 import { DomainsFileSchema, PlanetFeatureCollectionSchema } from "../../data/schema.ts";
 import type { PlanetData } from "../../data/schema.ts";
+import { prepareDomain } from "../../geo/labels.ts";
 import { pickDomain } from "../../geo/pick.ts";
 import { rewindForD3 } from "../../geo/winding.ts";
 import { createStore, type AppStore } from "../../state/store.ts";
 import { SHIELD_TOLERANCE_PX } from "./DomainPaths.tsx";
 import MapView, { FALLBACK_SIZE, LABEL_SETTLE_MS } from "./MapView.tsx";
-import { labelFontPx } from "./RegionLabels.tsx";
+import { computeRegionLabels, labelFontPx, labelSizePx, ringsOfPath } from "./RegionLabels.tsx";
+import type { PreparedLabelDomain, RegionLabelItem } from "./RegionLabels.tsx";
 import { zoomIdentity, zoomTransform } from "d3-zoom";
 import {
   bindZoom,
@@ -604,4 +607,133 @@ describe("MapView (real pack)", () => {
     click(pathFor("the-shield")!);
     expect(store.getSnapshot().selectedId).toBe("the-shield");
   });
+});
+
+/*
+ * F-36 (user report #147): at low zoom two outside callout labels used to collapse into
+ * one — the greedy de-collision dropped the loser outright. Colliding labels must now be
+ * repositioned beside each other (the whole callout group moves; the leader re-aims at
+ * the same region-edge anchor), and a label may only be gated out when no legal
+ * non-overlapping spot exists at that zoom.
+ */
+describe("computeRegionLabels de-collision (F-36)", () => {
+  type RingSet = ReturnType<typeof ringsOfPath>;
+
+  /** The same inputs MapView feeds `computeRegionLabels`: projected occupied/unclaimed
+   *  rings plus one prepared domain per feature-backed domain. */
+  function realPackInputs() {
+    const projection = createMapProjection(FALLBACK_SIZE);
+    const path = geoPath(projection).digits(2);
+    const occRings: RingSet[] = [];
+    const unclRings: RingSet[] = [];
+    const featureById = new Map<string, (typeof PLANET.features.features)[number]>();
+    for (const feature of PLANET.features.features) {
+      const kind = feature.properties?.kind;
+      const geometryType = feature.geometry?.type;
+      if (feature.id === undefined || (kind !== "region" && kind !== "wall" && kind !== "unclaimed")) continue;
+      const id = String(feature.id);
+      featureById.set(id, feature);
+      const isPolygon = geometryType === "Polygon" || geometryType === "MultiPolygon";
+      if (isPolygon && (kind === "region" || kind === "wall")) occRings.push(ringsOfPath(path(feature) ?? ""));
+      if (isPolygon && kind === "unclaimed") unclRings.push(ringsOfPath(path(feature) ?? ""));
+    }
+    const entries: PreparedLabelDomain[] = [];
+    for (const domain of PLANET.domains) {
+      const feature = featureById.get(domain.id);
+      if (feature === undefined) continue;
+      const prepared = prepareDomain(feature, { lon: domain.center.lon, lat: domain.center.lat });
+      const area = prepared.sides.reduce(
+        (sum, side) => sum + (side.bounds.maxLon - side.bounds.minLon) * (side.bounds.maxLat - side.bounds.minLat),
+        0,
+      );
+      entries.push({ id: domain.id, name: domain.name, color: domain.color, prepared, area });
+    }
+    return { projection, occRings, unclRings, entries };
+  }
+
+  /** Asserts no two accepted label rects overlap at zoom `k` (4 px gap, as the placer uses). */
+  function expectNoLabelOverlap(items: readonly RegionLabelItem[], k: number): void {
+    const fontPx = labelFontPx(k);
+    const rects = items.map((item) => {
+      const size = labelSizePx(item.name, fontPx);
+      return { id: item.id, cx: item.x * k, cy: item.y * k, w: size.widthPx, h: size.heightPx };
+    });
+    for (let i = 0; i < rects.length; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        const a = rects[i];
+        const b = rects[j];
+        const overlap =
+          Math.abs(a.cx - b.cx) < (a.w + b.w) / 2 + 4 && Math.abs(a.cy - b.cy) < (a.h + b.h) / 2 + 4;
+        expect(overlap, `${a.id} overlaps ${b.id} at k=${k}`).toBe(false);
+      }
+    }
+  }
+
+  it("keeps Doomgard AND Higher Avalon labels at the zooms where one used to vanish (real pack)", async () => {
+    const { projection, occRings, unclRings, entries } = realPackInputs();
+    // Pre-fix: at k=1 Higher Avalon was dropped, at k=1.5 Doomgard was dropped, at k=2
+    // Doomgard was dropped again — whichever callout lost the greedy de-collision.
+    for (const k of [1, 1.5, 2]) {
+      const items = await computeRegionLabels({ projection, k, entries, occRings, unclRings });
+      const ids = new Set(items.map((item) => item.id));
+      expect(ids.has("doomgard"), `doomgard at k=${k}`).toBe(true);
+      expect(ids.has("higher-avalon"), `higher-avalon at k=${k}`).toBe(true);
+      expectNoLabelOverlap(items, k);
+      // Both are outside callouts here: the whole group (name + leader + dot) moved
+      // together, so the leader anchor is still present.
+      for (const id of ["doomgard", "higher-avalon"]) {
+        const item = items.find((i) => i.id === id)!;
+        expect(item.inside, `${id} at k=${k}`).toBe(false);
+        expect(item.lx, `${id} leader at k=${k}`).not.toBeNull();
+      }
+    }
+  }, 60000);
+
+  it("offsets two colliding outside callouts beside each other instead of dropping one (synthetic)", async () => {
+    const projection = createMapProjection(FALLBACK_SIZE);
+    const path = geoPath(projection).digits(2);
+    const square = (x0: number, y0: number, x1: number, y1: number): Feature => ({
+      type: "Feature",
+      properties: { kind: "region" },
+      geometry: {
+        type: "Polygon",
+        coordinates: [
+          [
+            [x0, y0],
+            [x1, y0],
+            [x1, y1],
+            [x0, y1],
+            [x0, y0],
+          ],
+        ],
+      },
+    });
+    // Two adjacent ~10° regions whose long names cannot fit inside, so both get
+    // outside callouts; their first-choice spots are ~27 px apart — far inside the
+    // 128 px label width — so they genuinely collide before de-collision.
+    const [fa, fb] = rewindForD3({
+      type: "FeatureCollection",
+      features: [square(-30, 0, -20, 10), square(-19, 0, -9, 10)],
+    }).features;
+    const mkEntry = (id: string, name: string, feature: Feature, center: { lon: number; lat: number }): PreparedLabelDomain => ({
+      id,
+      name,
+      color: "#ffffff",
+      area: 100,
+      prepared: prepareDomain(feature, center),
+    });
+    const entries = [
+      mkEntry("region-a", "Northreach Fields", fa, { lon: -25, lat: 5 }),
+      mkEntry("region-b", "Southreach Fields", fb, { lon: -14, lat: 5 }),
+    ];
+    const occRings = [ringsOfPath(path(fa) ?? ""), ringsOfPath(path(fb) ?? "")];
+    const items = await computeRegionLabels({ projection, k: 1, entries, occRings, unclRings: [] });
+    // Pre-fix the second callout was dropped outright; now both render side by side.
+    expect(items.map((item) => item.id).sort()).toEqual(["region-a", "region-b"]);
+    for (const item of items) {
+      expect(item.inside).toBe(false);
+      expect(item.lx).not.toBeNull();
+    }
+    expectNoLabelOverlap(items, 1);
+  }, 30000);
 });
