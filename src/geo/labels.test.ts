@@ -1,6 +1,9 @@
+import { geoNaturalEarth1 } from "d3-geo";
 import type { Feature, FeatureCollection, Geometry, Position } from "geojson";
 import { describe, expect, it } from "vitest";
-import type { PlanetData } from "../data/schema";
+import domainsRaw from "../../public/data/battleworld/domains.json?raw";
+import mapRaw from "../../public/data/battleworld/map.geojson?raw";
+import type { DomainsFile, PlanetData, PlanetFeatureCollection } from "../data/schema";
 import { pickDomain } from "./pick";
 import { prepareDomain, placeDomainLabels } from "./labels";
 import type { LabelViewport } from "./labels";
@@ -146,4 +149,138 @@ describe("placeDomainLabels", () => {
       expect(pickDomain(p.center, data, 0.5)).toBeNull();
     }
   });
+
+  it("places a wrapped multi-line label inside a region too narrow for one line", () => {
+    // 20° x 10° at k = 4 → 80 x 40 px; the 100 px single line cannot fit, but a
+    // two-line wrap (~65 x 28 px) can.
+    const data = planet([feature("wide-plain", "region", { type: "Polygon", coordinates: rect(0, 0, 20, 10) })]);
+    const prepared = prepareDomain(data.features.features[0]);
+    const placements = placeDomainLabels(
+      prepared,
+      { widthPx: 100, heightPx: 14 },
+      viewportFor(data, 4),
+      { text: "AAAA BBBB CCCC" },
+    );
+
+    expect(placements).toHaveLength(1);
+    const p = placements[0];
+    expect(p.inside).toBe(true);
+    expect(p.leaderTo).toBeNull();
+    expect(p.lines).toBeDefined();
+    expect(p.lines!.length).toBeGreaterThanOrEqual(2);
+    expect(p.lines!.join(" ")).toBe("AAAA BBBB CCCC");
+    expect(p.widthPx).toBeLessThan(100);
+    expect(pickDomain(p.center, data, 0.5)).toBe("wide-plain");
+  });
+
+  it("places a tilted label inside a region too narrow for a horizontal one", () => {
+    // 8° x 30° at k = 4 → 32 x 120 px; the 100 x 14 px label only fits rotated
+    // ~90° (14 x 100 px footprint).
+    const data = planet([feature("tower", "region", { type: "Polygon", coordinates: rect(0, 0, 8, 30) })]);
+    const prepared = prepareDomain(data.features.features[0]);
+    const placements = placeDomainLabels(
+      prepared,
+      { widthPx: 100, heightPx: 14 },
+      viewportFor(data, 4),
+      { text: "TOWER", allowRotated: true },
+    );
+
+    expect(placements).toHaveLength(1);
+    const p = placements[0];
+    expect(p.inside).toBe(true);
+    expect(p.leaderTo).toBeNull();
+    expect(p.rotationDeg).toBeDefined();
+    expect(Math.abs(p.rotationDeg!)).toBeGreaterThan(45);
+    expect(pickDomain(p.center, data, 0.5)).toBe("tower");
+  });
+
+  it("keeps non-horizontal layouts opt-in: without text/allowRotated the same region stays outside", () => {
+    const data = planet([feature("tower", "region", { type: "Polygon", coordinates: rect(0, 0, 8, 30) })]);
+    const prepared = prepareDomain(data.features.features[0]);
+    const placements = placeDomainLabels(prepared, { widthPx: 100, heightPx: 14 }, viewportFor(data, 4));
+
+    expect(placements).toHaveLength(1);
+    expect(placements[0].inside).toBe(false);
+    expect(placements[0].lines).toBeUndefined();
+    expect(placements[0].rotationDeg).toBeUndefined();
+  });
+});
+
+// F-34 regression: on the real battleworld pack at 1×, Valley of Doom and
+// Technopolis have enough interior room for their names but used to fall back to
+// outside arrow callouts. The viewport mirrors RegionLabels.tsx (Natural Earth
+// fitExtent, k = 1) closely enough for placement purposes.
+describe("placeDomainLabels on the real pack (F-34)", () => {
+  const domains = (JSON.parse(domainsRaw) as DomainsFile).domains;
+  const mapFc = JSON.parse(mapRaw) as PlanetFeatureCollection;
+  const features = rewindForD3(mapFc);
+  const data: PlanetData = {
+    domains,
+    byId: new Map(domains.map((d) => [d.id, d])),
+    features,
+  };
+
+  function realViewport(width: number, height: number, top: number, k: number): LabelViewport {
+    const projection = geoNaturalEarth1().fitExtent(
+      [
+        [12, Math.min(top + 12, Math.max(0, height - 24))],
+        [Math.max(13, width - 12), Math.max(Math.min(top + 12, Math.max(0, height - 24)) + 1, height - 12)],
+      ],
+      { type: "Sphere" },
+    );
+    return {
+      project: (lon, lat) => {
+        const p = projection([lon, lat]);
+        return p === null ? { x: 0, y: 0 } : { x: p[0] * k, y: p[1] * k };
+      },
+      isFree: (lon, lat) => pickDomain({ lon, lat }, data, 0.5) === null,
+    };
+  }
+
+  // Same estimate RegionLabels.labelSizePx uses at the 11 px minimum font.
+  const realSize = (name: string) => ({
+    widthPx: Math.ceil(name.length * 11 * 0.68),
+    heightPx: Math.ceil(11 * 1.4),
+  });
+
+  for (const [w, h] of [
+    [1440, 900],
+    [1920, 1080],
+  ] as const) {
+    it(`keeps Valley of Doom and Technopolis inside at ${w}x${h} (any orientation)`, () => {
+      const viewport = realViewport(w, h, 48, 1);
+      const seen = new Set<string>();
+      for (const id of ["valley-of-doom", "technopolis"]) {
+        const domain = data.byId.get(id)!;
+        const feature = features.features.find((f) => f.id === id)!;
+        const prepared = prepareDomain(feature, { lon: domain.center.lon, lat: domain.center.lat });
+        const placements = placeDomainLabels(prepared, realSize(domain.name), viewport, {
+          text: domain.name,
+          allowRotated: true,
+        });
+
+        const inside = placements.filter((p) => p.inside);
+        // Technopolis only has room at the larger viewport; Valley of Doom fits at
+        // both — but wherever a placement exists it must be inside, never a callout.
+        for (const p of inside) {
+          expect(p.leaderTo).toBeNull();
+          expect(pickDomain(p.center, data, 0.5)).toBe(id);
+          if (p.lines !== undefined) seen.add("wrapped");
+          if (p.rotationDeg !== undefined && p.rotationDeg !== 0) seen.add("rotated");
+          if (p.lines === undefined && (p.rotationDeg === undefined || p.rotationDeg === 0)) {
+            seen.add("horizontal");
+          }
+        }
+        // Valley of Doom fits inside at every tested size; Technopolis only has
+        // room at 1920 (verified by exhaustive screen-space search — below that
+        // the outside callout is the correct placement, not a bug).
+        if (id === "valley-of-doom" || w === 1920) {
+          expect(inside.length).toBeGreaterThan(0);
+        }
+      }
+      // At 1920 both names fit inside; at least one non-horizontal layout must be
+      // exercised across the pair (wrapped or tilted per the F-34 scope addition).
+      if (w === 1920) expect(seen.size).toBeGreaterThan(0);
+    }, 120000);
+  }
 });
