@@ -1,6 +1,7 @@
 ﻿// @vitest-environment jsdom
 // The 2D map against the real Battleworld pack (read with Vite `?raw`, as integrity.test.ts does).
-import type { Feature, FeatureCollection } from "geojson";
+import type { FeatureCollection } from "geojson";
+
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -330,14 +331,14 @@ describe("MapView (real pack)", () => {
     expect(unclaimed[0].getAttribute("fill")).toMatch(/^url\(#map-hatch-/);
   });
 
-  it("draws The Shield as a 3 px accent line under a 12 px-tolerance hit stroke", () => {
-    const hit = pathFor("the-shield");
-    expect(hit?.getAttribute("stroke-width")).toBe(String(SHIELD_TOLERANCE_PX * 2));
-    expect(hit?.getAttribute("pointer-events")).toBe("stroke");
-    const line = container.querySelector('path[data-wall-line="the-shield"]');
-    expect(line?.getAttribute("stroke-width")).toBe("3");
-    expect(line?.getAttribute("class")).toContain("stroke-accent");
-    expect(line?.getAttribute("vector-effect")).toBe("non-scaling-stroke");
+  it("draws The Shield as a filled accent polygon (F-29: polygon wall, not a line)", () => {
+    const shieldPath = pathFor("the-shield");
+    expect(shieldPath).not.toBeNull();
+    // The shield is now a filled polygon via DomainPaths, same as a region.
+    expect(shieldPath?.getAttribute("fill")).toBe("#e10600");
+    expect(shieldPath?.getAttribute("class")).toContain("stroke-domain-border");
+    // No separate line or hit-stroke element.
+    expect(container.querySelector('path[data-wall-line="the-shield"]')).toBeNull();
   });
 
   it("selects a domain when its path is clicked, and shows its label on an accent plate", () => {
@@ -348,7 +349,8 @@ describe("MapView (real pack)", () => {
 
     click(pathFor("the-shield")!);
     expect(store.getSnapshot().selectedId).toBe("the-shield");
-    expect(container.querySelector('path[data-wall-line="the-shield"]')?.getAttribute("stroke-width")).toBe("5");
+    // Polygon wall shows selected highlight just like a region.
+    expect(container.querySelector('[data-highlight="selected"]')).not.toBeNull();
   });
 
   it("shows no region names without a selection at 1× or 4×, and exactly one (the selected) with one (F-12)", () => {
@@ -460,7 +462,10 @@ describe("MapView (real pack)", () => {
     const pxPerDeg = (projection.scale() * Math.PI) / 180;
     const wallToleranceDeg = SHIELD_TOLERANCE_PX / pxPerDeg;
     const regions = regionPaths()
-      .filter((path) => PLANET.byId.get(path.dataset.domainId ?? "")?.kind === "region")
+      .filter((path) => {
+        const kind = PLANET.byId.get(path.dataset.domainId ?? "")?.kind;
+        return kind === "region" || kind === "wall";
+      })
       .map((path) => ({ id: path.dataset.domainId!, rings: ringsOf(path.getAttribute("d") ?? "") }));
     const random = mulberry32(41);
 
@@ -475,7 +480,9 @@ describe("MapView (real pack)", () => {
       const lonLatPoint = { lon: lonLat[0], lat: lonLat[1] };
       const expected = pickDomain(lonLatPoint, PLANET, 0);
       if (expected === null) continue; // water or unclaimed land
-      if (pickDomain(lonLatPoint, PLANET, 2 * wallToleranceDeg) !== expected) continue; // near the Shield
+      // Skip points near a line wall (tolerance ambiguity); polygon walls behave like regions.
+      const wallFeature = PLANET.features.features.find((f) => f.properties?.kind === "wall" && (f.geometry?.type === "LineString" || f.geometry?.type === "MultiLineString"));
+      if (wallFeature && pickDomain(lonLatPoint, PLANET, 2 * wallToleranceDeg) !== expected) continue;
 
       const hits = regions.filter((region) => pathContains(region.rings, point));
       expect(hits.at(-1)?.id, `screen point ${point.join(",")}`).toBe(expected);
@@ -484,14 +491,9 @@ describe("MapView (real pack)", () => {
     expect(checked).toBe(PARITY_SAMPLES);
   });
 
-  it("gives The Shield to points on its line, within the 12 px tolerance", () => {
-    const projection = createMapProjection(FALLBACK_SIZE);
-    const wallToleranceDeg = SHIELD_TOLERANCE_PX / ((projection.scale() * Math.PI) / 180);
-    const wall = PLANET.features.features.find((feature: Feature) => feature.properties?.kind === "wall")!;
-    if (wall.geometry.type !== "LineString") throw new Error("expected a LineString wall");
-    const vertex = wall.geometry.coordinates[Math.floor(wall.geometry.coordinates.length / 2)];
-    const [x, y] = projection([vertex[0], vertex[1]])!;
-    const lonLat = projection.invert!([x, y + SHIELD_TOLERANCE_PX / 2])!;
-    expect(pickDomain({ lon: lonLat[0], lat: lonLat[1] }, PLANET, wallToleranceDeg)).toBe("the-shield");
+  it("The Shield polygon path is clickable and selects the-shield (F-29)", () => {
+    // The Shield is a filled polygon in DomainPaths; clicking it selects it via the SVG click handler.
+    click(pathFor("the-shield")!);
+    expect(store.getSnapshot().selectedId).toBe("the-shield");
   });
 });

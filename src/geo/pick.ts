@@ -49,6 +49,7 @@ function featureId(feature: Feature): string | null {
  * Returns the id of the domain at `p`, or `null` for unclaimed land and water.
  * A wall (The Shield) wins over a containing region when `p` is within
  * `wallToleranceDeg` of its line; the nearest wall wins if several qualify.
+ * A polygon wall wins when `p` lies inside it, like a filled region.
  * `data.features` must be in d3 winding (as produced by `loadWorld`).
  */
 export function pickDomain(p: { lon: number; lat: number }, data: PlanetData, wallToleranceDeg: number): string | null {
@@ -61,6 +62,7 @@ export function pickDomain(p: { lon: number; lat: number }, data: PlanetData, wa
   let wallDistance = Infinity;
   for (const feature of data.features.features) {
     if (feature.properties?.kind !== "wall" || feature.geometry === null) continue;
+    if (feature.geometry.type === "Polygon" || feature.geometry.type === "MultiPolygon") continue;
     const distance = distanceToLinesDeg(point, wallLines(feature.geometry), stepDeg);
     if (distance <= wallToleranceDeg && distance < wallDistance) {
       wallDistance = distance;
@@ -68,6 +70,12 @@ export function pickDomain(p: { lon: number; lat: number }, data: PlanetData, wa
     }
   }
   if (wallId !== null) return wallId;
+
+  for (const feature of data.features.features) {
+    if (feature.properties?.kind !== "wall" || feature.geometry === null) continue;
+    if (feature.geometry.type !== "Polygon" && feature.geometry.type !== "MultiPolygon") continue;
+    if (geoContains(feature, point)) return featureId(feature);
+  }
 
   for (const feature of data.features.features) {
     if (feature.properties?.kind !== "region" || feature.geometry === null) continue;

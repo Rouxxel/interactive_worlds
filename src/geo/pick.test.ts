@@ -41,6 +41,19 @@ const rfc7946: FeatureCollection = {
   ],
 };
 
+// A polygon wall filling the gap between doomstadt and unclaimed land.
+const polygonWallData: PlanetData = {
+  domains: [],
+  byId: new Map(),
+  features: rewindForD3({
+    type: "FeatureCollection",
+    features: [
+      feature("doomstadt", "region", { type: "Polygon", coordinates: rect(0, 0, 20, 20) }),
+      feature("the-shield", "wall", { type: "Polygon", coordinates: rect(20, 0, 24, 20) }),
+    ],
+  }),
+};
+
 const data: PlanetData = { domains: [], byId: new Map(), features: rewindForD3(rfc7946) };
 const TOLERANCE = 0.5;
 
@@ -78,5 +91,26 @@ describe("pickDomain", () => {
     expect(pickDomain({ lon: -175, lat: 0 }, data, TOLERANCE)).toBe("the-deadlands");
     expect(pickDomain({ lon: 179.9, lat: 5 }, data, TOLERANCE)).toBe("the-deadlands");
     expect(pickDomain({ lon: -179.9, lat: -5 }, data, TOLERANCE)).toBe("the-deadlands");
+  });
+
+  it("returns a polygon wall id for points inside it", () => {
+    expect(pickDomain({ lon: 22, lat: 10 }, polygonWallData, TOLERANCE)).toBe("the-shield");
+    expect(pickDomain({ lon: 21, lat: 1 }, polygonWallData, TOLERANCE)).toBe("the-shield");
+  });
+
+  it("a polygon wall wins over a containing region", () => {
+    const overlapping: PlanetData = {
+      domains: [],
+      byId: new Map(),
+      features: rewindForD3({
+        type: "FeatureCollection",
+        features: [
+          feature("doomstadt", "region", { type: "Polygon", coordinates: rect(0, 0, 30, 20) }),
+          feature("the-shield", "wall", { type: "Polygon", coordinates: rect(20, 0, 24, 20) }),
+        ],
+      }),
+    };
+    expect(pickDomain({ lon: 22, lat: 10 }, overlapping, TOLERANCE)).toBe("the-shield");
+    expect(pickDomain({ lon: 10, lat: 10 }, overlapping, TOLERANCE)).toBe("doomstadt");
   });
 });

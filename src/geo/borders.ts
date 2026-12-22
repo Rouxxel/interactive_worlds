@@ -120,7 +120,8 @@ export function borderPolylineSteps(
   data.features.features.forEach((feature, index) => {
     const kind = feature.properties?.kind;
     const geometry = feature.geometry;
-    if ((kind !== "region" && kind !== "unclaimed") || geometry === null) return;
+    if ((kind !== "region" && kind !== "unclaimed" && kind !== "wall") || geometry === null) return;
+    if (kind === "wall" && geometry.type !== "Polygon" && geometry.type !== "MultiPolygon") return;
     const owner = featureId(feature, index);
     steps.push(() => {
       for (const ring of areaRings(geometry)) {

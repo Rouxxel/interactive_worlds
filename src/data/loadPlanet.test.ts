@@ -281,10 +281,11 @@ describe("loadWorld", () => {
     await expectLoadError("schema");
   });
 
-  it("rejects a feature whose geometry does not fit its kind", async () => {
+  it("rejects a feature whose geometry does not fit its kind (line region is invalid)", async () => {
     const map = validMap();
-    const wallAsPolygon = { ...map.features[2], geometry: map.features[0].geometry };
-    stubFetch({ [MAP_URL]: () => jsonResponse({ ...map, features: [wallAsPolygon] }) });
+    // A region with a line geometry (not a polygon) should be rejected.
+    const regionAsLine = { ...map.features[0], geometry: { type: "LineString", coordinates: [[0, 0], [1, 1]] } };
+    stubFetch({ [MAP_URL]: () => jsonResponse({ ...map, features: [regionAsLine] }) });
     await expectLoadError("schema");
   });
 });
