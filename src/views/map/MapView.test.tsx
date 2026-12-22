@@ -436,8 +436,22 @@ describe("MapView (real pack)", () => {
     let outside = 0;
     for (const group of labelGroups()) {
       const lx = group.dataset.rlLx;
-      if (lx === undefined) continue; // inside placement
+      const core = group.querySelector<SVGLineElement>("line[data-rl-line]");
+      const underline = group.querySelector("line[data-rl-underline]");
+      if (lx === undefined) {
+        // Inside placements stay plain haloed text: no callout, no underline (F-35).
+        expect(core).toBeNull();
+        expect(underline).toBeNull();
+        continue;
+      }
       outside++;
+      // F-35 callout: light casing + domain-colour core, underline and edge dot.
+      expect(group.querySelector("line[data-rl-halo]")).not.toBeNull();
+      expect(underline).not.toBeNull();
+      const domainColor = PLANET.byId.get(group.dataset.rl ?? "")?.color;
+      expect(core?.getAttribute("stroke")).toBe(domainColor);
+      expect(underline?.getAttribute("stroke")).toBe(domainColor);
+      expect(group.querySelector<SVGCircleElement>("circle[data-rl-dot]")?.getAttribute("fill")).toBe(domainColor);
       const lonLat = projection.invert?.([Number(group.dataset.rlX), Number(group.dataset.rlY)]);
       expect(lonLat, `label ${group.dataset.rl}`).toBeDefined();
       // The label centre must sit on water or unclaimed land — never inside a region.

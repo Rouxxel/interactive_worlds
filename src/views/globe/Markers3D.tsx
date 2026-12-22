@@ -12,7 +12,14 @@ import { placeDomainLabels, prepareDomain } from "../../geo/labels.ts";
 import type { LabelPoint, PreparedDomain } from "../../geo/labels.ts";
 import { appStore, useAppState } from "../../state/store.ts";
 import type { AppState, AppStore } from "../../state/store.ts";
-import { LABEL_FONT_BASE_PX, labelSizePx } from "../map/RegionLabels.tsx";
+import {
+  CALLOUT_CORE_PX,
+  CALLOUT_OUTLINE_PX,
+  CALLOUT_UNDERLINE_WIDTH,
+  CALLOUT_UNDERLINE_Y_EM,
+  LABEL_FONT_BASE_PX,
+  labelSizePx,
+} from "../map/RegionLabels.tsx";
 import type { PreparedLabelDomain } from "../map/RegionLabels.tsx";
 
 /** Minimum hit target of a marker, in CSS px (AESTHETICS.md §8 touch targets). */
@@ -216,6 +223,8 @@ export interface GlobeLabelItem {
   key: string;
   id: string;
   name: string;
+  /** The region's fill colour (`Domain.color`), used by the outside callout. */
+  color: string;
   /** Label anchor in lon/lat (what gets projected) and its unit-sphere position. */
   center: LabelPoint;
   anchor: Vec3;
@@ -418,7 +427,7 @@ export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: num
       (sum, side) => sum + (side.bounds.maxLon - side.bounds.minLon) * (side.bounds.maxLat - side.bounds.minLat),
       0,
     );
-    entries.push({ id: domain.id, name: domain.name, prepared, area });
+    entries.push({ id: domain.id, name: domain.name, color: domain.color, prepared, area });
   }
 
   const grid = await buildFreeGrid(data.features.features);
@@ -453,6 +462,7 @@ export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: num
         key: `${entry.id}:${index}`,
         id: entry.id,
         name: entry.name,
+        color: entry.color,
         center: placement.center,
         anchor,
         leaderTo: placement.leaderTo,
@@ -478,13 +488,17 @@ export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: num
 /** Label elements by placement key (the DOM layer registers them; see `LabelRegistry`). */
 export interface LabelParts {
   element: HTMLElement;
+  /** Light casing under the domain-colour leader core (F-35). */
+  halo: SVGLineElement | null;
   line: SVGLineElement | null;
+  /** Short domain-colour underline under the name that the leader meets (F-35). */
+  underline: SVGLineElement | null;
   dot: SVGCircleElement | null;
 }
 
 /**
  * DOM label elements by placement key — the label counterpart of `MarkerRegistry`.
- * `attach` grabs the leader line/dot once so the per-frame pass never queries the DOM.
+ * `attach` grabs the leader parts once so the per-frame pass never queries the DOM.
  */
 export class LabelRegistry {
   private readonly items = new Map<string, LabelParts>();
@@ -492,7 +506,9 @@ export class LabelRegistry {
   attach(key: string, element: HTMLElement): void {
     this.items.set(key, {
       element,
+      halo: element.querySelector("line[data-gl-halo]"),
       line: element.querySelector("line[data-gl-line]"),
+      underline: element.querySelector("line[data-gl-underline]"),
       dot: element.querySelector("circle[data-gl-dot]"),
     });
     // Hidden until the first frame has placed it.
@@ -511,9 +527,11 @@ export class LabelRegistry {
 const labelScratch = new Vector3();
 const acceptedLabels: { x: number; y: number; w: number; h: number }[] = [];
 
-/** Hides a label's leader line and edge dot (the text stays governed by `placeMarker`). */
+/** Hides a label's leader, underline and edge dot (the text stays governed by `placeMarker`). */
 function hideLabelLeader(parts: LabelParts): void {
+  parts.halo?.setAttribute("visibility", "hidden");
   parts.line?.setAttribute("visibility", "hidden");
+  parts.underline?.setAttribute("visibility", "hidden");
   parts.dot?.setAttribute("visibility", "hidden");
 }
 
@@ -581,7 +599,7 @@ function projectLabelAnchor(
   return { x, y };
 }
 
-/** Draws (or hides) the leader line + edge dot for an accepted label, in label-local px. */
+/** Draws (or hides) the leader, underline and edge dot for an accepted label, in label-local px. */
 function placeLabelLeader(
   parts: LabelParts,
   item: GlobeLabelItem,
@@ -589,11 +607,11 @@ function placeLabelLeader(
   camera: Camera,
   size: { width: number; height: number },
 ): void {
-  const { line, dot } = parts;
+  const { halo, line, underline, dot } = parts;
   const leader = item.leaderAnchor;
   let lx = Number.NaN;
   let ly = Number.NaN;
-  if (line !== null && dot !== null && leader !== null && isFacingCamera(leader, camera.position)) {
+  if (halo !== null && line !== null && dot !== null && leader !== null && isFacingCamera(leader, camera.position)) {
     labelScratch.set(leader.x, leader.y, leader.z).project(camera);
     if (Math.abs(labelScratch.x) <= 1 && Math.abs(labelScratch.y) <= 1) {
       lx = ((labelScratch.x + 1) / 2) * size.width;
@@ -603,25 +621,34 @@ function placeLabelLeader(
   const dx = lx - center.x;
   const dy = ly - center.y;
   const length = Math.hypot(dx, dy);
-  if (line === null || dot === null || !Number.isFinite(length) || length < 1) {
+  if (halo === null || line === null || dot === null || !Number.isFinite(length) || length < 1) {
     hideLabelLeader(parts);
     return;
   }
   // The label's <svg> origin is its top-left corner, so the centre sits at (w/2, h/2).
   const halfW = item.widthPx / 2;
   const halfH = item.heightPx / 2;
-  const ux = dx / length;
-  const uy = dy / length;
-  // The line starts at the label rect's edge along the leader direction (F-32 rule).
-  const edge = Math.abs(ux) * halfW + Math.abs(uy) * halfH;
-  line.setAttribute("x1", String(halfW + ux * edge));
-  line.setAttribute("y1", String(halfH + uy * edge));
-  line.setAttribute("x2", String(halfW + dx));
-  line.setAttribute("y2", String(halfH + dy));
-  line.removeAttribute("visibility");
-  dot.setAttribute("cx", String(halfW + dx));
-  dot.setAttribute("cy", String(halfH + dy));
+  // F-35: the leader always meets the name's underline — its label-side end sits at the
+  // underline's centre. For leaders leaving upward or sideways the middle of the segment
+  // passes behind the haloed text (the `<text>` paints after the lines), so only the stubs
+  // on either side of the name show. Globe labels keep the 11 px base font, so the
+  // underline offset is a constant.
+  const underlineY = halfH + LABEL_FONT_BASE_PX * CALLOUT_UNDERLINE_Y_EM;
+  const x1 = halfW;
+  const y1 = underlineY;
+  const x2 = halfW + dx;
+  const y2 = halfH + dy;
+  for (const el of [halo, line]) {
+    el.removeAttribute("visibility");
+    el.setAttribute("x1", String(x1));
+    el.setAttribute("y1", String(y1));
+    el.setAttribute("x2", String(x2));
+    el.setAttribute("y2", String(y2));
+  }
+  underline?.removeAttribute("visibility");
   dot.removeAttribute("visibility");
+  dot.setAttribute("cx", String(x2));
+  dot.setAttribute("cy", String(y2));
 }
 
 /**
@@ -687,6 +714,66 @@ export function LabelProjector({
 
 const HIT_STYLE: CSSProperties = { minWidth: MARKER_HIT_PX, minHeight: MARKER_HIT_PX };
 
+/**
+ * The F-35 outside-placement callout (same language as the map's `RegionLabels`): a
+ * domain-colour leader core with a light casing, a short domain-colour underline under
+ * the name that the leader meets, and a domain-colour edge dot with a light ring.
+ * Globe labels keep the 11 px base font, so every size is a constant — `placeLabelLeader`
+ * only writes the line/dot coordinates and visibility each frame.
+ */
+function GlobeLabelCallout({ item }: { item: GlobeLabelItem }) {
+  const halfW = item.widthPx / 2;
+  const halfH = item.heightPx / 2;
+  const underlineY = halfH + LABEL_FONT_BASE_PX * CALLOUT_UNDERLINE_Y_EM;
+  const halfUnderline = (item.widthPx * CALLOUT_UNDERLINE_WIDTH) / 2;
+  const coreW = CALLOUT_CORE_PX;
+  const haloW = coreW + 2 * CALLOUT_OUTLINE_PX;
+  return (
+    <>
+      <line
+        data-gl-halo
+        x1={0}
+        y1={0}
+        x2={0}
+        y2={0}
+        visibility="hidden"
+        className="stroke-text"
+        strokeWidth={haloW}
+      />
+      <line
+        data-gl-line
+        x1={0}
+        y1={0}
+        x2={0}
+        y2={0}
+        visibility="hidden"
+        stroke={item.color}
+        strokeWidth={coreW}
+      />
+      <line
+        data-gl-underline
+        x1={halfW - halfUnderline}
+        y1={underlineY}
+        x2={halfW + halfUnderline}
+        y2={underlineY}
+        visibility="hidden"
+        stroke={item.color}
+        strokeWidth={coreW}
+      />
+      <circle
+        data-gl-dot
+        cx={0}
+        cy={0}
+        r={LABEL_FONT_BASE_PX * 0.22}
+        visibility="hidden"
+        fill={item.color}
+        className="stroke-text"
+        strokeWidth={LABEL_FONT_BASE_PX * 0.13}
+      />
+    </>
+  );
+}
+
 const selectSelectedId = (state: AppState) => state.selectedId;
 
 /** Clicks on a marker must not reach the canvas, whose missed-click handler clears the selection. */
@@ -707,8 +794,9 @@ interface MarkerLayerProps {
 /**
  * DOM overlay above the globe canvas: the F-33 region-name labels (one per accepted
  * placement, styled like the map's `RegionLabels`: mono uppercase, 3 px `bg` halo via
- * SVG `paint-order: stroke`, 1 px `text-muted` leader + `text` dot for water
- * placements), one dot button per tiny domain (PRD §2 — the name moved to the label
+ * SVG `paint-order: stroke`, and for water placements the F-35 callout — a
+ * domain-colour leader with a light casing meeting a domain-colour underline under the
+ * name, ending in a domain-colour edge dot), one dot button per tiny domain (PRD §2 — the name moved to the label
  * layer, same as the map's F-32 `Markers2D`), and the selected region's accent plate.
  *
  * The selected label shows for ANY selected domain (F-12): `LabelProjector` suppresses
@@ -750,20 +838,7 @@ export function MarkerLayer({
               aria-hidden="true"
             >
               {item.leaderTo !== null && (
-                <>
-                  {/* 1 px text-muted leader line ending in a 3 px text dot on the region edge. */}
-                  <line
-                    data-gl-line
-                    x1={0}
-                    y1={0}
-                    x2={0}
-                    y2={0}
-                    visibility="hidden"
-                    className="stroke-text-muted"
-                    strokeWidth={1}
-                  />
-                  <circle data-gl-dot cx={0} cy={0} r={1.5} visibility="hidden" className="fill-text" />
-                </>
+                <GlobeLabelCallout item={item} />
               )}
               <text
                 x={item.widthPx / 2}

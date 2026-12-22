@@ -31,11 +31,24 @@ const LABEL_COLLISION_GAP_PX = 4;
 /** Macrotask yield cadence inside `computeRegionLabels` so the UI never blocks on one task. */
 const YIELD_EVERY = 4;
 
+// F-35 callout restyle (AESTHETICS.md §2): outside placements get a heavier leader —
+// a light casing around a domain-colour core — that meets a short domain-colour
+// underline under the name, plus a domain-colour edge dot with a light ring.
+/** Leader core width in px at the 11 px base font; scales with `fontPx` like the text. */
+export const CALLOUT_CORE_PX = 2.5;
+/** Light casing painted on each side of the leader core, in px at the base font. */
+export const CALLOUT_OUTLINE_PX = 1.5;
+/** Underline centre offset below the label centre and its width, in em / advance fractions. */
+export const CALLOUT_UNDERLINE_Y_EM = 0.72;
+export const CALLOUT_UNDERLINE_WIDTH = 0.6;
+
 /** One domain ready for placement: its F-31 precomputation plus display fields. */
 export interface PreparedLabelDomain {
   id: string;
   name: string;
   prepared: PreparedDomain;
+  /** Region fill colour (`Domain.color`): the outside callout's leader/underline take it. */
+  color: string;
   /** Approximate region size for label-vs-label priority (larger regions keep their names). */
   area: number;
 }
@@ -46,6 +59,8 @@ export interface RegionLabelItem {
   key: string;
   id: string;
   name: string;
+  /** The region's fill colour (`Domain.color`), used by the outside callout. */
+  color: string;
   /** Label centre, projected at 1×. */
   x: number;
   y: number;
@@ -192,6 +207,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
       key: `${entry.id}:${index}`,
       id: entry.id,
       name: entry.name,
+      color: entry.color,
       x: c[0],
       y: c[1],
       lx,
@@ -205,11 +221,19 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
 /**
  * Re-positions every rendered label for transform `t`: the `<g data-rl>` translate, the
  * live font size (smooth zoom scaling, independent of placement recomputes) and the
- * leader line/dot geometry in screen px. Called on every zoom frame from MapView.
+ * callout geometry (leader, underline, dot) in screen px. Called on every zoom frame
+ * from MapView.
  */
 export function placeRegionLabels(root: Element | null, t: ZoomTransform): void {
   if (root === null) return;
   const fontPx = labelFontPx(t.k);
+  // F-35: the callout scales with the font, so its px sizes track `fontPx` (11 px at 1×).
+  const scale = fontPx / LABEL_FONT_BASE_PX;
+  const coreW = CALLOUT_CORE_PX * scale;
+  const haloW = coreW + 2 * CALLOUT_OUTLINE_PX * scale;
+  const underlineY = fontPx * CALLOUT_UNDERLINE_Y_EM;
+  const dotR = fontPx * 0.22;
+  const dotW = fontPx * 0.13;
   for (const group of root.querySelectorAll<SVGGElement>("g[data-rl]")) {
     const cx = t.x + t.k * Number(group.dataset.rlX);
     const cy = t.y + t.k * Number(group.dataset.rlY);
@@ -224,28 +248,43 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
     const dx = lx - cx;
     const dy = ly - cy;
     const length = Math.hypot(dx, dy);
+    const halo = group.querySelector<SVGLineElement>("[data-rl-halo]");
     const line = group.querySelector<SVGLineElement>("[data-rl-line]");
+    const underline = group.querySelector<SVGLineElement>("[data-rl-underline]");
     const dot = group.querySelector<SVGCircleElement>("[data-rl-dot]");
     if (line === null || dot === null || length < 1) {
+      halo?.setAttribute("visibility", "hidden");
       line?.setAttribute("visibility", "hidden");
+      underline?.setAttribute("visibility", "hidden");
       dot?.setAttribute("visibility", "hidden");
       continue;
     }
-    line.removeAttribute("visibility");
-    dot.removeAttribute("visibility");
-    // The line starts at the label rect's edge along the leader direction, not under the text.
-    const ux = dx / length;
-    const uy = dy / length;
+    // F-35: the leader always meets the name's underline — its label-side end sits at the
+    // underline's centre (0, underlineY). For leaders leaving upward or sideways the middle
+    // of the segment passes behind the haloed text (the `<text>` paints after the lines), so
+    // only the stubs on either side of the name show.
+    for (const el of [halo, line]) {
+      el?.removeAttribute("visibility");
+      el?.setAttribute("x1", "0");
+      el?.setAttribute("y1", String(underlineY));
+      el?.setAttribute("x2", String(dx));
+      el?.setAttribute("y2", String(dy));
+    }
+    halo?.setAttribute("stroke-width", String(haloW));
+    line?.setAttribute("stroke-width", String(coreW));
     const chars = Number(group.dataset.rlChars);
-    const halfW = (chars * fontPx * LABEL_CHAR_EM) / 2;
-    const halfH = (fontPx * LABEL_LINE_EM) / 2;
-    const edge = Math.abs(ux) * halfW + Math.abs(uy) * halfH;
-    line.setAttribute("x1", String(ux * edge));
-    line.setAttribute("y1", String(uy * edge));
-    line.setAttribute("x2", String(dx));
-    line.setAttribute("y2", String(dy));
+    const halfUnderline = (chars * fontPx * LABEL_CHAR_EM * CALLOUT_UNDERLINE_WIDTH) / 2;
+    underline?.removeAttribute("visibility");
+    underline?.setAttribute("x1", String(-halfUnderline));
+    underline?.setAttribute("y1", String(underlineY));
+    underline?.setAttribute("x2", String(halfUnderline));
+    underline?.setAttribute("y2", String(underlineY));
+    underline?.setAttribute("stroke-width", String(coreW));
+    dot.removeAttribute("visibility");
     dot.setAttribute("cx", String(dx));
     dot.setAttribute("cy", String(dy));
+    dot.setAttribute("r", String(dotR));
+    dot.setAttribute("stroke-width", String(dotW));
   }
 }
 
@@ -275,9 +314,13 @@ export function RegionLabels({ items }: RegionLabelsProps) {
         >
           {item.lx !== null && item.ly !== null && (
             <>
-              {/* 1 px text-muted leader line ending in a 3 px text dot on the region edge. */}
-              <line data-rl-line x1={0} y1={0} x2={0} y2={0} className="stroke-text-muted" strokeWidth={1} />
-              <circle data-rl-dot cx={0} cy={0} r={1.5} className="fill-text" />
+              {/* F-35 callout: a light-cased, domain-colour leader ending in a matching
+                  edge dot, plus a short domain-colour underline under the name that the
+                  leader meets. Widths/radii are set per frame by `placeRegionLabels`. */}
+              <line data-rl-halo x1={0} y1={0} x2={0} y2={0} className="stroke-text" strokeWidth={1} />
+              <line data-rl-line x1={0} y1={0} x2={0} y2={0} stroke={item.color} strokeWidth={1} />
+              <line data-rl-underline x1={0} y1={0} x2={0} y2={0} stroke={item.color} strokeWidth={1} />
+              <circle data-rl-dot cx={0} cy={0} r={1.5} fill={item.color} className="stroke-text" strokeWidth={1} />
             </>
           )}
           <text
