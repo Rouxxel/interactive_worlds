@@ -1,6 +1,8 @@
-// Tiny-domain markers for the 2D map (PRD §2 "Tiny domains", AESTHETICS.md §9): a labelled
-// button per tiny domain with a 44×44 CSS px hit target at every zoom. They sit in an HTML
-// overlay above the SVG and are positioned by `placeAnchors`, so they never scale.
+// Tiny-domain markers for the 2D map (PRD §2 "Tiny domains", AESTHETICS.md §9): a dot button
+// per tiny domain with a 44×44 CSS px hit target at every zoom. They sit in an HTML overlay
+// above the SVG and are positioned by `placeAnchors`, so they never scale. F-32: the dot is
+// the only marker chrome — the name moved to the region label layer (`RegionLabels`), which
+// also fixed the floating name that could cover a neighbour's hit target (Marville).
 import { memo } from "react";
 import type { MapAnchor } from "./DomainPaths.tsx";
 
@@ -38,16 +40,6 @@ export const Markers2D = memo(function Markers2D({ markers, selectedId }: Marker
                 aria-hidden="true"
                 className={`h-2.5 w-2.5 rounded-full border-2 ${selected ? "border-accent bg-accent" : "border-text bg-bg group-hover:border-accent-hover"}`}
               />
-              <span
-                aria-hidden="true"
-                className={`absolute top-1/2 left-full -ml-space-2 -translate-y-1/2 px-space-1 font-mono text-mono whitespace-nowrap uppercase ${
-                  selected ? "bg-accent text-text-on-accent" : "text-text"
-                }`}
-                // AESTHETICS §2: map labels get a 3 px `bg` halo, painted under the glyphs.
-                style={selected ? undefined : { WebkitTextStroke: "3px var(--color-bg)", paintOrder: "stroke fill" }}
-              >
-                {marker.name}
-              </span>
             </button>
           </div>
         );

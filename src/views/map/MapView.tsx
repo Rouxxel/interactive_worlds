@@ -4,6 +4,8 @@ import { zoomTransform } from "d3-zoom";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, MouseEvent as ReactMouseEvent, RefObject } from "react";
 import { usePlanetData } from "../../App.tsx";
+import { prepareDomain } from "../../geo/labels.ts";
+import type { PreparedDomain } from "../../geo/labels.ts";
 import { appStore, useAppState } from "../../state/store.ts";
 import type { AppState, AppStore } from "../../state/store.ts";
 import { useSelectionPulse } from "../../ui/selectionPulse.ts";
@@ -28,6 +30,8 @@ import {
 } from "./mapTransform.ts";
 import type { MapSize, MapZoom } from "./mapTransform.ts";
 import { Markers2D } from "./Markers2D.tsx";
+import { computeRegionLabels, placeRegionLabels, RegionLabels, ringsOfPath } from "./RegionLabels.tsx";
+import type { PreparedLabelDomain, RegionLabelItem } from "./RegionLabels.tsx";
 import ZoomControls from "./ZoomControls.tsx";
 
 /** Used until the container has been measured (and in jsdom, which has no layout). */
@@ -38,6 +42,8 @@ const GRATICULE_STEP_DEG = 15;
 const HATCH_PX = 6;
 /** Starting radius of the selection pulse ring in screen px; `.selection-pulse` scales it 8×. */
 export const PULSE_RADIUS_PX = 6;
+/** Quiet period after the last zoom frame before label placements are recomputed (F-32). */
+export const LABEL_SETTLE_MS = 180;
 
 type PointerPosition = { x: number; y: number } | null;
 
@@ -119,10 +125,35 @@ export default function MapView({ store = appStore }: MapViewProps) {
   const geometry = useMemo(() => {
     const path = geoPath(projection).digits(2);
     const shapes: MapShape[] = [];
+    // F-32 label layer inputs: polygon region/wall shapes are "occupied" for `isFree`,
+    // unclaimed land is free but not "water"; each domain gets an F-31 `prepareDomain`.
+    const occupiedIds = new Set<string>();
+    const unclaimedIds = new Set<string>();
+    const featureById = new Map<string, (typeof data.features.features)[number]>();
     for (const feature of data.features.features) {
       const kind = feature.properties?.kind;
+      const geometryType = feature.geometry?.type;
       if (feature.id === undefined || (kind !== "region" && kind !== "wall" && kind !== "unclaimed")) continue;
-      shapes.push({ id: String(feature.id), kind, d: path(feature) ?? "" });
+      const id = String(feature.id);
+      featureById.set(id, feature);
+      const isPolygon = geometryType === "Polygon" || geometryType === "MultiPolygon";
+      if (isPolygon && (kind === "region" || kind === "wall")) occupiedIds.add(id);
+      if (isPolygon && kind === "unclaimed") unclaimedIds.add(id);
+      shapes.push({ id, kind: kind as MapShape["kind"], d: path(feature) ?? "" });
+    }
+    const occRings = shapes.filter((s) => occupiedIds.has(s.id)).map((s) => ringsOfPath(s.d));
+    const unclRings = shapes.filter((s) => unclaimedIds.has(s.id)).map((s) => ringsOfPath(s.d));
+    const labelEntries: PreparedLabelDomain[] = [];
+    for (const domain of data.domains) {
+      const feature = featureById.get(domain.id);
+      if (feature === undefined) continue;
+      const prepared: PreparedDomain = prepareDomain(feature, { lon: domain.center.lon, lat: domain.center.lat });
+      // Larger regions win label-vs-label de-collision; sum each seam side's degree span.
+      const area = prepared.sides.reduce(
+        (sum, side) => sum + (side.bounds.maxLon - side.bounds.minLon) * (side.bounds.maxLat - side.bounds.minLat),
+        0,
+      );
+      labelEntries.push({ id: domain.id, name: domain.name, prepared, area });
     }
     const labels: MapAnchor[] = [];
     const markers: MapAnchor[] = [];
@@ -137,18 +168,81 @@ export default function MapView({ store = appStore }: MapViewProps) {
       shapesById: new Map(shapes.map((shape) => [shape.id, shape])),
       labels,
       markers,
+      occRings,
+      unclRings,
+      labelEntries,
       sphere: path({ type: "Sphere" }) ?? "",
       graticule: path(geoGraticule().step([GRATICULE_STEP_DEG, GRATICULE_STEP_DEG])()) ?? "",
     };
   }, [data, projection]);
 
-  const applyTransform = useCallback((t: ZoomTransform) => {
-    applyLayerTransform(layerRef.current, t);
-    placeAnchors(labelsRef.current, t);
-    placeAnchors(markersRef.current, t);
-    setAtMinZoom(t.k <= MIN_ZOOM + ZOOM_EPSILON);
-    setAtMaxZoom(t.k >= MAX_ZOOM - ZOOM_EPSILON);
-  }, []);
+  // F-32 region-name labels: placements recompute once per zoom settle (debounced below);
+  // pan never invalidates them, and `placeRegionLabels` re-positions them every frame.
+  const [labelItems, setLabelItems] = useState<RegionLabelItem[]>([]);
+  const labelJob = useRef({
+    timer: null as ReturnType<typeof setTimeout> | null,
+    pendingK: 1,
+    computedK: -1,
+    running: false,
+    again: false,
+  });
+
+  const runLabelCompute = useCallback(async () => {
+    const job = labelJob.current;
+    if (job.running) {
+      job.again = true;
+      return;
+    }
+    job.running = true;
+    const k = job.pendingK;
+    try {
+      // Sub-3% zoom drift keeps the previous placements (computedK stays at the k the
+      // items were built for, so drift accumulates until a real recompute is due); the
+      // font still rescales live via placeRegionLabels.
+      if (job.computedK > 0 && Math.abs(k - job.computedK) / job.computedK < 0.03) return;
+      const items = await computeRegionLabels({
+        projection,
+        k,
+        entries: geometry.labelEntries,
+        occRings: geometry.occRings,
+        unclRings: geometry.unclRings,
+      });
+      job.computedK = k;
+      setLabelItems(items);
+    } finally {
+      job.running = false;
+      if (job.again) {
+        job.again = false;
+        void runLabelCompute();
+      }
+    }
+  }, [projection, geometry]);
+
+  const scheduleLabels = useCallback(
+    (k: number, delayMs: number) => {
+      const job = labelJob.current;
+      job.pendingK = k;
+      if (job.timer !== null) clearTimeout(job.timer);
+      job.timer = setTimeout(() => {
+        job.timer = null;
+        void runLabelCompute();
+      }, delayMs);
+    },
+    [runLabelCompute],
+  );
+
+  const applyTransform = useCallback(
+    (t: ZoomTransform) => {
+      applyLayerTransform(layerRef.current, t);
+      placeAnchors(labelsRef.current, t);
+      placeAnchors(markersRef.current, t);
+      placeRegionLabels(containerRef.current, t);
+      scheduleLabels(t.k, LABEL_SETTLE_MS);
+      setAtMinZoom(t.k <= MIN_ZOOM + ZOOM_EPSILON);
+      setAtMaxZoom(t.k >= MAX_ZOOM - ZOOM_EPSILON);
+    },
+    [scheduleLabels],
+  );
 
   // The zoom buttons (F-07): ×1.5 / ÷1.5 around the visible centre, 200 ms or instant.
   const zoomIn = useCallback(() => zoomRef.current?.zoomBy(ZOOM_STEP, !prefersReducedMotion()), []);
@@ -189,10 +283,25 @@ export default function MapView({ store = appStore }: MapViewProps) {
     const t = zoomTransform(container);
     placeAnchors(labelsRef.current, t);
     placeAnchors(markersRef.current, t);
+    placeRegionLabels(container, t);
   });
 
-  // Leaving the view must not leave a stale hover behind.
-  useEffect(() => () => store.hover(null), [store]);
+  // (Re)compute placements when the pack, projection or size changes (scheduleLabels is
+  // rebuilt with them); the first bind also schedules one through applyTransform.
+  useEffect(() => {
+    const k = containerRef.current === null ? 1 : zoomTransform(containerRef.current).k;
+    scheduleLabels(k, LABEL_SETTLE_MS);
+  }, [scheduleLabels]);
+
+  // Leaving the view must not leave a stale hover or a pending label compute behind.
+  useEffect(
+    () => () => {
+      store.hover(null);
+      const job = labelJob.current;
+      if (job.timer !== null) clearTimeout(job.timer);
+    },
+    [store],
+  );
 
   const onPointerMove = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -222,6 +331,11 @@ export default function MapView({ store = appStore }: MapViewProps) {
 
   const pulseAnchor = pulse === null ? undefined : [...geometry.labels, ...geometry.markers].find((a) => a.id === pulse.id);
   const label = hoveredId === null ? null : (data.byId.get(hoveredId)?.name ?? null);
+  // F-32: the selected domain's accent plate replaces its name labels so the name is not
+  // drawn twice. Tiny domains have no plate (their marker is just a dot), so theirs stay.
+  const selectedDomain = selectedId === null ? undefined : data.byId.get(selectedId);
+  const plateSelected = selectedDomain !== undefined && selectedDomain.tiny !== true;
+  const visibleLabelItems = plateSelected ? labelItems.filter((item) => item.id !== selectedId) : labelItems;
 
   return (
     <>
@@ -261,6 +375,8 @@ export default function MapView({ store = appStore }: MapViewProps) {
           </g>
           <g ref={labelsRef}>
             <DomainLabels anchors={geometry.labels} selectedId={selectedId} />
+            {/* F-32: every domain's name, inside its borders or on a water leader line. */}
+            <RegionLabels items={visibleLabelItems} />
             {/* Screen-space anchored like the labels, so the ring keeps its pixel size at every zoom. */}
             {pulse !== null && pulseAnchor !== undefined && (
               <g
