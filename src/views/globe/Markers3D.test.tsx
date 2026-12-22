@@ -373,6 +373,49 @@ describe("projectGlobeLabels", () => {
     expect(small.hidden).toBe(true);
   });
 
+  it("slides colliding callout labels beside each other instead of dropping one (F-36)", () => {
+    const registry = new LabelRegistry();
+    const a = makeLabelElement();
+    const b = makeLabelElement();
+    registry.attach("callout-a:0", a);
+    registry.attach("callout-b:0", b);
+    // Two outside callouts whose anchors project ~27 px apart — well inside the
+    // 60 px label width — so they genuinely collide. `isFree` is always true, so
+    // every offset stays legal and the loser must be repositioned, not hidden.
+    const callout = (key: string, id: string, lon: number): GlobeLabelItem =>
+      makeLabelItem({
+        key,
+        id,
+        name: id,
+        inside: false,
+        center: { lon, lat: 0 },
+        anchor: lonLatToVec3(lon, 0, 1),
+        leaderTo: { lon: lon + 3, lat: 0 },
+        leaderAnchor: lonLatToVec3(lon + 3, 0, 1),
+      });
+    const labels = labelSet([callout("callout-a:0", "Callout A", 0), callout("callout-b:0", "Callout B", 4)]);
+
+    projectGlobeLabels(registry, labels, labelCamera(front), LABEL_SIZE, null);
+    expect(a.hidden).toBe(false);
+    expect(b.hidden).toBe(false);
+    // The whole callout group moved together: the leader still draws for the offset label.
+    for (const element of [a, b]) {
+      expect(element.querySelector("line[data-gl-line]")?.getAttribute("visibility")).toBeNull();
+    }
+    const center = (element: HTMLElement) => {
+      const match = /translate\(([-\d.]+)px, ([-\d.]+)px\)/.exec(element.style.transform);
+      expect(match).not.toBeNull();
+      return { x: Number(match![1]), y: Number(match![2]) };
+    };
+    const pa = center(a);
+    const pb = center(b);
+    // Non-overlapping: separated by at least the sum of the half-sizes plus the gap
+    // on one axis (60×15 px labels, 4 px gap).
+    const separated =
+      Math.abs(pa.x - pb.x) >= (60 + 60) / 2 + 4 || Math.abs(pa.y - pb.y) >= (15 + 15) / 2 + 4;
+    expect(separated).toBe(true);
+  });
+
   it("suppresses the selected domain's layer label (its accent plate carries the name)", () => {
     const registry = new LabelRegistry();
     const element = makeLabelElement();

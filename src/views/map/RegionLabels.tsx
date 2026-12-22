@@ -12,9 +12,10 @@
 // 2D — pixel-identical to the fill the user sees (and the parity test validates the same
 // even-odd rule against real hit-testing). Spherical `pickDomain` can disagree with the
 // render near edges; for on-screen labels the planar test is the correct one.
+import { geoContains } from "d3-geo";
 import type { GeoProjection } from "d3-geo";
 import type { ZoomTransform } from "d3-zoom";
-import type { LabelPlacement, PreparedDomain } from "../../geo/labels.ts";
+import type { LabelPlacement, LabelPoint, PreparedDomain } from "../../geo/labels.ts";
 import { placeDomainLabels } from "../../geo/labels.ts";
 
 /** AESTHETICS §3: map labels are mono 12/400/1.4, rendered at 11 px at minimum zoom (1×)… */
@@ -28,6 +29,12 @@ const LABEL_CHAR_EM = 0.68;
 const LABEL_LINE_EM = 1.4;
 /** Extra air kept between two label rects when de-colliding, in px. */
 const LABEL_COLLISION_GAP_PX = 4;
+/** Clearance re-checked around a relocated label rect (F-31's `paddingPx` default). */
+const LABEL_RELOCATE_PAD_PX = 2;
+/** Fraction grid for re-validating a relocated outside rect (labels.ts `OUTSIDE_SAMPLE_FRACS`). */
+const RELOCATE_OUTSIDE_FRACS = [-1, 0, 1] as const;
+/** Fraction grid for re-validating a relocated inside rect (labels.ts `INSIDE_SAMPLE_FRACS`). */
+const RELOCATE_INSIDE_FRACS = [-1, -0.5, 0, 0.5, 1] as const;
 /** Macrotask yield cadence inside `computeRegionLabels` so the UI never blocks on one task. */
 const YIELD_EVERY = 4;
 
@@ -134,6 +141,92 @@ interface Candidate {
   cy: number;
 }
 
+/** An axis-aligned label rect in screen px at the compute `k`. */
+interface LabelRect {
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
+}
+
+function rectsOverlap(a: LabelRect, b: LabelRect): boolean {
+  return (
+    Math.abs(a.cx - b.cx) < (a.w + b.w) / 2 + LABEL_COLLISION_GAP_PX &&
+    Math.abs(a.cy - b.cy) < (a.h + b.h) / 2 + LABEL_COLLISION_GAP_PX
+  );
+}
+
+/**
+ * Ordered screen-px offsets to try when a label's chosen position collides with an
+ * already-placed one (F-36: reposition, never silently drop). Callouts fan out
+ * perpendicular to their leader first — the name slides sideways while the leader
+ * re-aims at the same region-edge anchor — then along the leader, then a widening
+ * fallback spiral (the only option for inside labels, which have no leader, and for
+ * crowded spots). The caller re-validates each candidate for overlap AND placement
+ * legality (free space outside, inside its own region for inside placements) before
+ * accepting it. Shared with the globe's per-frame de-collision in `Markers3D.tsx`.
+ */
+export function labelCollisionOffsets(
+  leaderDx: number,
+  leaderDy: number,
+  widthPx: number,
+  heightPx: number,
+): Array<readonly [number, number]> {
+  const offsets: Array<readonly [number, number]> = [];
+  const seen = new Set<string>();
+  const push = (x: number, y: number) => {
+    const key = `${x.toFixed(3)},${y.toFixed(3)}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      offsets.push([x, y]);
+    }
+  };
+  // One label row plus air: the smallest step that can clear a same-height neighbour.
+  const step = Math.max(heightPx + LABEL_COLLISION_GAP_PX, (widthPx + heightPx) / 4, 8);
+  const len = Math.hypot(leaderDx, leaderDy);
+  if (len > 1e-6) {
+    const ax = leaderDx / len;
+    const ay = leaderDy / len;
+    const px = -ay;
+    const py = ax;
+    for (let ring = 1; ring <= 4; ring++) {
+      const d = ring * step;
+      // Beside the callout: perpendicular to the leader, alternating sides.
+      push(px * d, py * d);
+      push(-px * d, -py * d);
+      // Along the leader: further out, then back toward the region.
+      push(ax * d, ay * d);
+      push(-ax * d * 0.6, -ay * d * 0.6);
+      // Diagonals between the two.
+      push((px + ax) * d * 0.7, (py + ay) * d * 0.7);
+      push((-px - ax) * d * 0.7, (-py - ay) * d * 0.7);
+      push((px - ax) * d * 0.7, (py - ay) * d * 0.7);
+      push((-px + ax) * d * 0.7, (-py + ay) * d * 0.7);
+    }
+  }
+  // Fallback spiral (the only option for inside labels): 8 directions at widening
+  // radii, so a crowded spot still finds the nearest clear position.
+  for (const radius of [1, 1.75, 2.75, 4]) {
+    for (const [cx, cy] of [
+      [1, 0],
+      [0, 1],
+      [-1, 0],
+      [0, -1],
+      [0.7071, 0.7071],
+      [-0.7071, 0.7071],
+      [0.7071, -0.7071],
+      [-0.7071, -0.7071],
+    ] as const) {
+      push(cx * step * radius, cy * step * radius);
+    }
+  }
+  return offsets;
+}
+
+function wrapDeg(lon: number): number {
+  return ((((lon + 180) % 360) + 360) % 360) - 180;
+}
+
 /**
  * Evaluates every domain at zoom `k` and returns the de-collided label items. Async and
  * chunked: each domain is one `placeDomainLabels` call (~2–15 ms with the planar `isFree`),
@@ -173,26 +266,133 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     if ((i + 1) % YIELD_EVERY === 0) await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
-  // Label-vs-label de-collision (AESTHETICS §2: the lower-priority one yields): larger
-  // regions keep their names; ties keep input order. Rects use the placement's own px size.
+  // px per degree (at the 1× projection) around a point, by finite difference — the
+  // same local-scale trick labels.ts `pxPerDegAt` uses, for turning screen-px
+  // de-collision offsets back into lon/lat.
+  const scaleAt = (lon: number, lat: number): { lon: number; lat: number } | null => {
+    const p0 = project1x(lon, lat);
+    if (p0 === null) return null;
+    const d = 0.25;
+    const px = project1x(lon + d, Math.max(-90, Math.min(90, lat)));
+    const py = project1x(lon, Math.min(90, lat + d));
+    if (px === null || py === null) return null;
+    const sx = Math.abs(px[0] - p0[0]) / d;
+    const sy = Math.abs(py[1] - p0[1]) / d;
+    return {
+      lon: sx > 1e-9 ? sx : sy > 1e-9 ? sy : 1,
+      lat: sy > 1e-9 ? sy : sx > 1e-9 ? sx : 1,
+    };
+  };
+
+  /**
+   * Re-validates a relocated centre the way `placeDomainLabels` validated the original:
+   * outside callouts keep their whole rect on free space (water/unclaimed), inside
+   * labels keep theirs inside their own region and on their seam side.
+   */
+  const relocatedValid = (candidate: Candidate, center: LabelPoint): boolean => {
+    const { entry, placement } = candidate;
+    const scale = scaleAt(center.lon, center.lat);
+    if (scale === null) return false;
+    const hwDeg = (placement.widthPx / 2 + LABEL_RELOCATE_PAD_PX) / (k * scale.lon);
+    const hhDeg = (placement.heightPx / 2 + LABEL_RELOCATE_PAD_PX) / (k * scale.lat);
+    if (placement.inside) {
+      const feature = entry.prepared.feature;
+      const sign = placement.center.lon > 0 ? 1 : placement.center.lon < 0 ? -1 : 0;
+      const side =
+        entry.prepared.sides.find((s) => s.sign === sign) ??
+        entry.prepared.sides.find((s) => s.sign === 0) ??
+        entry.prepared.sides[0];
+      for (const fx of RELOCATE_INSIDE_FRACS) {
+        for (const fy of RELOCATE_INSIDE_FRACS) {
+          const lon = center.lon + fx * hwDeg;
+          const lat = center.lat + fy * hhDeg;
+          if (side !== undefined && side.sign !== 0) {
+            const s = wrapDeg(lon) > 0 ? 1 : wrapDeg(lon) < 0 ? -1 : 0;
+            if (s !== side.sign) return false;
+          }
+          if (!geoContains(feature, [lon, lat])) return false;
+        }
+      }
+      return true;
+    }
+    for (const fx of RELOCATE_OUTSIDE_FRACS) {
+      for (const fy of RELOCATE_OUTSIDE_FRACS) {
+        if (!fastFree(center.lon + fx * hwDeg, center.lat + fy * hhDeg)) return false;
+      }
+    }
+    return true;
+  };
+
+  /** Screen-px offset (at compute `k`) → a new label centre in lon/lat, or null when the
+   *  offset would cross the ±180 seam or leave the world. */
+  const moveCenter = (
+    candidate: Candidate,
+    ox: number,
+    oy: number,
+  ): { cx: number; cy: number; center: LabelPoint } | null => {
+    const { placement } = candidate;
+    const scale = scaleAt(placement.center.lon, placement.center.lat);
+    if (scale === null) return null;
+    const lon = wrapDeg(placement.center.lon + ox / (k * scale.lon));
+    const lat = placement.center.lat - oy / (k * scale.lat);
+    if (lat < -90 || lat > 90) return null;
+    // A wrapped longitude means the offset crossed the seam: the label would jump to
+    // the map's opposite edge, so reject it (seam-side labels stay on their side).
+    if (Math.abs(lon - placement.center.lon) > 180) return null;
+    const p = project1x(lon, lat);
+    if (p === null) return null;
+    return { cx: p[0] * k, cy: p[1] * k, center: { lon, lat } };
+  };
+
+  // Label-vs-label de-collision (AESTHETICS §2, F-36): larger regions pick first; a
+  // colliding label is REPOSITIONED beside the placed ones — callouts fan out
+  // perpendicular to their leader, inside labels take the fallback spiral — and is
+  // dropped only when no offset both clears every placed rect and stays legal. Two
+  // labels therefore never render on top of each other, and neither silently wins.
   candidates.sort((a, b) => b.entry.area - a.entry.area);
-  const accepted: Candidate[] = [];
+  const occupied: LabelRect[] = [];
+  const accepted: { entry: PreparedLabelDomain; placement: LabelPlacement; center: LabelPoint }[] = [];
   for (const candidate of candidates) {
     const { placement } = candidate;
-    const overlaps = accepted.some((other) => {
-      const o = other.placement;
-      return (
-        Math.abs(candidate.cx - other.cx) < (placement.widthPx + o.widthPx) / 2 + LABEL_COLLISION_GAP_PX &&
-        Math.abs(candidate.cy - other.cy) < (placement.heightPx + o.heightPx) / 2 + LABEL_COLLISION_GAP_PX
-      );
-    });
-    if (!overlaps) accepted.push(candidate);
+    const rect: LabelRect = {
+      cx: candidate.cx,
+      cy: candidate.cy,
+      w: placement.widthPx,
+      h: placement.heightPx,
+    };
+    if (!occupied.some((other) => rectsOverlap(other, rect))) {
+      occupied.push(rect);
+      accepted.push({ entry: candidate.entry, placement, center: placement.center });
+      continue;
+    }
+    // Collides: fan out beside the placed labels. The leader direction in screen px
+    // at `k` orders the offsets — perpendicular to the callout's leader first.
+    let ldx = 0;
+    let ldy = 0;
+    if (placement.leaderTo !== null) {
+      const a = project(placement.center.lon, placement.center.lat);
+      const b = project(placement.leaderTo.lon, placement.leaderTo.lat);
+      ldx = b.x - a.x;
+      ldy = b.y - a.y;
+    }
+    for (const [ox, oy] of labelCollisionOffsets(ldx, ldy, placement.widthPx, placement.heightPx)) {
+      const moved = moveCenter(candidate, ox, oy);
+      if (moved === null) continue;
+      const movedRect: LabelRect = { cx: moved.cx, cy: moved.cy, w: rect.w, h: rect.h };
+      if (occupied.some((other) => rectsOverlap(other, movedRect))) continue;
+      if (!relocatedValid(candidate, moved.center)) continue;
+      occupied.push(movedRect);
+      accepted.push({ entry: candidate.entry, placement, center: moved.center });
+      break;
+    }
+    // No legal non-overlapping spot at this zoom: the label is gated out — the same
+    // consistent rule for every label, never an arbitrary winner-takes-all.
   }
 
   const items: RegionLabelItem[] = [];
-  for (const [index, candidate] of accepted.entries()) {
-    const { entry, placement } = candidate;
-    const c = project1x(placement.center.lon, placement.center.lat);
+  for (const [index, acceptedItem] of accepted.entries()) {
+    const { entry, placement, center } = acceptedItem;
+    const c = project1x(center.lon, center.lat);
     if (c === null) continue;
     let lx: number | null = null;
     let ly: number | null = null;

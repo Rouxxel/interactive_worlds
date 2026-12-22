@@ -6,7 +6,7 @@ import type { Camera } from "three";
 import type { Feature, Position } from "geojson";
 import { usePlanetData } from "../../App.tsx";
 import type { Domain, PlanetData } from "../../data/schema.ts";
-import { lonLatToVec3 } from "../../geo/coords.ts";
+import { lonLatToVec3, vec3ToLonLat } from "../../geo/coords.ts";
 import type { Vec3 } from "../../geo/coords.ts";
 import { placeDomainLabels, prepareDomain } from "../../geo/labels.ts";
 import type { LabelPoint, PreparedDomain } from "../../geo/labels.ts";
@@ -18,6 +18,7 @@ import {
   CALLOUT_UNDERLINE_WIDTH,
   CALLOUT_UNDERLINE_Y_EM,
   LABEL_FONT_BASE_PX,
+  labelCollisionOffsets,
   labelSizePx,
 } from "../map/RegionLabels.tsx";
 import type { PreparedLabelDomain } from "../map/RegionLabels.tsx";
@@ -540,15 +541,21 @@ function hideLabelLeader(parts: LabelParts): void {
  * current camera distance the fixed-px label covers `hwDeg`/`hhDeg` degrees, and all
  * nine rect samples must stay off regions and walls (the F-31 `rectFree` rule).
  */
-function outsideStillFree(item: GlobeLabelItem, isFree: (lon: number, lat: number) => boolean, pxPerRad: number, g: number): boolean {
+function outsideStillFree(
+  item: GlobeLabelItem,
+  center: LabelPoint,
+  isFree: (lon: number, lat: number) => boolean,
+  pxPerRad: number,
+  g: number,
+): boolean {
   const pxPerDegLat = pxPerRad * DEG * g;
-  const pxPerDegLon = pxPerDegLat * item.cosLat;
+  const pxPerDegLon = pxPerDegLat * Math.cos(center.lat * DEG);
   if (pxPerDegLon < 1e-9 || pxPerDegLat < 1e-9) return false;
   const hwDeg = (item.widthPx / 2 + LABEL_PAD_PX) / pxPerDegLon;
   const hhDeg = (item.heightPx / 2 + LABEL_PAD_PX) / pxPerDegLat;
   for (const fx of [-1, 0, 1]) {
     for (const fy of [-1, 0, 1]) {
-      if (!isFree(item.center.lon + fx * hwDeg, item.center.lat + fy * hhDeg)) return false;
+      if (!isFree(center.lon + fx * hwDeg, center.lat + fy * hhDeg)) return false;
     }
   }
   return true;
@@ -567,7 +574,7 @@ function projectLabelAnchor(
   focalPx: number,
   labels: GlobeLabels,
   selectedId: string | null,
-): { x: number; y: number } | null {
+): { x: number; y: number; pxPerRad: number; g: number } | null {
   if (selectedId === item.id) return null;
   const a = item.anchor;
   if (!isFacingCamera(a, camera.position)) return null;
@@ -593,10 +600,53 @@ function projectLabelAnchor(
     // back the same px label covers more degrees, so require the region to still
     // clear the label with a margin (rotation never changes this — `g` does).
     if (appW < item.widthPx * INSIDE_FIT || appH < item.heightPx * INSIDE_FIT) return null;
-  } else if (!outsideStillFree(item, labels.isFree, pxPerRad, g)) {
+  } else if (!outsideStillFree(item, item.center, labels.isFree, pxPerRad, g)) {
     return null;
   }
-  return { x, y };
+  return { x, y, pxPerRad, g };
+}
+
+/** Screen position of the leader's region-edge anchor, or `null` when it must not draw. */
+function leaderScreenPoint(
+  item: GlobeLabelItem,
+  camera: Camera,
+  size: { width: number; height: number },
+): { x: number; y: number } | null {
+  const leader = item.leaderAnchor;
+  if (leader === null || !isFacingCamera(leader, camera.position)) return null;
+  labelScratch.set(leader.x, leader.y, leader.z).project(camera);
+  if (Math.abs(labelScratch.x) > 1 || Math.abs(labelScratch.y) > 1) return null;
+  return { x: ((labelScratch.x + 1) / 2) * size.width, y: ((1 - labelScratch.y) / 2) * size.height };
+}
+
+/**
+ * Approximate lon/lat under a screen-space offset from a label's anchor (F-36): the
+ * local scale is `pxPerRad·g` px per radian of surface motion — the same
+ * foreshortening the gates use — applied along the camera's right/up axes. Only used
+ * to re-validate a de-collision offset against the free-space grid; the rendered
+ * position stays the exact screen point.
+ */
+function offsetCenter(
+  item: GlobeLabelItem,
+  offset: { x: number; y: number },
+  camera: Camera,
+  pxPerRad: number,
+  g: number,
+): LabelPoint | null {
+  if (pxPerRad * g < 1e-9) return null;
+  const e = camera.matrixWorld.elements;
+  // Screen y grows downward while the camera's up axis points up on screen.
+  const s = 1 / (pxPerRad * g);
+  const ox = offset.x * s;
+  const oy = -offset.y * s;
+  labelScratch.set(
+    item.anchor.x + e[0] * ox + e[4] * oy,
+    item.anchor.y + e[1] * ox + e[5] * oy,
+    item.anchor.z + e[2] * ox + e[6] * oy,
+  );
+  if (labelScratch.lengthSq() < 1e-12) return null;
+  labelScratch.normalize();
+  return vec3ToLonLat(labelScratch);
 }
 
 /** Draws (or hides) the leader, underline and edge dot for an accepted label, in label-local px. */
@@ -608,18 +658,9 @@ function placeLabelLeader(
   size: { width: number; height: number },
 ): void {
   const { halo, line, underline, dot } = parts;
-  const leader = item.leaderAnchor;
-  let lx = Number.NaN;
-  let ly = Number.NaN;
-  if (halo !== null && line !== null && dot !== null && leader !== null && isFacingCamera(leader, camera.position)) {
-    labelScratch.set(leader.x, leader.y, leader.z).project(camera);
-    if (Math.abs(labelScratch.x) <= 1 && Math.abs(labelScratch.y) <= 1) {
-      lx = ((labelScratch.x + 1) / 2) * size.width;
-      ly = ((1 - labelScratch.y) / 2) * size.height;
-    }
-  }
-  const dx = lx - center.x;
-  const dy = ly - center.y;
+  const leader = leaderScreenPoint(item, camera, size);
+  const dx = leader === null ? Number.NaN : leader.x - center.x;
+  const dy = leader === null ? Number.NaN : leader.y - center.y;
   const length = Math.hypot(dx, dy);
   if (halo === null || line === null || dot === null || !Number.isFinite(length) || length < 1) {
     hideLabelLeader(parts);
@@ -675,21 +716,50 @@ export function projectGlobeLabels(
     const point = projectLabelAnchor(item, camera, size, focalPx, labels, selectedId);
     const w = item.widthPx;
     const h = item.heightPx;
-    const overlaps =
-      point !== null &&
+    const overlaps = (x: number, y: number) =>
       acceptedLabels.some(
         (other) =>
-          Math.abs(point.x - other.x) < (w + other.w) / 2 + LABEL_GAP_PX &&
-          Math.abs(point.y - other.y) < (h + other.h) / 2 + LABEL_GAP_PX,
+          Math.abs(x - other.x) < (w + other.w) / 2 + LABEL_GAP_PX &&
+          Math.abs(y - other.y) < (h + other.h) / 2 + LABEL_GAP_PX,
       );
-    if (point === null || overlaps) {
+    let placed: { x: number; y: number } | null = null;
+    if (point !== null) {
+      if (!overlaps(point.x, point.y)) {
+        placed = point;
+      } else {
+        // F-36: a colliding label slides BESIDE the placed ones (perpendicular to its
+        // leader first — the callout fans out while the leader re-aims at the same
+        // region-edge anchor) instead of being dropped. Every offset must clear the
+        // placed rects AND stay legal: inside labels keep their centre on occupied
+        // ground, outside callouts keep their rect on free space. Only when no offset
+        // qualifies is the label gated out — the same rule the map's
+        // `computeRegionLabels` applies, never winner-takes-all.
+        const leader = leaderScreenPoint(item, camera, size);
+        const ldx = leader === null ? 0 : leader.x - point.x;
+        const ldy = leader === null ? 0 : leader.y - point.y;
+        for (const [ox, oy] of labelCollisionOffsets(ldx, ldy, w, h)) {
+          const cx = point.x + ox;
+          const cy = point.y + oy;
+          if (overlaps(cx, cy)) continue;
+          const center = offsetCenter(item, { x: ox, y: oy }, camera, point.pxPerRad, point.g);
+          if (center === null) continue;
+          const valid = item.inside
+            ? !labels.isFree(center.lon, center.lat)
+            : outsideStillFree(item, center, labels.isFree, point.pxPerRad, point.g);
+          if (!valid) continue;
+          placed = { x: cx, y: cy };
+          break;
+        }
+      }
+    }
+    if (placed === null) {
       placeMarker(parts.element, null);
       hideLabelLeader(parts);
       continue;
     }
-    acceptedLabels.push({ x: point.x, y: point.y, w, h });
-    placeMarker(parts.element, point);
-    placeLabelLeader(parts, item, point, camera, size);
+    acceptedLabels.push({ x: placed.x, y: placed.y, w, h });
+    placeMarker(parts.element, placed);
+    placeLabelLeader(parts, item, placed, camera, size);
   }
 }
 
