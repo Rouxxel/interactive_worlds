@@ -556,6 +556,14 @@ describe("computeGlobeLabels", () => {
     }
   }, 60000);
 
+  it("never places a label for The Shield — walls carry no name on the globe (F-40)", async () => {
+    const result = await computeGlobeLabels(REAL_PLANET, 800);
+    expect(result.items.some((item) => item.id === "the-shield")).toBe(false);
+    expect(result.items.some((item) => item.name === "The Shield")).toBe(false);
+    // Region labels are unaffected: the pack's regions still place names.
+    expect(result.items.some((item) => item.id === "doomgard")).toBe(true);
+  }, 30000);
+
   it("emits at most one placement per domain — seam sides collapse on the globe (F-38)", async () => {
     const result = await computeGlobeLabels(REAL_PLANET, 800);
     const countById = new Map<string, number>();

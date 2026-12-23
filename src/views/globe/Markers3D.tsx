@@ -431,6 +431,10 @@ export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: num
   for (const domain of data.domains) {
     const feature = featureById.get(domain.id);
     if (feature === undefined) continue;
+    // F-40: wall-kind domains (The Shield — the only wall in the pack) are barriers,
+    // not named regions: no interior label and no outside callout on the globe either.
+    // They stay fully pickable; the inspector and the selected accent plate carry the name.
+    if (feature.properties?.kind === "wall") continue;
     const prepared = prepareDomain(feature, { lon: domain.center.lon, lat: domain.center.lat });
     centerSign.set(domain.id, domain.center.lon > 0 ? 1 : domain.center.lon < 0 ? -1 : 0);
     // Larger regions win label-vs-label de-collision; sum each seam side's degree span.
