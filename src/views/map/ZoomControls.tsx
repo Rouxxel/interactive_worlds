@@ -1,36 +1,17 @@
 // Zoom in/out buttons at the bottom-right of the 2D map (F-07, AESTHETICS.md §5, §6, §8).
-import { useSyncExternalStore } from "react";
-import { DRAWER_QUERY } from "../../ui/Inspector.tsx";
+// The floating placement (corner / beside the drawer / above the sheet) is shared with the
+// compass rose and lives in `src/ui/CompassRose.tsx`.
+import { FLOATING_PLACEMENT_CLASS, useCompassRosePlacement } from "../../ui/CompassRose.tsx";
+import type { CompassRosePlacement } from "../../ui/CompassRose.tsx";
 
-/** Where the controls sit: the bottom-right corner, left of the open drawer, or above the open sheet. */
-export type ZoomControlsPlacement = "corner" | "beside-drawer" | "above-sheet";
+export type ZoomControlsPlacement = CompassRosePlacement;
 
-/**
- * Position classes per placement: 16 px from the edges, plus the 400 px drawer (≥ 768 px) or the
- * collapsed 60 % sheet (below) when the inspector is open. An expanded (90 %) sheet may cover them.
- */
-const PLACEMENT_CLASS: Record<ZoomControlsPlacement, string> = {
-  corner: "right-space-4 bottom-space-4",
-  "beside-drawer": "right-[calc(400px+var(--spacing-space-4))] bottom-space-4",
-  "above-sheet": "right-space-4 bottom-[calc(60dvh+var(--spacing-space-4))]",
-};
-
-function subscribeDrawerQuery(onChange: () => void): () => void {
-  if (typeof window.matchMedia !== "function") return () => {};
-  const list = window.matchMedia(DRAWER_QUERY);
-  list.addEventListener("change", onChange);
-  return () => list.removeEventListener("change", onChange);
-}
-
-/** jsdom lacks matchMedia: the inspector is then a sheet, as in `Inspector.tsx`. */
-const isDrawerWidth = () => typeof window.matchMedia === "function" && window.matchMedia(DRAWER_QUERY).matches;
-
-/** The controls' placement for an open or closed inspector at the current width. */
+/** Kept for callers of the old name; same hook the compass rose uses. */
 export function useZoomControlsPlacement(inspectorOpen: boolean): ZoomControlsPlacement {
-  const isDrawer = useSyncExternalStore(subscribeDrawerQuery, isDrawerWidth, isDrawerWidth);
-  if (!inspectorOpen) return "corner";
-  return isDrawer ? "beside-drawer" : "above-sheet";
+  return useCompassRosePlacement(inspectorOpen);
 }
+
+const PLACEMENT_CLASS = FLOATING_PLACEMENT_CLASS;
 
 /** Lucide-style "plus" / "minus": 16 px, 1.5 px stroke (AESTHETICS §5). */
 function ZoomIcon({ plus }: { plus: boolean }) {

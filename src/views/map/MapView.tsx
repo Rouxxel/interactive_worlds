@@ -8,6 +8,7 @@ import { prepareDomain } from "../../geo/labels.ts";
 import type { PreparedDomain } from "../../geo/labels.ts";
 import { appStore, useAppState } from "../../state/store.ts";
 import type { AppState, AppStore } from "../../state/store.ts";
+import CompassRose from "../../ui/CompassRose.tsx";
 import { useSelectionPulse } from "../../ui/selectionPulse.ts";
 import { LIST_OPEN_QUERY } from "../../ui/DomainList.tsx";
 import { DRAWER_QUERY, SHEET_COLLAPSED } from "../../ui/Inspector.tsx";
@@ -413,7 +414,9 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
         </div>
         <Tooltip label={label} position={pointer} />
       </div>
-      {/* A sibling of the zoom target, so its presses never pan, zoom or deselect the map. */}
+      {/* Siblings of the zoom target, so their presses never pan, zoom or deselect the map.
+          The compass rose is static: the projection is north-up and the map never rotates (F-47). */}
+      <CompassRose inspectorOpen={selectedId !== null && data.byId.has(selectedId)} aboveZoomControls />
       <ZoomControls
         inspectorOpen={selectedId !== null && data.byId.has(selectedId)}
         canZoomIn={!atMaxZoom}

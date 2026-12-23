@@ -101,6 +101,7 @@ A static single-page app. One world data pack per world (today only `public/data
 â”‚       â”œâ”€â”€ DomainList.tsx
 â”‚       â”œâ”€â”€ Inspector.tsx          # drawer >= 768px, bottom sheet < 768px
 â”‚       â”œâ”€â”€ Tooltip.tsx
+â”‚       â”œâ”€â”€ CompassRose.tsx       # 8-point floating compass rose + shared floating placement hook (F-47); globe ring counter-rotates via an in-canvas projector
 â”‚       â”œâ”€â”€ LoadingState.tsx / ErrorState.tsx
 â”‚       â”œâ”€â”€ Header.test.tsx / ViewToggle.test.tsx / Inspector.test.tsx
 â”‚       â”œâ”€â”€ LoadingState.test.tsx / ErrorState.test.tsx
