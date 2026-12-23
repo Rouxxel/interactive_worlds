@@ -539,6 +539,18 @@ describe("computeGlobeLabels", () => {
     expect(result.items.some((item) => item.lines !== undefined || (item.rotationDeg ?? 0) !== 0)).toBe(true);
   }, 30000);
 
+  it("emits at most one placement per domain — seam sides collapse on the globe (F-38)", async () => {
+    const result = await computeGlobeLabels(REAL_PLANET, 800);
+    const countById = new Map<string, number>();
+    for (const item of result.items) countById.set(item.id, (countById.get(item.id) ?? 0) + 1);
+    const dupes = [...countById.entries()].filter(([, n]) => n > 1);
+    expect(dupes).toEqual([]);
+    // The reported seam domains each keep exactly one name.
+    for (const id of ["domain-of-apocalypse", "limbo", "greenland"]) {
+      expect(countById.get(id) ?? 0).toBe(1);
+    }
+  }, 30000);
+
   it("agrees with pickDomain-based isFree on the vast majority of samples", async () => {
     const { pickDomain } = await import("../../geo/pick.ts");
     const result = await computeGlobeLabels(REAL_PLANET, 800);

@@ -424,10 +424,15 @@ export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: num
     featureById.set(String(feature.id), feature);
   }
   const entries: PreparedLabelDomain[] = [];
+  // Sign of each domain's declared centre longitude: on the globe a seam-crossing
+  // domain is ONE contiguous region, so its ±180 side split (a flat-map artifact)
+  // must collapse back to a single placement — F-38.
+  const centerSign = new Map<string, -1 | 0 | 1>();
   for (const domain of data.domains) {
     const feature = featureById.get(domain.id);
     if (feature === undefined) continue;
     const prepared = prepareDomain(feature, { lon: domain.center.lon, lat: domain.center.lat });
+    centerSign.set(domain.id, domain.center.lon > 0 ? 1 : domain.center.lon < 0 ? -1 : 0);
     // Larger regions win label-vs-label de-collision; sum each seam side's degree span.
     const area = prepared.sides.reduce(
       (sum, side) => sum + (side.bounds.maxLon - side.bounds.minLon) * (side.bounds.maxLat - side.bounds.minLat),
@@ -463,7 +468,21 @@ export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: num
       text: entry.name,
       allowRotated: true,
     });
-    for (const [index, placement] of placements.entries()) {
+    // F-38: `placeDomainLabels` returns one placement per ±180 seam side — correct
+    // for the flat map, where the two sides are separate screen blobs. On the globe
+    // both sides are simultaneously visible and project into the same territory, so
+    // keep exactly one: prefer the side the domain's declared centre sits on, then
+    // an inside placement over a callout.
+    let kept = placements;
+    if (placements.length > 1) {
+      const sign = centerSign.get(entry.id) ?? 0;
+      const onCenterSide = placements.filter(
+        (p) => sideForPlacement(entry.prepared, p.center)?.sign === sign,
+      );
+      const pool = onCenterSide.length > 0 ? onCenterSide : placements;
+      kept = [pool.find((p) => p.inside) ?? pool[0]];
+    }
+    for (const [index, placement] of kept.entries()) {
       const side = sideForPlacement(entry.prepared, placement.center);
       const spanLon = side === undefined ? 0 : side.bounds.maxLon - side.bounds.minLon;
       const spanLat = side === undefined ? 0 : side.bounds.maxLat - side.bounds.minLat;
