@@ -17,6 +17,14 @@
 // size is under `DEFAULT_MIN_REGION_PX` (the value `placeDomainLabels` reports per
 // placement as `regionPx`).
 //
+// F-48 (user report #173): a non-whitelisted domain that fits nowhere inside at the
+// 1× reference used to produce NO item at all — and since layouts are fixed, its
+// name stayed invisible at EVERY zoom even though zooming in gives the region room.
+// Such domains now retry the font ladder at higher reference zooms
+// (`LABEL_INSIDE_REF_ZOOMS`); a placement found at reference zoom `z` is tagged
+// `minZoom: z` and only appears once `t.k >= z` — exactly the scale its inside-fit
+// was validated at, so the name always renders inside its borders.
+//
 // Performance note: `placeDomainLabels` asks `isFree(lon, lat)` for every candidate sample.
 // Backing that with `pickDomain` costs ~0.7 ms per call (spherical `geoContains` over every
 // feature) and ~8 s per full evaluation at 1×. The map already renders each region as a
@@ -46,6 +54,15 @@ export const LABEL_FONT_LADDER: readonly number[] = Array.from(
   { length: LABEL_FONT_BASE_PX - LABEL_FONT_MIN_PX + 1 },
   (_, i) => LABEL_FONT_BASE_PX - i,
 );
+/**
+ * F-48: reference zooms retried for a non-whitelisted domain that fits nowhere
+ * inside at the 1× whole-map reference. A placement validated at reference zoom `z`
+ * is scale-exact: at display zoom `t.k = z` the region projects exactly as it did
+ * during the fit check, so gating the item on `t.k >= z` guarantees the name stays
+ * inside its borders whenever it is visible. Smallest first — the earliest zoom
+ * that has room wins.
+ */
+const LABEL_INSIDE_REF_ZOOMS: readonly number[] = [1, 2, 4, 8];
 /**
  * F-43 callout whitelist (PRD "Labels"): the only domains whose name may sit OUTSIDE
  * its borders on an arrow callout — regions that truly lack interior room. Every other
@@ -118,6 +135,11 @@ export interface RegionLabelItem {
   /** F-43 zoom gate: the gated side's smallest projected size in px at 1× — the
    *  label shows once `zoom × regionPx` reaches `DEFAULT_MIN_REGION_PX`. */
   regionPx: number;
+  /** F-48: the reference zoom this item's inside-fit was validated at (1 for every
+   *  normal placement; absent = 1). The label additionally stays hidden until
+   *  `t.k >= minZoom`, so a deferred small-region name only appears once there is
+   *  room inside. */
+  minZoom?: number;
   /** Wrapped layout (F-37): the name split into centred lines; render instead of `name`. */
   lines?: string[];
   /** Tilted layout (F-37): screen-space rotation around the label centre, degrees. */
@@ -204,6 +226,8 @@ interface Candidate {
   placement: LabelPlacement;
   /** F-43: the fixed font size this placement was computed at (screen px). */
   fontPx: number;
+  /** F-48: the reference zoom the inside-fit was validated at (1 = the 1× map). */
+  refZoom: number;
   /** Screen-space rect centre at the compute `k` (translate-invariant, so overlap is exact). */
   cx: number;
   cy: number;
@@ -216,12 +240,19 @@ interface LabelRect {
   cy: number;
   ex: number;
   ey: number;
+  /** F-48: the zoom this label first becomes visible at (its `minZoom`; 1 = the
+   *  normal always-on labels). Two labels only share the screen once BOTH show —
+   *  at `t.k >= max(z)`, where their 1×-px centre distance is magnified `z`× while
+   *  their fixed screen-px sizes are not, so the required 1× separation shrinks
+   *  by the same factor. */
+  z: number;
 }
 
 function rectsOverlap(a: LabelRect, b: LabelRect): boolean {
+  const z = Math.max(a.z, b.z);
   return (
-    Math.abs(a.cx - b.cx) < a.ex + b.ex + LABEL_COLLISION_GAP_PX &&
-    Math.abs(a.cy - b.cy) < a.ey + b.ey + LABEL_COLLISION_GAP_PX
+    Math.abs(a.cx - b.cx) * z < a.ex + b.ex + LABEL_COLLISION_GAP_PX &&
+    Math.abs(a.cy - b.cy) * z < a.ey + b.ey + LABEL_COLLISION_GAP_PX
   );
 }
 
@@ -507,6 +538,21 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     return p === null ? false : !pointInAny(unclRings, p);
   };
   const viewport = { project, isFree: fastFree, isWater: fastWater };
+  /** F-48: the same viewport evaluated as if the map were at reference zoom `z` —
+   *  projected px scaled by `z`, so a region occupies `z`× the screen space it has
+   *  at 1× while label sizes stay fixed screen px (exactly the geometry the user
+   *  sees at `t.k = z`). `isFree`/`isWater` are scale-free lon/lat predicates. */
+  const viewportAt = (z: number) =>
+    z === 1
+      ? viewport
+      : {
+          project: (lon: number, lat: number) => {
+            const p = project1x(lon, lat);
+            return p === null ? { x: 0, y: 0 } : { x: p[0] * z, y: p[1] * z };
+          },
+          isFree: fastFree,
+          isWater: fastWater,
+        };
 
   const candidates: Candidate[] = [];
   for (let i = 0; i < entries.length; i++) {
@@ -528,29 +574,38 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
       const placements = placeDomainLabels(entry.prepared, size, viewport, options);
       for (const placement of placements) {
         const c = project(placement.center.lon, placement.center.lat);
-        candidates.push({ entry, placement, fontPx: LABEL_FONT_BASE_PX, cx: c.x, cy: c.y });
+        candidates.push({ entry, placement, fontPx: LABEL_FONT_BASE_PX, refZoom: 1, cx: c.x, cy: c.y });
       }
     } else {
       // Every other domain MUST render inside (F-43): walk the font ladder
       // largest-first and keep the first size that yields a placement per seam
       // side, so a side that only fits shrunk still gets its name while roomier
       // sides keep the bigger font. `insideOnly` forbids the outside fallback.
-      const bySide = new Map<number, { placement: LabelPlacement; fontPx: number }>();
-      for (const fontPx of LABEL_FONT_LADDER) {
+      // F-48: a side that fits at NO font at the 1× reference retries the ladder
+      // at higher reference zooms — the region is `z`× bigger there relative to
+      // the fixed-size label, exactly as it will be when the user zooms to `z`.
+      // The item carries `minZoom = z` so it only appears once that room exists;
+      // a side already placed at a smaller zoom keeps it (earliest visibility).
+      const bySide = new Map<number, { placement: LabelPlacement; fontPx: number; refZoom: number }>();
+      for (const refZoom of LABEL_INSIDE_REF_ZOOMS) {
         if (bySide.size >= entry.prepared.sides.length) break;
-        const size = labelSizePx(entry.name, fontPx);
-        const placements = placeDomainLabels(entry.prepared, size, viewport, {
-          ...options,
-          insideOnly: true,
-        });
-        for (const placement of placements) {
-          const sideKey = sideKeyOf(placement);
-          if (!bySide.has(sideKey)) bySide.set(sideKey, { placement, fontPx });
+        const zViewport = viewportAt(refZoom);
+        for (const fontPx of LABEL_FONT_LADDER) {
+          if (bySide.size >= entry.prepared.sides.length) break;
+          const size = labelSizePx(entry.name, fontPx);
+          const placements = placeDomainLabels(entry.prepared, size, zViewport, {
+            ...options,
+            insideOnly: true,
+          });
+          for (const placement of placements) {
+            const sideKey = sideKeyOf(placement);
+            if (!bySide.has(sideKey)) bySide.set(sideKey, { placement, fontPx, refZoom });
+          }
         }
       }
-      for (const { placement, fontPx } of bySide.values()) {
+      for (const { placement, fontPx, refZoom } of bySide.values()) {
         const c = project(placement.center.lon, placement.center.lat);
-        candidates.push({ entry, placement, fontPx, cx: c.x, cy: c.y });
+        candidates.push({ entry, placement, fontPx, refZoom, cx: c.x, cy: c.y });
       }
     }
     if (input.cancelled?.() === true) return [];
@@ -581,9 +636,14 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
    * labels keep theirs inside their own region and on their seam side.
    */
   const relocatedValid = (candidate: Candidate, center: LabelPoint): boolean => {
-    const { entry, placement } = candidate;
+    const { entry, placement, refZoom } = candidate;
     const scale = scaleAt(center.lon, center.lat);
     if (scale === null) return false;
+    // F-48: the label's degree footprint is measured at the item's minimum visible
+    // zoom (`refZoom`), not the 1× map — a deferred small-region label is smaller
+    // in degrees there, exactly as `placeDomainLabels` validated it at that
+    // reference. `refZoom = 1` reduces to the original 1× check.
+    const degScale = { lon: refZoom * scale.lon, lat: refZoom * scale.lat };
     if (placement.inside) {
       const feature = entry.prepared.feature;
       const sign = placement.center.lon > 0 ? 1 : placement.center.lon < 0 ? -1 : 0;
@@ -605,8 +665,8 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
           const py = fy * hhPx;
           const rx = px * cos - py * sin;
           const ry = px * sin + py * cos;
-          const lon = center.lon + rx / (k * scale.lon);
-          const lat = center.lat - ry / (k * scale.lat);
+          const lon = center.lon + rx / degScale.lon;
+          const lat = center.lat - ry / degScale.lat;
           if (side !== undefined && side.sign !== 0) {
             const s = wrapDeg(lon) > 0 ? 1 : wrapDeg(lon) < 0 ? -1 : 0;
             if (s !== side.sign) return false;
@@ -616,8 +676,8 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
       }
       return true;
     }
-    const hwDeg = (placement.widthPx / 2 + LABEL_RELOCATE_PAD_PX) / (k * scale.lon);
-    const hhDeg = (placement.heightPx / 2 + LABEL_RELOCATE_PAD_PX) / (k * scale.lat);
+    const hwDeg = (placement.widthPx / 2 + LABEL_RELOCATE_PAD_PX) / degScale.lon;
+    const hhDeg = (placement.heightPx / 2 + LABEL_RELOCATE_PAD_PX) / degScale.lat;
     for (const fx of RELOCATE_OUTSIDE_FRACS) {
       for (const fy of RELOCATE_OUTSIDE_FRACS) {
         if (!fastFree(center.lon + fx * hwDeg, center.lat + fy * hhDeg)) return false;
@@ -660,6 +720,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     entry: PreparedLabelDomain;
     placement: LabelPlacement;
     fontPx: number;
+    refZoom: number;
     center: LabelPoint;
   }[] = [];
   // F-43: callout metrics scale with each label's own fixed font (a cache — the
@@ -674,10 +735,10 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     return pads;
   };
   for (const candidate of candidates) {
-    const { placement, fontPx } = candidate;
+    const { placement, fontPx, refZoom } = candidate;
     // F-37: de-collide on the rotated bounding box, not the unrotated label rect.
     const half = placementHalfExtents(placement);
-    const rect: LabelRect = { cx: candidate.cx, cy: candidate.cy, ex: half.ex, ey: half.ey };
+    const rect: LabelRect = { cx: candidate.cx, cy: candidate.cy, ex: half.ex, ey: half.ey, z: refZoom };
     // The underline offset `placeRegionLabels` gives the leader's label-side end.
     const underlineYPx = fontPx * CALLOUT_UNDERLINE_Y_EM;
     const strokePads = strokePadsFor(fontPx);
@@ -716,7 +777,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     if (!occupied.some((o) => rectsOverlap(o, rect))) {
       occupied.push(rect);
       if (stroke !== null) placedLeaders.push(stroke);
-      accepted.push({ entry: candidate.entry, placement, fontPx, center: placement.center });
+      accepted.push({ entry: candidate.entry, placement, fontPx, refZoom, center: placement.center });
       continue;
     }
     // Collides: fan out beside the placed labels. The leader direction in screen px
@@ -734,7 +795,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
       for (const [ox, oy] of offsets) {
         const moved = moveCenter(candidate, ox, oy);
         if (moved === null) continue;
-        const movedRect: LabelRect = { cx: moved.cx, cy: moved.cy, ex: half.ex, ey: half.ey };
+        const movedRect: LabelRect = { cx: moved.cx, cy: moved.cy, ex: half.ex, ey: half.ey, z: refZoom };
         const movedStroke = strokeAt(moved.cx, moved.cy);
         if (arrowAware ? blocked(movedRect, movedStroke) : occupied.some((o) => rectsOverlap(o, movedRect))) {
           continue;
@@ -742,7 +803,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
         if (!relocatedValid(candidate, moved.center)) continue;
         occupied.push(movedRect);
         if (movedStroke !== null) placedLeaders.push(movedStroke);
-        accepted.push({ entry: candidate.entry, placement, fontPx, center: moved.center });
+        accepted.push({ entry: candidate.entry, placement, fontPx, refZoom, center: moved.center });
         return true;
       }
       return false;
@@ -760,7 +821,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
 
   const items: RegionLabelItem[] = [];
   for (const [index, acceptedItem] of accepted.entries()) {
-    const { entry, placement, fontPx, center } = acceptedItem;
+    const { entry, placement, fontPx, refZoom, center } = acceptedItem;
     const c = project1x(center.lon, center.lat);
     if (c === null) continue;
     let lx: number | null = null;
@@ -783,9 +844,15 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
       ly,
       inside: placement.inside,
       fontPx,
-      // `regionPx` is measured at the compute `k`; normalise to the 1× reference so
-      // the per-frame gate (`t.k × regionPx`) is zoom-scale independent.
-      regionPx: (placement.regionPx ?? 0) / k,
+      // `regionPx` is measured at the item's reference zoom (`refZoom` — the 1×
+      // map for normal placements, higher for F-48 deferred fits); normalise to
+      // the 1× reference so the per-frame gate (`t.k × regionPx`) is
+      // zoom-scale independent.
+      regionPx: (placement.regionPx ?? 0) / refZoom,
+      // F-48: the label only appears once the map is at least as zoomed-in as the
+      // reference the inside-fit was validated at — the name can never render
+      // outside its borders, and never stays permanently hidden when room exists.
+      minZoom: refZoom,
       ...(placement.lines !== undefined ? { lines: placement.lines } : {}),
       ...(placement.rotationDeg !== undefined && placement.rotationDeg !== 0
         ? { rotationDeg: placement.rotationDeg }
@@ -858,9 +925,13 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
     group.setAttribute("transform", `translate(${cx} ${cy})`);
     // F-43 zoom gate: `data-rl-gate` is the gated side's smallest projected size in
     // px at 1×; the region's on-screen size is `t.k` times that. Below the legibility
-    // threshold the whole label group (text AND callout) hides.
+    // threshold the whole label group (text AND callout) hides. F-48: `data-rl-minzoom`
+    // is the reference zoom the inside-fit was validated at — a deferred small-region
+    // label stays hidden until the map is that zoomed in, so it can never spill
+    // outside its borders (absent attribute = 1, the normal case).
     const regionPx = Number(group.dataset.rlGate) * t.k;
-    const visible = regionPx >= DEFAULT_MIN_REGION_PX;
+    const minZoom = Number(group.dataset.rlMinzoom ?? 1);
+    const visible = regionPx >= DEFAULT_MIN_REGION_PX && t.k + 1e-9 >= minZoom;
     const visibility = visible ? "visible" : "hidden";
     // F-45: skip the attribute write when the gate state did not change this frame.
     if (lastVisibility.get(group) !== visibility) {
@@ -996,6 +1067,7 @@ export function RegionLabels({ items }: RegionLabelsProps) {
           data-rl-chars={item.name.length}
           data-rl-font={item.fontPx}
           data-rl-gate={item.regionPx}
+          data-rl-minzoom={item.minZoom ?? 1}
           data-rl-footw={foot.widthPx}
           data-rl-footh={foot.heightPx}
         >
