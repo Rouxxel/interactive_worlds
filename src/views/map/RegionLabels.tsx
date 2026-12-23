@@ -1,9 +1,21 @@
-// Region-name label layer for the 2D map (F-32; PRD "Labels", AESTHETICS.md §2).
+// Region-name label layer for the 2D map (F-32; F-43 redesign — PRD "Labels",
+// AESTHETICS.md §2).
 //
-// `computeRegionLabels` turns F-31 `placeDomainLabels` placements (lon/lat) into screen-space
-// items once per zoom settle; `RegionLabels` renders them as SVG `<text>` with leader lines,
-// and `placeRegionLabels` re-positions them on every zoom frame so pan and zoom stay smooth
-// without re-running the placement search.
+// F-43 fixed layouts: `computeRegionLabels` runs ONCE per data load / resize at the
+// 1× reference scale and returns items whose layout — line breaks, rotation and font
+// size — is final. `RegionLabels` renders them as SVG `<text>` and `placeRegionLabels`
+// only re-projects them (plus the per-frame F-42 leader clipping) on every zoom frame;
+// nothing re-runs the placement or de-collision search on zoom. Each item's font is a
+// fixed screen-px size (like the map's other screen-space labels and markers), so the
+// once-computed de-collision stays valid at every zoom: positions scale by `k` while
+// label rects keep their size, which can only increase the gaps.
+//
+// Callout whitelist (F-43): only `CALLOUT_WHITELIST` domains may place their name
+// outside on an arrow callout. Every other domain must fit inside its borders —
+// horizontal, wrapped, tilted, or at a shrunk font down to `LABEL_FONT_MIN_PX`.
+// Zoom still gates visibility per frame: an item hides while its region's projected
+// size is under `DEFAULT_MIN_REGION_PX` (the value `placeDomainLabels` reports per
+// placement as `regionPx`).
 //
 // Performance note: `placeDomainLabels` asks `isFree(lon, lat)` for every candidate sample.
 // Backing that with `pickDomain` costs ~0.7 ms per call (spherical `geoContains` over every
@@ -15,14 +27,40 @@
 import { geoContains } from "d3-geo";
 import type { GeoProjection } from "d3-geo";
 import type { ZoomTransform } from "d3-zoom";
+import { DEFAULT_MIN_REGION_PX } from "../../geo/labels.ts";
 import type { LabelPlacement, LabelPoint, PreparedDomain } from "../../geo/labels.ts";
 import { placeDomainLabels } from "../../geo/labels.ts";
 
-/** AESTHETICS §3: map labels are mono 12/400/1.4, rendered at 11 px at minimum zoom (1×)… */
+/**
+ * AESTHETICS §3: map labels are mono 12/400/1.4; the preferred label size is 11 px.
+ * F-43: each label's font is chosen ONCE at the 1× reference — the largest size in
+ * `LABEL_FONT_LADDER` whose layout fits — and stays constant at every zoom.
+ */
 export const LABEL_FONT_BASE_PX = 11;
-/** …and scale with the zoom transform, clamped to a legible band. */
-export const LABEL_FONT_MIN_PX = 11;
-export const LABEL_FONT_MAX_PX = 18;
+/** F-43 legibility floor: a non-whitelisted label may shrink this far to fit inside
+ *  its region (documented minimum, ~7–8 px per the issue; 8 px keeps mono caps
+ *  readable against the `bg` halo). */
+export const LABEL_FONT_MIN_PX = 7;
+/** Candidate font sizes, largest first — the shrink-to-fit ladder (F-43). */
+export const LABEL_FONT_LADDER: readonly number[] = Array.from(
+  { length: LABEL_FONT_BASE_PX - LABEL_FONT_MIN_PX + 1 },
+  (_, i) => LABEL_FONT_BASE_PX - i,
+);
+/**
+ * F-43 callout whitelist (PRD "Labels"): the only domains whose name may sit OUTSIDE
+ * its borders on an arrow callout — regions that truly lack interior room. Every other
+ * domain renders inside, shrinking its font to `LABEL_FONT_MIN_PX` if needed.
+ */
+export const CALLOUT_WHITELIST: ReadonlySet<string> = new Set([
+  "manhattan",
+  "the-eye-of-agamotto",
+  "spider-island",
+  "marville",
+  "new-quack-city",
+  "westchester",
+  "the-far-east",
+  "hala-field",
+]);
 /** JetBrains Mono advance (~0.6 em) plus the 0.08 em label tracking, as a fraction of font size. */
 const LABEL_CHAR_EM = 0.68;
 /** Label line-height, matching the mono 1.4 role (also the wrapped-line pitch, F-37). */
@@ -75,15 +113,15 @@ export interface RegionLabelItem {
   lx: number | null;
   ly: number | null;
   inside: boolean;
+  /** F-43 fixed layout: the label's font size in screen px, constant at all zooms. */
+  fontPx: number;
+  /** F-43 zoom gate: the gated side's smallest projected size in px at 1× — the
+   *  label shows once `zoom × regionPx` reaches `DEFAULT_MIN_REGION_PX`. */
+  regionPx: number;
   /** Wrapped layout (F-37): the name split into centred lines; render instead of `name`. */
   lines?: string[];
   /** Tilted layout (F-37): screen-space rotation around the label centre, degrees. */
   rotationDeg?: number;
-}
-
-/** Screen-px label size for zoom scale `k`: 11 px at 1×, growing with zoom, clamped. */
-export function labelFontPx(k: number): number {
-  return Math.min(LABEL_FONT_MAX_PX, Math.max(LABEL_FONT_MIN_PX, LABEL_FONT_BASE_PX * k));
 }
 
 /** Estimated label box in px at font size `fontPx` (must match `placeRegionLabels`). */
@@ -145,18 +183,27 @@ function pointInAny(ringSets: readonly ScreenRing[][], point: readonly [number, 
 export interface RegionLabelComputation {
   /** The 1× map projection (`createMapProjection`); `k` scales it into screen px. */
   projection: GeoProjection;
-  /** Current zoom scale. */
+  /** Reference zoom the layout is computed at — always 1 in the app (F-43 fixed
+   *  layouts are designed for the whole-map view; fonts are absolute screen px). */
   k: number;
   entries: readonly PreparedLabelDomain[];
   /** Projected rings (map px at 1×) of every region and polygon wall — the occupied set. */
   occRings: readonly ScreenRing[][];
   /** Projected rings of unclaimed land: free for labels, but not "water" for the preference. */
   unclRings: readonly ScreenRing[][];
+  /** F-43: domains allowed an outside arrow callout; defaults to `CALLOUT_WHITELIST`
+   *  (tests pass a custom set to exercise both paths on synthetic packs). */
+  calloutIds?: ReadonlySet<string>;
+  /** F-43: polled between domains — return true to abort the pass early (the view
+   *  unmounted or a newer compute superseded this one). */
+  cancelled?: () => boolean;
 }
 
 interface Candidate {
   entry: PreparedLabelDomain;
   placement: LabelPlacement;
+  /** F-43: the fixed font size this placement was computed at (screen px). */
+  fontPx: number;
   /** Screen-space rect centre at the compute `k` (translate-invariant, so overlap is exact). */
   cx: number;
   cy: number;
@@ -421,13 +468,27 @@ function wrapDeg(lon: number): number {
 }
 
 /**
- * Evaluates every domain at zoom `k` and returns the de-collided label items. Async and
- * chunked: each domain is one `placeDomainLabels` call (~2–15 ms with the planar `isFree`),
- * yielding to the event loop every `YIELD_EVERY` domains so zoom/pan never blocks.
+ * F-43: the seam-side key a placement belongs to, from its centre longitude —
+ * +1/-1 for the two halves of a ±180-crossing domain, 0 for an unsplit one (or a
+ * centre sitting exactly on the seam). Lets the font ladder keep the largest font
+ * PER SIDE: a seam domain's roomy side can stay at 11 px while its cramped side
+ * shrinks.
+ */
+function sideKeyOf(placement: LabelPlacement): number {
+  const lon = wrapDeg(placement.center.lon);
+  return lon > 0 ? 1 : lon < 0 ? -1 : 0;
+}
+
+/**
+ * Evaluates every domain once at the reference scale `k` (1× in the app — F-43 fixed
+ * layouts) and returns the de-collided label items with their final fonts, lines,
+ * rotations and zoom-gate sizes. Async and chunked: each domain costs one
+ * `placeDomainLabels` call per font-ladder step (~2–15 ms with the planar `isFree`),
+ * yielding to the event loop every `YIELD_EVERY` domains so the UI never blocks.
  */
 export async function computeRegionLabels(input: RegionLabelComputation): Promise<RegionLabelItem[]> {
   const { projection, k, entries, occRings, unclRings } = input;
-  const fontPx = labelFontPx(k);
+  const calloutIds = input.calloutIds ?? CALLOUT_WHITELIST;
   // Screen px = k × the 1× projection, without the pan translate: placements are
   // translate-invariant, so panning never invalidates them.
   const project = (lon: number, lat: number) => {
@@ -454,17 +515,45 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     // not named regions: no interior label and no outside callout. They stay fully
     // selectable/pickable; the inspector and the selected accent plate carry the name.
     if (entry.prepared.feature.properties?.kind === "wall") continue;
-    const size = labelSizePx(entry.name, fontPx);
-    // F-37 opt-in: the engine tries horizontal → wrapped → tilted inside layouts;
-    // `lines`/`rotationDeg` come back on the placement and are rendered below.
-    const placements = placeDomainLabels(entry.prepared, size, viewport, {
-      text: entry.name,
-      allowRotated: true,
-    });
-    for (const placement of placements) {
-      const c = project(placement.center.lon, placement.center.lat);
-      candidates.push({ entry, placement, cx: c.x, cy: c.y });
+    // F-43 fixed layout: `minRegionPx: 0` disables the engine's zoom gate — every
+    // side produces a placement candidate and the per-frame gate in
+    // `placeRegionLabels` re-applies `regionPx` against the live zoom instead.
+    // F-37 opt-in layouts (wrapped/tilted) stay on for every attempt.
+    const options = { text: entry.name, allowRotated: true, minRegionPx: 0 } as const;
+    if (calloutIds.has(entry.id)) {
+      // Whitelisted domain: the F-32 behaviour at the base font — inside layouts
+      // first, then the outside arrow callout. Its layout is fixed like everyone
+      // else's; only the callout fallback is whitelist-gated.
+      const size = labelSizePx(entry.name, LABEL_FONT_BASE_PX);
+      const placements = placeDomainLabels(entry.prepared, size, viewport, options);
+      for (const placement of placements) {
+        const c = project(placement.center.lon, placement.center.lat);
+        candidates.push({ entry, placement, fontPx: LABEL_FONT_BASE_PX, cx: c.x, cy: c.y });
+      }
+    } else {
+      // Every other domain MUST render inside (F-43): walk the font ladder
+      // largest-first and keep the first size that yields a placement per seam
+      // side, so a side that only fits shrunk still gets its name while roomier
+      // sides keep the bigger font. `insideOnly` forbids the outside fallback.
+      const bySide = new Map<number, { placement: LabelPlacement; fontPx: number }>();
+      for (const fontPx of LABEL_FONT_LADDER) {
+        if (bySide.size >= entry.prepared.sides.length) break;
+        const size = labelSizePx(entry.name, fontPx);
+        const placements = placeDomainLabels(entry.prepared, size, viewport, {
+          ...options,
+          insideOnly: true,
+        });
+        for (const placement of placements) {
+          const sideKey = sideKeyOf(placement);
+          if (!bySide.has(sideKey)) bySide.set(sideKey, { placement, fontPx });
+        }
+      }
+      for (const { placement, fontPx } of bySide.values()) {
+        const c = project(placement.center.lon, placement.center.lat);
+        candidates.push({ entry, placement, fontPx, cx: c.x, cy: c.y });
+      }
     }
+    if (input.cancelled?.() === true) return [];
     if ((i + 1) % YIELD_EVERY === 0) await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
@@ -567,15 +656,31 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
   const occupied: LabelRect[] = [];
   /** Accepted callouts' leader strokes in compute-`k` screen px — obstacles for later labels (F-42). */
   const placedLeaders: LeaderStroke[] = [];
-  const accepted: { entry: PreparedLabelDomain; placement: LabelPlacement; center: LabelPoint }[] = [];
-  const strokePads = leaderStrokePads(fontPx);
-  // The underline offset `placeRegionLabels` gives the leader's label-side end.
-  const underlineYPx = fontPx * CALLOUT_UNDERLINE_Y_EM;
+  const accepted: {
+    entry: PreparedLabelDomain;
+    placement: LabelPlacement;
+    fontPx: number;
+    center: LabelPoint;
+  }[] = [];
+  // F-43: callout metrics scale with each label's own fixed font (a cache — the
+  // ladder only offers a handful of sizes).
+  const strokePadCache = new Map<number, { linePad: number; dotPad: number }>();
+  const strokePadsFor = (fontPx: number) => {
+    let pads = strokePadCache.get(fontPx);
+    if (pads === undefined) {
+      pads = leaderStrokePads(fontPx);
+      strokePadCache.set(fontPx, pads);
+    }
+    return pads;
+  };
   for (const candidate of candidates) {
-    const { placement } = candidate;
+    const { placement, fontPx } = candidate;
     // F-37: de-collide on the rotated bounding box, not the unrotated label rect.
     const half = placementHalfExtents(placement);
     const rect: LabelRect = { cx: candidate.cx, cy: candidate.cy, ex: half.ex, ey: half.ey };
+    // The underline offset `placeRegionLabels` gives the leader's label-side end.
+    const underlineYPx = fontPx * CALLOUT_UNDERLINE_Y_EM;
+    const strokePads = strokePadsFor(fontPx);
     // The leader stroke this placement would paint from a candidate centre: from the
     // underline point under the name to the fixed region-edge anchor (it re-aims when
     // the label is relocated). `null` for inside placements and degenerate leaders —
@@ -611,7 +716,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     if (!occupied.some((o) => rectsOverlap(o, rect))) {
       occupied.push(rect);
       if (stroke !== null) placedLeaders.push(stroke);
-      accepted.push({ entry: candidate.entry, placement, center: placement.center });
+      accepted.push({ entry: candidate.entry, placement, fontPx, center: placement.center });
       continue;
     }
     // Collides: fan out beside the placed labels. The leader direction in screen px
@@ -637,7 +742,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
         if (!relocatedValid(candidate, moved.center)) continue;
         occupied.push(movedRect);
         if (movedStroke !== null) placedLeaders.push(movedStroke);
-        accepted.push({ entry: candidate.entry, placement, center: moved.center });
+        accepted.push({ entry: candidate.entry, placement, fontPx, center: moved.center });
         return true;
       }
       return false;
@@ -655,7 +760,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
 
   const items: RegionLabelItem[] = [];
   for (const [index, acceptedItem] of accepted.entries()) {
-    const { entry, placement, center } = acceptedItem;
+    const { entry, placement, fontPx, center } = acceptedItem;
     const c = project1x(center.lon, center.lat);
     if (c === null) continue;
     let lx: number | null = null;
@@ -677,6 +782,10 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
       lx,
       ly,
       inside: placement.inside,
+      fontPx,
+      // `regionPx` is measured at the compute `k`; normalise to the 1× reference so
+      // the per-frame gate (`t.k × regionPx`) is zoom-scale independent.
+      regionPx: (placement.regionPx ?? 0) / k,
       ...(placement.lines !== undefined ? { lines: placement.lines } : {}),
       ...(placement.rotationDeg !== undefined && placement.rotationDeg !== 0
         ? { rotationDeg: placement.rotationDeg }
@@ -687,27 +796,19 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
 }
 
 /**
- * Re-positions every rendered label for transform `t`: the `<g data-rl>` translate, the
- * live font size (smooth zoom scaling, independent of placement recomputes) and the
- * callout geometry (leader, underline, dot) in screen px. Called on every zoom frame
- * from MapView.
+ * Re-positions every rendered label for transform `t`: the `<g data-rl>` translate,
+ * the per-frame legibility gate (F-43: a label hides while its region's projected
+ * size is under `DEFAULT_MIN_REGION_PX`) and the callout geometry (leader, underline,
+ * dot) in screen px. Font sizes are FIXED per label (`data-rl-font`, set by React) —
+ * nothing about the layout responds to zoom. Called on every zoom frame from MapView.
  */
 export function placeRegionLabels(root: Element | null, t: ZoomTransform): void {
   if (root === null) return;
-  const fontPx = labelFontPx(t.k);
-  // F-35: the callout scales with the font, so its px sizes track `fontPx` (11 px at 1×).
-  const scale = fontPx / LABEL_FONT_BASE_PX;
-  const coreW = CALLOUT_CORE_PX * scale;
-  const haloW = coreW + 2 * CALLOUT_OUTLINE_PX * scale;
-  const underlineY = fontPx * CALLOUT_UNDERLINE_Y_EM;
-  const dotR = fontPx * 0.22;
-  const dotW = fontPx * 0.13;
-  const strokePads = leaderStrokePads(fontPx);
   // F-42 pass 1: place every label and collect its screen-space text rect (the
-  // rotated footprint `RegionLabels` baked into `data-rl-foot*`, scaled to `fontPx`)
-  // plus its leader's far endpoint. Pass 2 clips each leader before the OTHER
-  // labels' text, so an arrow never paints across a name even when de-collision
-  // could not find an arrow-clean spot.
+  // rotated footprint `RegionLabels` baked into `data-rl-foot*` at the label's own
+  // fixed font) plus its leader's far endpoint. Pass 2 clips each leader before the
+  // OTHER labels' text, so an arrow never paints across a name even when
+  // de-collision could not find an arrow-clean spot.
   interface PlacedLabel {
     group: SVGGElement;
     cx: number;
@@ -715,25 +816,45 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
     ex: number;
     ey: number;
     leaderEnd: { x: number; y: number } | null;
+    /** The label's fixed font size (F-43), for the callout metrics. */
+    fontPx: number;
   }
   const placed: PlacedLabel[] = [];
   for (const group of root.querySelectorAll<SVGGElement>("g[data-rl]")) {
     const cx = t.x + t.k * Number(group.dataset.rlX);
     const cy = t.y + t.k * Number(group.dataset.rlY);
     group.setAttribute("transform", `translate(${cx} ${cy})`);
-    const text = group.querySelector<SVGTextElement>("[data-rl-text]");
-    text?.setAttribute("font-size", String(fontPx));
-    const footW = Number(group.dataset.rlFootw) * scale;
-    const footH = Number(group.dataset.rlFooth) * scale;
+    // F-43 zoom gate: `data-rl-gate` is the gated side's smallest projected size in
+    // px at 1×; the region's on-screen size is `t.k` times that. Below the legibility
+    // threshold the whole label group (text AND callout) hides.
+    const regionPx = Number(group.dataset.rlGate) * t.k;
+    const visible = regionPx >= DEFAULT_MIN_REGION_PX;
+    group.setAttribute("visibility", visible ? "visible" : "hidden");
+    // A gated-out label paints nothing, so it must neither clip others' leaders nor
+    // be clipped itself — exclude it from both passes entirely.
+    if (!visible) continue;
+    // F-43: the font is part of the fixed layout — React wrote it, no per-frame write.
+    // Callout metrics below still scale with each label's own font size.
+    const fontPx = Number(group.dataset.rlFont);
+    const footW = Number(group.dataset.rlFootw);
+    const footH = Number(group.dataset.rlFooth);
     const lxRaw = group.dataset.rlLx;
     const leaderEnd =
       lxRaw === undefined
         ? null
         : { x: t.x + t.k * Number(lxRaw), y: t.y + t.k * Number(group.dataset.rlLy) };
-    placed.push({ group, cx, cy, ex: footW / 2, ey: footH / 2, leaderEnd });
+    placed.push({ group, cx, cy, ex: footW / 2, ey: footH / 2, leaderEnd, fontPx });
   }
   for (const p of placed) {
-    const { group } = p;
+    const { group, fontPx } = p;
+    // F-35: the callout scales with the font, so its px sizes track `fontPx`.
+    const scale = fontPx / LABEL_FONT_BASE_PX;
+    const coreW = CALLOUT_CORE_PX * scale;
+    const haloW = coreW + 2 * CALLOUT_OUTLINE_PX * scale;
+    const underlineY = fontPx * CALLOUT_UNDERLINE_Y_EM;
+    const dotR = fontPx * 0.22;
+    const dotW = fontPx * 0.13;
+    const strokePads = leaderStrokePads(fontPx);
     if (p.leaderEnd === null) continue;
     const lx = p.leaderEnd.x;
     const ly = p.leaderEnd.y;
@@ -815,16 +936,16 @@ export function RegionLabels({ items }: RegionLabelsProps) {
   return (
     <g className="pointer-events-none font-mono text-mono uppercase" aria-hidden="true">
       {items.map((item) => {
-        // F-42: the rotated text footprint at the base font, baked into data attrs so
-        // `placeRegionLabels` can clip leaders against every label's text rect each
-        // frame (it scales linearly with the live `fontPx`).
-        const base = labelSizePx(item.name, LABEL_FONT_BASE_PX);
-        let footW = base.widthPx;
-        let footH = base.heightPx;
+        // F-42/F-43: the rotated text footprint at the label's OWN fixed font,
+        // baked into data attrs so `placeRegionLabels` can clip leaders against
+        // every label's text rect each frame (the font never changes with zoom).
+        const size = labelSizePx(item.name, item.fontPx);
+        let footW = size.widthPx;
+        let footH = size.heightPx;
         if (item.lines !== undefined && item.lines.length > 0) {
-          const charW = base.widthPx / Math.max(1, item.name.trim().length);
+          const charW = size.widthPx / Math.max(1, item.name.trim().length);
           footW = Math.ceil(Math.max(...item.lines.map((line) => line.length)) * charW);
-          footH = base.heightPx * item.lines.length;
+          footH = size.heightPx * item.lines.length;
         }
         const foot = rotatedLabelFootprint(footW, footH, item.rotationDeg ?? 0);
         return (
@@ -836,6 +957,8 @@ export function RegionLabels({ items }: RegionLabelsProps) {
           data-rl-lx={item.lx ?? undefined}
           data-rl-ly={item.ly ?? undefined}
           data-rl-chars={item.name.length}
+          data-rl-font={item.fontPx}
+          data-rl-gate={item.regionPx}
           data-rl-footw={foot.widthPx}
           data-rl-footh={foot.heightPx}
         >
@@ -857,10 +980,10 @@ export function RegionLabels({ items }: RegionLabelsProps) {
             letterSpacing="0.08em"
             strokeWidth={3}
             paintOrder="stroke"
-            fontSize={labelFontPx(1)}
+            fontSize={item.fontPx}
             // F-37: a tilted placement rotates around the label centre (the <g>
             // origin `placeRegionLabels` translates to). em-relative tspan offsets
-            // track the live font size `placeRegionLabels` writes each frame.
+            // track the fixed font size.
             transform={
               item.rotationDeg !== undefined && item.rotationDeg !== 0
                 ? `rotate(${item.rotationDeg})`

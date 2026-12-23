@@ -71,6 +71,11 @@ export interface LabelOptions {
    *  placement carries `rotationDeg`. Only enable when the renderer can rotate the
    *  label around `center`; without it placement stays upright. */
   allowRotated?: boolean;
+  /** F-43: skip the outside callout search entirely — a side with no fitting
+   *  inside layout (horizontal, wrapped or tilted) yields no placement. The map
+   *  uses this for every domain outside its callout whitelist. Default false
+   *  (the globe's behaviour is unchanged). */
+  insideOnly?: boolean;
 }
 
 /** One accepted label position. `center` is the label's anchor to project;
@@ -91,6 +96,11 @@ export interface LabelPlacement {
    *  positive = clockwise on screen, y-down), applied around `center`. Absent/0 =
    *  upright. Only set when `LabelOptions.allowRotated` was passed. */
   rotationDeg?: number;
+  /** The gated side's smallest projected screen dimension in px at the viewport's
+   *  scale (the same value the `minRegionPx` gate compares against). F-43: the map
+   *  computes placements once at its 1× reference and re-applies the legibility
+   *  gate per zoom frame, so it needs this number per placement. */
+  regionPx?: number;
 }
 
 interface DomainSide {
@@ -111,7 +121,8 @@ export interface PreparedDomain {
   sides: DomainSide[];
 }
 
-const DEFAULT_MIN_REGION_PX = 24;
+/** Default `minRegionPx`: the zoom gate's legibility threshold, in screen px. */
+export const DEFAULT_MIN_REGION_PX = 24;
 const DEFAULT_PADDING_PX = 2;
 /** |Δlon| above this between ring neighbours means the ring jumps the seam. */
 const SEAM_JUMP_DEG = 180;
@@ -714,6 +725,7 @@ export function placeDomainLabels(
     const hhDeg = (size.heightPx / 2 + padPx) / scale.lat;
 
     const inside = findInside(prepared, side, viewport, scale, hwDeg, hhDeg, size);
+    const regionPx = Math.min(screenW, screenH);
     if (inside !== null) {
       placements.push({
         center: inside,
@@ -721,6 +733,7 @@ export function placeDomainLabels(
         inside: true,
         widthPx: size.widthPx,
         heightPx: size.heightPx,
+        regionPx,
       });
       continue;
     }
@@ -786,12 +799,16 @@ export function placeDomainLabels(
         inside: true,
         widthPx: altWidthPx,
         heightPx: altHeightPx,
+        regionPx,
         ...(altLines !== undefined ? { lines: altLines } : {}),
         ...(altRotationDeg !== undefined ? { rotationDeg: altRotationDeg } : {}),
       });
       continue;
     }
 
+    // F-43 `insideOnly`: domains outside the map's callout whitelist never get an
+    // outside placement — a side that fits nowhere inside simply yields no label.
+    if (options?.insideOnly === true) continue;
     const outside = findOutside(side, viewport, scale, hwDeg, hhDeg, size, padPx);
     if (outside === null) continue;
     const rings = linearRings(prepared.feature.geometry);
@@ -801,6 +818,7 @@ export function placeDomainLabels(
       inside: false,
       widthPx: size.widthPx,
       heightPx: size.heightPx,
+      regionPx,
     });
   }
   return placements;

@@ -42,8 +42,6 @@ const GRATICULE_STEP_DEG = 15;
 const HATCH_PX = 6;
 /** Starting radius of the selection pulse ring in screen px; `.selection-pulse` scales it 8×. */
 export const PULSE_RADIUS_PX = 6;
-/** Quiet period after the last zoom frame before label placements are recomputed (F-32). */
-export const LABEL_SETTLE_MS = 180;
 
 type PointerPosition = { x: number; y: number } | null;
 
@@ -176,16 +174,15 @@ export default function MapView({ store = appStore }: MapViewProps) {
     };
   }, [data, projection]);
 
-  // F-32 region-name labels: placements recompute once per zoom settle (debounced below);
-  // pan never invalidates them, and `placeRegionLabels` re-positions them every frame.
+  // F-43 fixed label layouts: placements + de-collision are computed ONCE per data
+  // load / resize at the 1× reference — never per zoom frame or zoom settle.
+  // `placeRegionLabels` only re-projects the fixed items and re-applies the
+  // legibility gate on every zoom frame.
   const [labelItems, setLabelItems] = useState<RegionLabelItem[]>([]);
-  const labelJob = useRef({
-    timer: null as ReturnType<typeof setTimeout> | null,
-    pendingK: 1,
-    computedK: -1,
-    running: false,
-    again: false,
-  });
+  const labelJob = useRef({ running: false, again: false });
+  // F-43: an unmounted view's in-flight compute aborts at the next domain boundary
+  // instead of burning CPU on placements nobody will render.
+  const labelsAlive = useRef(true);
 
   const runLabelCompute = useCallback(async () => {
     const job = labelJob.current;
@@ -194,21 +191,16 @@ export default function MapView({ store = appStore }: MapViewProps) {
       return;
     }
     job.running = true;
-    const k = job.pendingK;
     try {
-      // Sub-3% zoom drift keeps the previous placements (computedK stays at the k the
-      // items were built for, so drift accumulates until a real recompute is due); the
-      // font still rescales live via placeRegionLabels.
-      if (job.computedK > 0 && Math.abs(k - job.computedK) / job.computedK < 0.03) return;
       const items = await computeRegionLabels({
         projection,
-        k,
+        k: 1,
         entries: geometry.labelEntries,
         occRings: geometry.occRings,
         unclRings: geometry.unclRings,
+        cancelled: () => !labelsAlive.current,
       });
-      job.computedK = k;
-      setLabelItems(items);
+      if (labelsAlive.current) setLabelItems(items);
     } finally {
       job.running = false;
       if (job.again) {
@@ -218,31 +210,14 @@ export default function MapView({ store = appStore }: MapViewProps) {
     }
   }, [projection, geometry]);
 
-  const scheduleLabels = useCallback(
-    (k: number, delayMs: number) => {
-      const job = labelJob.current;
-      job.pendingK = k;
-      if (job.timer !== null) clearTimeout(job.timer);
-      job.timer = setTimeout(() => {
-        job.timer = null;
-        void runLabelCompute();
-      }, delayMs);
-    },
-    [runLabelCompute],
-  );
-
-  const applyTransform = useCallback(
-    (t: ZoomTransform) => {
-      applyLayerTransform(layerRef.current, t);
-      placeAnchors(labelsRef.current, t);
-      placeAnchors(markersRef.current, t);
-      placeRegionLabels(containerRef.current, t);
-      scheduleLabels(t.k, LABEL_SETTLE_MS);
-      setAtMinZoom(t.k <= MIN_ZOOM + ZOOM_EPSILON);
-      setAtMaxZoom(t.k >= MAX_ZOOM - ZOOM_EPSILON);
-    },
-    [scheduleLabels],
-  );
+  const applyTransform = useCallback((t: ZoomTransform) => {
+    applyLayerTransform(layerRef.current, t);
+    placeAnchors(labelsRef.current, t);
+    placeAnchors(markersRef.current, t);
+    placeRegionLabels(containerRef.current, t);
+    setAtMinZoom(t.k <= MIN_ZOOM + ZOOM_EPSILON);
+    setAtMaxZoom(t.k >= MAX_ZOOM - ZOOM_EPSILON);
+  }, []);
 
   // The zoom buttons (F-07): ×1.5 / ÷1.5 around the visible centre, 200 ms or instant.
   const zoomIn = useCallback(() => zoomRef.current?.zoomBy(ZOOM_STEP, !prefersReducedMotion()), []);
@@ -286,22 +261,21 @@ export default function MapView({ store = appStore }: MapViewProps) {
     placeRegionLabels(container, t);
   });
 
-  // (Re)compute placements when the pack, projection or size changes (scheduleLabels is
-  // rebuilt with them); the first bind also schedules one through applyTransform.
+  // (Re)compute the fixed label layouts when the pack, projection or size changes
+  // (runLabelCompute is rebuilt with them). Zoom never retriggers this — F-43.
   useEffect(() => {
-    const k = containerRef.current === null ? 1 : zoomTransform(containerRef.current).k;
-    scheduleLabels(k, LABEL_SETTLE_MS);
-  }, [scheduleLabels]);
+    void runLabelCompute();
+  }, [runLabelCompute]);
 
-  // Leaving the view must not leave a stale hover or a pending label compute behind.
-  useEffect(
-    () => () => {
+  // Leaving the view must not leave a stale hover behind, and cancels any in-flight
+  // label compute (it checks `labelsAlive` between domains).
+  useEffect(() => {
+    labelsAlive.current = true;
+    return () => {
+      labelsAlive.current = false;
       store.hover(null);
-      const job = labelJob.current;
-      if (job.timer !== null) clearTimeout(job.timer);
-    },
-    [store],
-  );
+    };
+  }, [store]);
 
   const onPointerMove = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
