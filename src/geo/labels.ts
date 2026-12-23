@@ -462,12 +462,15 @@ interface OutsideCandidate {
   angleIndex: number;
   /** 0 when `isWater` reports open water, 1 otherwise (unclaimed land or unknown). */
   waterRank: number;
+  /** Distance from the region's actual center, in screen px. */
+  distFromCenterPx: number;
 }
 
 /** Outside search: for each of `OUTSIDE_ANGLES` directions around the region's
  *  degree-bounds centre, march outward in screen-px steps from just past the bounds
- *  edge until the whole label rect samples free. Candidates are ordered by distance,
- *  then water preference, then angle for determinism. */
+ *  edge until the whole label rect samples free. Candidates are ordered by their
+ *  actual distance from the region's center (not the search radius), then water
+ *  preference, then angle for determinism. */
 function findOutside(
   side: DomainSide,
   viewport: LabelViewport,
@@ -477,7 +480,7 @@ function findOutside(
   size: LabelSize,
   padPx: number,
 ): OutsideCandidate | null {
-  const { bounds } = side;
+  const { bounds, center } = side;
   const bcLon = (bounds.minLon + bounds.maxLon) / 2;
   const bcLat = (bounds.minLat + bounds.maxLat) / 2;
   const boundsWpx = Math.max(1e-6, (bounds.maxLon - bounds.minLon) * scale.lon);
@@ -501,17 +504,32 @@ function findOutside(
       if (!inWorld(clon, clat)) break;
       if (side.sign !== 0 && sideSign(clon) !== side.sign) continue;
       if (!rectFree(viewport.isFree, clon, clat, hwDeg, hhDeg)) continue;
+      // Compute actual distance from the region's center
+      const dLon = clon - center.lon;
+      const dLat = clat - center.lat;
+      const distFromCenterPx = Math.hypot(dLon * scale.lon, dLat * scale.lat);
       candidates.push({
         rPx: r,
         center: { lon: clon, lat: clat },
         angleIndex: i,
         waterRank: viewport.isWater !== undefined && viewport.isWater(clon, clat) ? 0 : 1,
+        distFromCenterPx,
       });
       break;
     }
   }
   if (candidates.length === 0) return null;
-  candidates.sort((a, b) => a.rPx - b.rPx || a.waterRank - b.waterRank || a.angleIndex - b.angleIndex);
+  // Sort by search radius first (to keep leader anchors on the correct region),
+  // then by actual distance from the region center as a secondary preference
+  candidates.sort((a, b) => {
+    const rDiff = a.rPx - b.rPx;
+    if (Math.abs(rDiff) > 1) return rDiff; // Different radii: choose the closer one
+    // Similar radii: prefer the one closer to the region's actual center
+    const centerDiff = a.distFromCenterPx - b.distFromCenterPx;
+    if (Math.abs(centerDiff) > 5) return centerDiff;
+    // Very similar both in radius and center distance: use water preference
+    return centerDiff || a.waterRank - b.waterRank || a.angleIndex - b.angleIndex;
+  });
   return candidates[0];
 }
 
