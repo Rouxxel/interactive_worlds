@@ -507,6 +507,18 @@ describe("MapView (real pack)", () => {
     }
   }, 20000);
 
+  it("gives The Shield no name label or callout — visual ID + click selection only (F-40)", async () => {
+    await flushLabels();
+    // No interior label and no outside arrow callout for the wall, at 1×.
+    expect(labelGroups().filter((g) => g.dataset.rl === "the-shield")).toHaveLength(0);
+    expect(labelTexts().some((text) => text.textContent === "The Shield")).toBe(false);
+    // Selection is unaffected: clicking the wall still selects it, and the selected
+    // accent plate (like the inspector) carries its name.
+    click(pathFor("the-shield")!);
+    expect(store.getSnapshot().selectedId).toBe("the-shield");
+    expect(container.querySelector('g[data-label="the-shield"]')?.textContent).toBe("The Shield");
+  }, 20000);
+
   it("ignores clicks on unclaimed land, and clears the selection on water", () => {
     renderPlanet(PLANET_WITH_UNCLAIMED);
     act(() => store.select("doomstadt"));
@@ -701,6 +713,8 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
     for (const k of [1, 1.5, 2]) {
       const items = await computeRegionLabels({ projection, k, entries, occRings, unclRings });
       const ids = new Set(items.map((item) => item.id));
+      // F-40: wall-kind domains never get a label entry, at any zoom.
+      expect(ids.has("the-shield"), `the-shield at k=${k}`).toBe(false);
       expect(ids.has("doomgard"), `doomgard at k=${k}`).toBe(true);
       expect(ids.has("higher-avalon"), `higher-avalon at k=${k}`).toBe(true);
       expectNoLabelOverlap(items, k);

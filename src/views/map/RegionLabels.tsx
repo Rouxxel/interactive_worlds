@@ -285,6 +285,10 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
   const candidates: Candidate[] = [];
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
+    // F-40: wall-kind domains (The Shield — the only wall in the pack) are barriers,
+    // not named regions: no interior label and no outside callout. They stay fully
+    // selectable/pickable; the inspector and the selected accent plate carry the name.
+    if (entry.prepared.feature.properties?.kind === "wall") continue;
     const size = labelSizePx(entry.name, fontPx);
     // F-37 opt-in: the engine tries horizontal → wrapped → tilted inside layouts;
     // `lines`/`rotationDeg` come back on the placement and are rendered below.
