@@ -5,7 +5,23 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0a0a0a" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- F-45 cold entry: the world pack is only battleworld (src/worlds/registry.ts), and an
+         unknown ?world= falls back to it, so its JSON always downloads. Preloading starts the
+         fetch during HTML parse instead of after the JS bundle has downloaded and run —
+         overlapping ~240 KB with the bundle parse on slow mobile connections. -->
+    <link rel="preload" href="/data/battleworld/world.json" as="fetch" crossorigin="use-credentials" />
+    <link rel="preload" href="/data/battleworld/domains.json" as="fetch" crossorigin="use-credentials" />
+    <link rel="preload" href="/data/battleworld/map.geojson" as="fetch" crossorigin="use-credentials" />
     <title>Interactive Worlds</title>
+    <script>
+      // F-45: production-only service worker (public/sw.js — app-shell/data caching).
+      // Dev servers (localhost) and test runners are skipped so they never see stale data.
+      if ("serviceWorker" in navigator && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
+        addEventListener("load", function () {
+          navigator.serviceWorker.register("sw.js").catch(function () {});
+        });
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

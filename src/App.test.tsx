@@ -274,6 +274,30 @@ describe("App", () => {
     expect(container.querySelector('[data-boot-line="0"]')?.textContent).toBe("ACQUIRING WORLD…");
   });
 
+  it("keeps both views mounted after switching — the outgoing layer stays inert and hidden (F-45)", async () => {
+    mockedLoad.mockResolvedValue(fakePlanet(["doomstadt"]));
+    act(() => root.render(<App />));
+    await flush();
+    expect(container.querySelector('[data-view-layer="globe"]')).not.toBeNull();
+    expect(container.querySelector('[data-view-layer="map"]')).toBeNull();
+
+    act(() => appStore.setView("map"));
+    await flush();
+    const globeLayer = container.querySelector('[data-view-layer="globe"]');
+    const mapLayer = container.querySelector('[data-view-layer="map"]');
+    expect(globeLayer).not.toBeNull();
+    expect(mapLayer).not.toBeNull();
+    expect(globeLayer?.hasAttribute("inert")).toBe(true);
+    expect(globeLayer?.className).toContain("opacity-0");
+    expect(mapLayer?.hasAttribute("inert")).toBe(false);
+
+    // Switching back does not unmount or remount anything: still exactly two layers.
+    act(() => appStore.setView("globe"));
+    await flush();
+    expect(container.querySelectorAll("[data-view-layer]")).toHaveLength(2);
+    expect(container.querySelector('[data-view-layer="map"]')?.hasAttribute("inert")).toBe(true);
+  });
+
   it("loads the default world with no ?world= and keeps the URL clean", async () => {
     mockedLoad.mockResolvedValue(fakePlanet(["doomstadt"]));
     act(() => root.render(<App />));

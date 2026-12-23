@@ -1,7 +1,7 @@
 import { createContext, lazy, startTransition, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { loadWorld, PlanetLoadError, type PlanetLoadErrorKind } from "./data/loadPlanet.ts";
 import type { PlanetData, WorldData } from "./data/schema.ts";
-import { appStore, useAppState } from "./state/store.ts";
+import { appStore, isView, useAppState } from "./state/store.ts";
 import type { AppState, View } from "./state/store.ts";
 import { resolveWorld, startUrlSync } from "./state/urlSync.ts";
 import DomainList from "./ui/DomainList.tsx";
@@ -115,13 +115,23 @@ type LoadState =
 /**
  * One view layer: the view plus a sibling that tells the gate once the view chunk has rendered.
  * `onMounted` fires when that has happened and the view released every hold on the gate.
+ * `active` is false while the layer is kept alive but hidden (F-45): the view pauses its
+ * per-frame work (the globe's render loop, the map's label compute) until shown again.
  */
-function ViewLayer({ Component, onMounted }: { Component: (typeof VIEW_COMPONENTS)[View]; onMounted: () => void }) {
+function ViewLayer({
+  Component,
+  onMounted,
+  active,
+}: {
+  Component: (typeof VIEW_COMPONENTS)[View];
+  onMounted: () => void;
+  active: boolean;
+}) {
   const [gate] = useState(() => new ReadyGate(onMounted));
   return (
     <ViewReadyGateContext value={gate}>
       <Suspense fallback={null}>
-        <Component />
+        <Component active={active} />
         <OnMounted gate={gate} />
       </Suspense>
     </ViewReadyGateContext>
@@ -137,34 +147,25 @@ function OnMounted({ gate }: { gate: ReadyGate }) {
 const selectView = (state: AppState) => state.view;
 const selectSubmapDomainId = (state: AppState) => (state.submap.open ? state.selectedId : null);
 
-function prefersReducedMotion(): boolean {
-  return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
 /**
- * Mounts only the active view. On a switch the outgoing view stays mounted (inert) while it
- * fades out and the incoming one fades in, then it unmounts; under reduced motion the swap is
- * instant. Each layer has its own Suspense boundary, so the incoming chunk loading never hides
- * the outgoing view. Both views focus the persisted selection when they mount.
+ * Keep-alive view layers (F-45): every view the user has opened stays mounted. The outgoing
+ * view fades out but is NOT unmounted — for the globe that keeps its WebGL context, compiled
+ * shaders, painted fill textures and camera state, so switching back costs one frame instead
+ * of a full re-entry (context creation, shader compiles, texture paint and warm-up, seconds on
+ * a phone). The globe pauses its render loop while hidden (`frameloop="never"` in GlobeView),
+ * so an invisible canvas never burns GPU. On a switch the outgoing layer fades out and the
+ * incoming one fades in over it; under reduced motion the swap is instant. Each layer has its
+ * own Suspense boundary, so the first visit's chunk loading never hides the current view. Both
+ * views focus the persisted selection when they mount.
  */
 function ViewStage({ onMounted }: { onMounted: () => void }) {
   const view = useAppState(selectView);
-  const [shownView, setShownView] = useState(view);
-  const [leaving, setLeaving] = useState<View | null>(null);
+  const [visited, setVisited] = useState<readonly View[]>(() => [view]);
 
   // Adjust state during render (not in an effect) so the incoming view mounts in the same commit.
-  if (view !== shownView) {
-    setShownView(view);
-    setLeaving(prefersReducedMotion() ? null : shownView);
-  }
+  const layers: readonly View[] = visited.includes(view) ? visited : [...visited, view];
+  if (layers !== visited) setVisited(layers);
 
-  useEffect(() => {
-    if (leaving === null) return;
-    const timer = setTimeout(() => setLeaving(null), VIEW_CROSSFADE_MS);
-    return () => clearTimeout(timer);
-  }, [leaving]);
-
-  const layers: View[] = leaving === null || leaving === view ? [view] : [leaving, view];
   return layers.map((layerView) => {
     const Component = VIEW_COMPONENTS[layerView];
     const outgoing = layerView !== view;
@@ -177,7 +178,7 @@ function ViewStage({ onMounted }: { onMounted: () => void }) {
           outgoing ? "pointer-events-none opacity-0" : "opacity-100 starting:opacity-0"
         }`}
       >
-        <ViewLayer Component={Component} onMounted={onMounted} />
+        <ViewLayer Component={Component} onMounted={onMounted} active={!outgoing} />
       </div>
     );
   });
@@ -199,6 +200,16 @@ export default function App() {
   const pending = useRef<{ attempt: number; promise: Promise<WorldData> } | null>(null);
 
   useEffect(preloadInitialView, []);
+
+  // F-45: apply a valid `?view=` before the world finishes loading. `startUrlSync` only runs
+  // once the data arrives, but the keep-alive view set is chosen at the view's first commit —
+  // without this a `?view=map` load would mount the globe for one commit and then boot the
+  // whole WebGL globe in the background for a visitor who only wanted the map. An absent or
+  // invalid `view` is left alone: urlSync applies the world's `defaultView` once it is known.
+  useEffect(() => {
+    const view = new URLSearchParams(window.location.search).get("view");
+    if (isView(view)) appStore.setView(view);
+  }, []);
 
   // Until a manifest has loaded (and after a failed load) the boot and error screens wear the default world's theme.
   useEffect(() => {

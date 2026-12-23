@@ -219,7 +219,11 @@ test("the view toggle switches globe and map, keeping the selection and the URL 
   await expect.poll(() => new URL(page.url()).searchParams.get("view")).toBe("map");
   expect(new URL(page.url()).searchParams.get("domain")).toBe("doomstadt");
   await expect(page.locator('main path[data-domain-id="doomstadt"]').first()).toBeAttached({ timeout: 30_000 });
-  await expect(page.locator("main canvas")).toHaveCount(0);
+  // F-45 keep-alive: the globe stays mounted while hidden — inert and fully faded out,
+  // its render loop paused — instead of being torn down and rebuilt on the way back.
+  const globeLayer = page.locator('main [data-view-layer="globe"]');
+  await expect(globeLayer).toHaveAttribute("inert", "");
+  await expect(globeLayer).toHaveClass(/opacity-0/);
   await expect(inspectorTitle).toHaveText(/doomstadt/i);
 
   // Back to the globe with the keyboard only: the checked radio holds focus, ← selects GLOBE.
