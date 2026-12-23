@@ -115,6 +115,7 @@ A static single-page app. One world data pack per world (today only `public/data
     â”œâ”€â”€ specs/                     # PRD, ARCHITECTURE, TECH_STACK, AESTHETICS (shared rules)
     â”‚   â””â”€â”€ worlds/<slug>/AESTHETICS.md  # per-world theme spec (battleworld exists)
     â”œâ”€â”€ guides/adding-a-world.md   # step-by-step checklist for adding a world
+    â”‚   â””â”€â”€ world-geometry-and-labels.md  # world-building playbook: trace pipeline + label contract
     â””â”€â”€ references/<slug>.<ext>    # local-only reference images, git-ignored, never shipped
 ```
 Unit tests sit next to the files they test (`*.test.ts(x)`). E2E tests live in `tests/e2e/`. `documentation/references/` holds local-only reference material: it is excluded from git, and only `tools/trace/` may read it.
