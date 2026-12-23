@@ -611,8 +611,10 @@ function outsideStillFree(
 /**
  * Screen position of one label anchor, or `null` when it must stay hidden: selected
  * domain (its accent plate carries the name), back-facing, off screen, below the zoom
- * gate, an inside label that no longer fits its (shrunken) region, or an outside label
- * whose rect now covers a region.
+ * gate, or an inside label that no longer fits its (shrunken) region. For outside
+ * callouts a rect that now covers a region does NOT hide the label here: `free` comes
+ * back `false` and the de-collision pass fans the callout out to a legal offset
+ * instead (F-41 — a crowded callout must offset like a colliding one, not always lose).
  */
 function projectLabelAnchor(
   item: GlobeLabelItem,
@@ -621,7 +623,7 @@ function projectLabelAnchor(
   focalPx: number,
   labels: GlobeLabels,
   selectedId: string | null,
-): { x: number; y: number; pxPerRad: number; g: number } | null {
+): { x: number; y: number; pxPerRad: number; g: number; free: boolean } | null {
   if (selectedId === item.id) return null;
   const a = item.anchor;
   if (!isFacingCamera(a, camera.position)) return null;
@@ -655,10 +657,11 @@ function projectLabelAnchor(
     const footW = item.widthPx * c + item.heightPx * s;
     const footH = item.widthPx * s + item.heightPx * c;
     if (appW < footW * INSIDE_FIT || appH < footH * INSIDE_FIT) return null;
-  } else if (!outsideStillFree(item, item.center, labels.isFree, pxPerRad, g)) {
-    return null;
   }
-  return { x, y, pxPerRad, g };
+  // F-41: an outside callout whose live rect left free space is not dropped here —
+  // it reports `free: false` and the de-collision pass tries legal offsets first.
+  const free = item.inside || outsideStillFree(item, item.center, labels.isFree, pxPerRad, g);
+  return { x, y, pxPerRad, g, free };
 }
 
 /** Screen position of the leader's region-edge anchor, or `null` when it must not draw. */
@@ -786,7 +789,12 @@ export function projectGlobeLabels(
       );
     let placed: { x: number; y: number } | null = null;
     if (point !== null) {
-      if (!overlaps(point.x, point.y)) {
+      // F-41: a callout whose rect left free space (`free === false`) takes the same
+      // offset path as a colliding label — it fans out to the nearest legal spot
+      // rather than always losing its name (the Eye of Agamotto sits in a free-space
+      // channel between Doomgard and Doomstadt where the fixed anchor almost never
+      // keeps its whole rect clear).
+      if (point.free && !overlaps(point.x, point.y)) {
         placed = point;
       } else {
         // F-36: a colliding label slides BESIDE the placed ones (perpendicular to its
