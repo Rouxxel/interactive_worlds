@@ -89,6 +89,11 @@ function isUnclaimed(target: EventTarget | null): boolean {
 export interface MapViewProps {
   /** Defaults to the app-wide store; tests pass their own. */
   store?: AppStore;
+  /**
+   * False while the view is kept alive but hidden (F-45): the map pauses its label compute
+   * and clears any stale hover. Defaults to true for standalone renders and tests.
+   */
+  active?: boolean;
 }
 
 /**
@@ -97,7 +102,7 @@ export interface MapViewProps {
  * (1×–8×) by rewriting one `<g transform>`; React never re-renders the paths for a zoom frame.
  * Must never import three (it is its own lazily loaded chunk).
  */
-export default function MapView({ store = appStore }: MapViewProps) {
+export default function MapView({ store = appStore, active = true }: MapViewProps) {
   const data = usePlanetData();
   const worldName = useWorldManifest()?.name ?? null;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -214,7 +219,9 @@ export default function MapView({ store = appStore }: MapViewProps) {
     applyLayerTransform(layerRef.current, t);
     placeAnchors(labelsRef.current, t);
     placeAnchors(markersRef.current, t);
-    placeRegionLabels(containerRef.current, t);
+    // F-45: scope the per-frame label pass to the label layer — every `g[data-rl]` lives
+    // under `labelsRef`, so scanning the whole map container was wasted work per frame.
+    placeRegionLabels(labelsRef.current, t);
     setAtMinZoom(t.k <= MIN_ZOOM + ZOOM_EPSILON);
     setAtMaxZoom(t.k >= MAX_ZOOM - ZOOM_EPSILON);
   }, []);
@@ -258,14 +265,22 @@ export default function MapView({ store = appStore }: MapViewProps) {
     const t = zoomTransform(container);
     placeAnchors(labelsRef.current, t);
     placeAnchors(markersRef.current, t);
-    placeRegionLabels(container, t);
+    placeRegionLabels(labelsRef.current, t);
   });
 
   // (Re)compute the fixed label layouts when the pack, projection or size changes
   // (runLabelCompute is rebuilt with them). Zoom never retriggers this — F-43.
+  // Keep-alive (F-45): while another view is shown the map stays mounted but must not
+  // burn CPU — a hidden resize would otherwise trigger a full placement pass nobody sees.
+  // `labelsAlive = false` also aborts an in-flight pass at the next domain boundary.
   useEffect(() => {
+    if (!active) {
+      labelsAlive.current = false;
+      return;
+    }
+    labelsAlive.current = true;
     void runLabelCompute();
-  }, [runLabelCompute]);
+  }, [runLabelCompute, active]);
 
   // Leaving the view must not leave a stale hover behind, and cancels any in-flight
   // label compute (it checks `labelsAlive` between domains).
@@ -276,6 +291,12 @@ export default function MapView({ store = appStore }: MapViewProps) {
       store.hover(null);
     };
   }, [store]);
+
+  // Keep-alive (F-45): the view stays mounted while hidden, so the unmount cleanup above
+  // no longer runs on a switch — clear the hover when this view is not the shown one.
+  useEffect(() => {
+    if (!active) store.hover(null);
+  }, [active, store]);
 
   const onPointerMove = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {

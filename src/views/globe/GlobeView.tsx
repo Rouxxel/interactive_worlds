@@ -359,6 +359,17 @@ async function uploadPaced(gl: WebGLRenderer, textures: readonly Texture[], canc
 }
 
 /**
+ * F-45 diagnostics: `?perf` in the URL logs the warm-up stage timings (shader compile,
+ * program tables, texture upload, per-part draws, first frame) so a throttled profile can
+ * be taken without devtools. Inert otherwise.
+ */
+const PERF_ENABLED = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("perf");
+
+function perfLog(stage: string, since: number): void {
+  if (PERF_ENABLED) console.info(`[globe perf] ${stage}: ${Math.round(performance.now() - since)} ms`);
+}
+
+/**
  * Holds back rendering until the scene is complete (`textures` are the painted fill tiles,
  * `null` until then; `ready` covers the other parts), then warms the GPU up in separate tasks
  * so that no main-thread task blocks for long (Lighthouse's TTI counts every task over 50 ms
@@ -385,6 +396,7 @@ function useWarmStart(ready: boolean, textures: readonly Texture[] | null, onDra
     let cancelled = false;
     const isCancelled = () => cancelled;
     const warmUp = async () => {
+      const started = performance.now();
       // A failed warm-up only means the first frame compiles the shaders itself.
       const compiling: Promise<unknown>[] = [];
       for (const part of [...scene.children]) {
@@ -393,6 +405,7 @@ function useWarmStart(ready: boolean, textures: readonly Texture[] | null, onDra
         compiling.push(gl.compileAsync(part, camera, scene).catch(() => undefined));
       }
       await Promise.all(compiling);
+      perfLog("shaders compiled", started);
       if (cancelled) return;
       for (const program of compiledPrograms(gl, scene)) {
         await nextTask();
@@ -400,14 +413,20 @@ function useWarmStart(ready: boolean, textures: readonly Texture[] | null, onDra
         program.getUniforms(); // three caches both tables on the program
         program.getAttributes();
       }
+      perfLog("program tables", started);
       await uploadPaced(gl, textures, isCancelled);
+      perfLog("textures uploaded", started);
       for (const part of warmUpParts(scene)) {
         await nextFrame();
         if (cancelled) return;
         drawPartAlone(gl, scene, camera, part);
       }
+      perfLog("parts drawn", started);
       await nextFrame();
-      if (!cancelled) setWarm(true);
+      if (!cancelled) {
+        perfLog("warm-up done", started);
+        setWarm(true);
+      }
     };
     void warmUp();
     return () => {
@@ -665,7 +684,7 @@ export function GlobePulseLayer({ registry, store = appStore }: GlobePulseLayerP
 }
 
 /** The 3D globe view: a transparent canvas, so `bg` and the vignette show through. */
-export default function GlobeView() {
+export default function GlobeView({ active = true }: { active?: boolean }) {
   const [pointer, setPointer] = useState<PointerPosition>(null);
   const data = usePlanetData();
   // Shared between the projector inside the canvas and the DOM marker layer above it.
@@ -720,12 +739,17 @@ export default function GlobeView() {
   }, [gate]);
   const markDrawn = useCallback(() => releaseRef.current?.(), []);
 
+  // Keep-alive (F-45): the view stays mounted while another view is shown. `frameloop`
+  // pauses the render loop while hidden — an invisible WebGL canvas must not burn GPU —
+  // and resuming renders the preserved scene (camera, textures, compiled shaders) in one
+  // frame, which is what makes switching back to the globe instant.
   // The canvas never re-renders for pointer moves; only the tooltip does.
   const canvas = useMemo(
     () => (
       <Canvas
         gl={createRendererLater}
         camera={{ position: [0, 0, CAMERA_DISTANCE], fov: DEFAULT_FOV_DEG, near: 0.1, far: 100 }}
+        frameloop={active ? "always" : "never"}
         // A click on empty space (no globe under the cursor, no drag) clears the selection.
         onPointerMissed={() => appStore.select(null)}
         onCreated={disableShaderErrorChecks}
@@ -739,7 +763,7 @@ export default function GlobeView() {
         </MountInNextTask>
       </Canvas>
     ),
-    [markers, pulses, labelRegistry, markDrawn],
+    [markers, pulses, labelRegistry, markDrawn, active],
   );
 
   return (

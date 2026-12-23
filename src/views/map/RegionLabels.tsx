@@ -796,6 +796,38 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
 }
 
 /**
+ * F-45 per-frame caches. Zoom frames re-run `placeRegionLabels` ~60×/s while nothing in the
+ * label DOM changes, so the last written `visibility` and each callout's four sub-elements
+ * are remembered per group instead of being re-queried/re-written every frame. React never
+ * touches these attributes/elements except when the item set changes — and a detached or
+ * missing callout part forces a re-query, so the caches can never go stale.
+ */
+const lastVisibility = new WeakMap<Element, string>();
+
+interface CalloutParts {
+  halo: SVGLineElement | null;
+  line: SVGLineElement | null;
+  underline: SVGLineElement | null;
+  dot: SVGCircleElement | null;
+}
+
+const calloutPartsCache = new WeakMap<Element, CalloutParts>();
+
+function calloutParts(group: SVGGElement): CalloutParts {
+  let parts = calloutPartsCache.get(group);
+  if (parts === undefined || !parts.line?.isConnected) {
+    parts = {
+      halo: group.querySelector<SVGLineElement>("[data-rl-halo]"),
+      line: group.querySelector<SVGLineElement>("[data-rl-line]"),
+      underline: group.querySelector<SVGLineElement>("[data-rl-underline]"),
+      dot: group.querySelector<SVGCircleElement>("[data-rl-dot]"),
+    };
+    calloutPartsCache.set(group, parts);
+  }
+  return parts;
+}
+
+/**
  * Re-positions every rendered label for transform `t`: the `<g data-rl>` translate,
  * the per-frame legibility gate (F-43: a label hides while its region's projected
  * size is under `DEFAULT_MIN_REGION_PX`) and the callout geometry (leader, underline,
@@ -829,7 +861,12 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
     // threshold the whole label group (text AND callout) hides.
     const regionPx = Number(group.dataset.rlGate) * t.k;
     const visible = regionPx >= DEFAULT_MIN_REGION_PX;
-    group.setAttribute("visibility", visible ? "visible" : "hidden");
+    const visibility = visible ? "visible" : "hidden";
+    // F-45: skip the attribute write when the gate state did not change this frame.
+    if (lastVisibility.get(group) !== visibility) {
+      group.setAttribute("visibility", visibility);
+      lastVisibility.set(group, visibility);
+    }
     // A gated-out label paints nothing, so it must neither clip others' leaders nor
     // be clipped itself — exclude it from both passes entirely.
     if (!visible) continue;
@@ -845,6 +882,7 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
         : { x: t.x + t.k * Number(lxRaw), y: t.y + t.k * Number(group.dataset.rlLy) };
     placed.push({ group, cx, cy, ex: footW / 2, ey: footH / 2, leaderEnd, fontPx });
   }
+  const others: ClipRect[] = [];
   for (const p of placed) {
     const { group, fontPx } = p;
     // F-35: the callout scales with the font, so its px sizes track `fontPx`.
@@ -861,10 +899,7 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
     const dx = lx - p.cx;
     const dy = ly - p.cy;
     const length = Math.hypot(dx, dy);
-    const halo = group.querySelector<SVGLineElement>("[data-rl-halo]");
-    const line = group.querySelector<SVGLineElement>("[data-rl-line]");
-    const underline = group.querySelector<SVGLineElement>("[data-rl-underline]");
-    const dot = group.querySelector<SVGCircleElement>("[data-rl-dot]");
+    const { halo, line, underline, dot } = calloutParts(group);
     if (line === null || dot === null || length < 1) {
       halo?.setAttribute("visibility", "hidden");
       line?.setAttribute("visibility", "hidden");
@@ -874,10 +909,12 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
     }
     // F-42: stop the leader where its stroke first reaches another label's text
     // (pad covers the line's reach plus its round cap), and only keep the edge dot
-    // when the full leader reaches the anchor clear of every text rect.
-    const others: ClipRect[] = [];
+    // when the full leader reaches the anchor clear of every text rect. `others` is a
+    // scratch array refilled per callout — `PlacedLabel` already carries the ClipRect
+    // fields, so no per-rect objects are allocated on a zoom frame (F-45).
+    others.length = 0;
     for (const q of placed) {
-      if (q.group !== group) others.push({ cx: q.cx, cy: q.cy, ex: q.ex, ey: q.ey });
+      if (q.group !== group) others.push(q);
     }
     const clip = clipLeaderEnd(p.cx, p.cy + underlineY, lx, ly, others, strokePads.linePad + 3);
     const dotClear = others.every((r) => !pointNearRect(lx, ly, r.cx, r.cy, r.ex, r.ey, strokePads.dotPad));
