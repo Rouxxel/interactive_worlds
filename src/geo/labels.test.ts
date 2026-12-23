@@ -204,6 +204,30 @@ describe("placeDomainLabels", () => {
     expect(placements[0].lines).toBeUndefined();
     expect(placements[0].rotationDeg).toBeUndefined();
   });
+
+  it("insideOnly refuses the outside callout but keeps inside placements (F-43)", () => {
+    // The tiny isle only fits outside — insideOnly must yield nothing for it…
+    const isle = planet([feature("tiny-isle", "region", { type: "Polygon", coordinates: rect(0, 0, 8, 8) })]);
+    const islePrepared = prepareDomain(isle.features.features[0]);
+    expect(placeDomainLabels(islePrepared, SIZE, viewportFor(isle, 4))).toHaveLength(1);
+    expect(placeDomainLabels(islePrepared, SIZE, viewportFor(isle, 4), { insideOnly: true })).toEqual([]);
+
+    // …while a roomy region still places inside under the same option.
+    const big = planet([feature("doomstadt", "region", { type: "Polygon", coordinates: rect(0, 0, 40, 40) })]);
+    const bigPrepared = prepareDomain(big.features.features[0]);
+    const placements = placeDomainLabels(bigPrepared, SIZE, viewportFor(big, 4), { insideOnly: true });
+    expect(placements).toHaveLength(1);
+    expect(placements[0].inside).toBe(true);
+  });
+
+  it("reports the gated side's regionPx on every placement (F-43)", () => {
+    const data = planet([feature("doomstadt", "region", { type: "Polygon", coordinates: rect(0, 0, 40, 40) })]);
+    const prepared = prepareDomain(data.features.features[0]);
+    // equirect k = 4 → the 40° side projects to 160 × 160 px.
+    const placements = placeDomainLabels(prepared, SIZE, viewportFor(data, 4));
+    expect(placements).toHaveLength(1);
+    expect(placements[0].regionPx).toBeCloseTo(160, 5);
+  });
 });
 
 // F-34 regression: on the real battleworld pack at 1×, Valley of Doom and

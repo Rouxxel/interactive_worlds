@@ -16,12 +16,16 @@ import { pickDomain } from "../../geo/pick.ts";
 import { rewindForD3 } from "../../geo/winding.ts";
 import { createStore, type AppStore } from "../../state/store.ts";
 import { SHIELD_TOLERANCE_PX } from "./DomainPaths.tsx";
-import MapView, { FALLBACK_SIZE, LABEL_SETTLE_MS } from "./MapView.tsx";
+import MapView, { FALLBACK_SIZE } from "./MapView.tsx";
+import { DEFAULT_MIN_REGION_PX } from "../../geo/labels.ts";
 import {
   CALLOUT_UNDERLINE_Y_EM,
+  CALLOUT_WHITELIST,
   clipLeaderEnd,
   computeRegionLabels,
-  labelFontPx,
+  LABEL_FONT_BASE_PX,
+  LABEL_FONT_LADDER,
+  LABEL_FONT_MIN_PX,
   labelSizePx,
   leaderStrokePads,
   placeRegionLabels,
@@ -370,36 +374,42 @@ describe("MapView (real pack)", () => {
   });
 
   /*
-   * F-32: every domain now carries a permanent name label (inside its borders, or outside on
-   * a water leader line). Placements compute asynchronously after the zoom settles, so tests
-   * wait for the `[data-rl]` layer to populate.
+   * F-32/F-43: every domain now carries a permanent name label (inside its borders, or —
+   * for the F-43 callout whitelist only — outside on a water leader line). Placements
+   * compute asynchronously once per data load at the 1× reference, so tests wait for
+   * the `[data-rl]` layer to populate.
    */
   const labelGroups = () => [...container.querySelectorAll<SVGGElement>("g[data-rl]")];
   const labelTexts = () => [...container.querySelectorAll<SVGTextElement>("[data-rl-text]")];
   /**
-   * Waits out the async label pass (settle debounce + chunked placement, ~2 s at 1×).
+   * Waits out the async label pass (the chunked once-per-load placement, ~1.5 s at 1×).
    * A plain sleep inside `act`, not `vi.waitFor`: React buffers updates until `act` exits,
    * so polling the DOM inside it would never see the labels.
    */
   const flushLabels = () =>
     act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, LABEL_SETTLE_MS + 3000));
+      await new Promise((resolve) => setTimeout(resolve, 4000));
     });
 
-  it("renders name labels for the regions at 1×, and the selected domain's plate replaces its own (F-32)", async () => {
+  it("renders name labels for the regions at 1×, and the selected domain's plate replaces its own (F-32/F-43)", async () => {
     await flushLabels();
     const mapView = container.querySelector<HTMLElement>('[data-testid="map-view"]')!;
     expect(zoomTransform(mapView).k).toBe(1);
-    // 27 placements on the real pack at 1×: the rest are zoom-gated (tiny regions under
-    // the 24 px legibility gate, e.g. Marville) or yielded label-vs-label de-collision.
-    expect(labelGroups().length).toBeGreaterThanOrEqual(25);
+    // F-43: every domain that fits inside at the 1× reference gets a fixed layout —
+    // 42 placements on the real pack at FALLBACK_SIZE (the-shield is a wall; a couple
+    // of small regions only fit at larger viewports). Gated labels still render in
+    // the DOM, hidden by the per-frame legibility gate.
+    expect(labelGroups().length).toBeGreaterThanOrEqual(35);
     for (const group of labelGroups()) {
       expect(group.dataset.rl).toBeTruthy();
       expect(group.closest('[aria-hidden="true"]')).not.toBeNull();
       expect(group.closest(".pointer-events-none")).not.toBeNull();
     }
-    // Font starts at the 11 px minimum-zoom size.
-    expect(labelTexts()[0].getAttribute("font-size")).toBe(String(labelFontPx(1)));
+    // F-43: each font is a fixed size from the shrink-to-fit ladder, never zoom-driven.
+    for (const text of labelTexts()) {
+      const fontPx = Number(text.getAttribute("font-size"));
+      expect(LABEL_FONT_LADDER).toContain(fontPx);
+    }
 
     // The selected domain's accent plate replaces its label items — no double-draw.
     act(() => store.select("the-wastelands"));
@@ -413,8 +423,49 @@ describe("MapView (real pack)", () => {
     expect(labelGroups().filter((g) => g.dataset.rl === "the-wastelands").length).toBeGreaterThan(0);
   }, 20000);
 
-  it("rescales label fonts with zoom and recomputes placements at the gate (F-32)", async () => {
+  it("keeps label layouts fixed across zoom and gates visibility per frame (F-43)", async () => {
     await flushLabels();
+    const mapView = container.querySelector<HTMLElement>('[data-testid="map-view"]')!;
+    // Snapshot the fixed layout: font sizes, anchors and the placement set.
+    const before = labelGroups().map((g) => ({
+      id: g.dataset.rl,
+      font: g.querySelector("[data-rl-text]")?.getAttribute("font-size"),
+      x: g.dataset.rlX,
+      y: g.dataset.rlY,
+      vis: g.getAttribute("visibility"),
+    }));
+    const zoomIn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
+    while (zoomTransform(mapView).k < 4) {
+      act(() => {
+        zoomIn.click();
+      });
+    }
+    expect(zoomTransform(mapView).k).toBeGreaterThanOrEqual(4);
+    // F-43: no recompute on zoom — same groups, same fonts, same anchors.
+    const after = labelGroups().map((g) => ({
+      id: g.dataset.rl,
+      font: g.querySelector("[data-rl-text]")?.getAttribute("font-size"),
+      x: g.dataset.rlX,
+      y: g.dataset.rlY,
+      vis: g.getAttribute("visibility"),
+    }));
+    expect(after.length).toBe(before.length);
+    for (const [i, b] of before.entries()) {
+      expect(after[i].font).toBe(b.font);
+      expect(after[i].x).toBe(b.x);
+      expect(after[i].y).toBe(b.y);
+    }
+    // The legibility gate still applies per frame: Manhattan's region is ~19 px at
+    // 1× (under the 24 px gate, so hidden) and clears it well before 4×.
+    const manhattan = labelGroups().find((g) => g.dataset.rl === "manhattan")!;
+    expect(before.find((b) => b.id === "manhattan")!.vis).toBe("hidden");
+    expect(manhattan.getAttribute("visibility")).toBe("visible");
+  }, 20000);
+
+  it("keeps leader-line labels off other regions; tiny whitelisted domains call out on water (F-32/F-43, Marville)", async () => {
+    await flushLabels();
+    // Tiny domains sit under the 24 px legibility gate at 1×; zoom in so Marville's
+    // region clears it. F-43: the placement is fixed — zoom only flips the gate.
     const mapView = container.querySelector<HTMLElement>('[data-testid="map-view"]')!;
     const zoomIn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
     while (zoomTransform(mapView).k < 4) {
@@ -423,29 +474,6 @@ describe("MapView (real pack)", () => {
       });
     }
     expect(zoomTransform(mapView).k).toBeGreaterThanOrEqual(4);
-    // placeRegionLabels runs on every zoom frame: the font is already at the clamped max.
-    expect(labelTexts()[0].getAttribute("font-size")).toBe(String(labelFontPx(4)));
-    expect(labelFontPx(4)).toBe(18);
-    // After the settle debounce, placements are recomputed for the new scale.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, LABEL_SETTLE_MS + 3000));
-    });
-    expect(labelGroups().length).toBeGreaterThanOrEqual(30);
-  }, 20000);
-
-  it("keeps leader-line labels off other regions; tiny domains label on water (F-32, Marville)", async () => {
-    await flushLabels();
-    // Tiny domains sit under the 24 px legibility gate at 1×; zoom in so Marville qualifies.
-    const mapView = container.querySelector<HTMLElement>('[data-testid="map-view"]')!;
-    const zoomIn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
-    while (zoomTransform(mapView).k < 4) {
-      act(() => {
-        zoomIn.click();
-      });
-    }
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, LABEL_SETTLE_MS + 3000));
-    });
     const projection = createMapProjection(FALLBACK_SIZE);
     const wallToleranceDeg = 0;
     let outside = 0;
@@ -474,39 +502,30 @@ describe("MapView (real pack)", () => {
     }
     expect(outside).toBeGreaterThan(0);
 
-    // Marville (tiny): dot marker stays, name comes from the label layer. F-37: at
-    // this zoom it can fit its name INSIDE (wrapped/tilted) — then the centre sits in
-    // its own region; an outside callout still sits on water/unclaimed land.
+    // Marville (tiny, whitelisted): dot marker stays, name comes from the label
+    // layer's fixed outside callout — its centre sits on water/unclaimed land.
     const marville = labelGroups().filter((g) => g.dataset.rl === "marville");
     expect(marville.length).toBeGreaterThan(0);
     const marvilleLabel = marville[0];
     const lonLat = projection.invert?.([Number(marvilleLabel.dataset.rlX), Number(marvilleLabel.dataset.rlY)]);
     const picked = pickDomain({ lon: lonLat![0], lat: lonLat![1] }, PLANET, 0);
-    if (marvilleLabel.dataset.rlLx === undefined) {
-      expect(picked).toBe("marville");
-    } else {
-      expect(picked).toBeNull();
-    }
+    expect(marvilleLabel.dataset.rlLx).not.toBeUndefined();
+    expect(picked).toBeNull();
     // The marker is a bare 44 px dot now — no floating name next to it.
     const marker = container.querySelector<HTMLButtonElement>('button[data-marker="marville"]')!;
     expect(marker.textContent).toBe("");
   }, 20000);
 
-  it("draws seam-crossing domains' names on both ±180 edges (F-32)", async () => {
+  it("draws seam-crossing domains' names on both ±180 edges, inside (F-32/F-43)", async () => {
     await flushLabels();
-    const zoomIn = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
-    const mapView = container.querySelector<HTMLElement>('[data-testid="map-view"]')!;
-    while (zoomTransform(mapView).k < 4) {
-      act(() => {
-        zoomIn.click();
-      });
-    }
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, LABEL_SETTLE_MS + 3000));
-    });
+    // F-43: limbo / domain-of-apocalypse / greenland are NOT whitelisted, so both
+    // seam sides render inside their borders — still one label per side.
     for (const id of ["limbo", "domain-of-apocalypse", "greenland"]) {
       const sides = labelGroups().filter((g) => g.dataset.rl === id);
       expect(sides.length, `${id} seam sides`).toBe(2);
+      for (const side of sides) {
+        expect(side.dataset.rlLx, `${id} must render inside (no callout)`).toBeUndefined();
+      }
       // The two anchors sit at opposite screen edges (different projected x).
       expect(sides[0].dataset.rlX).not.toBe(sides[1].dataset.rlX);
     }
@@ -683,11 +702,12 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
   }
 
   /** Screen-px text rects (centre + rotated-footprint half extents) of every accepted
-   *  label at zoom `k` — the same footprints `computeRegionLabels` de-collides on. */
-  function labelRects(items: readonly RegionLabelItem[], k: number) {
-    const fontPx = labelFontPx(k);
+   *  label at the 1× reference — the same footprints `computeRegionLabels` de-collides
+   *  on. F-43: fonts are fixed per item (`item.fontPx`), positions are 1× map px, so
+   *  the rects are zoom-invariant (gaps only grow with `k`). */
+  function labelRects(items: readonly RegionLabelItem[]) {
     return items.map((item) => {
-      const single = labelSizePx(item.name, fontPx);
+      const single = labelSizePx(item.name, item.fontPx);
       let widthPx = single.widthPx;
       let heightPx = single.heightPx;
       if (item.lines !== undefined && item.lines.length > 0) {
@@ -700,49 +720,83 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
       return {
         key: item.key,
         id: item.id,
-        cx: item.x * k,
-        cy: item.y * k,
+        cx: item.x,
+        cy: item.y,
         ex: foot.widthPx / 2,
         ey: foot.heightPx / 2,
       };
     });
   }
 
-  /** Asserts no two accepted label rects overlap at zoom `k` (4 px gap, as the placer
-   *  uses). F-37: wrapped labels reserve the multi-line box and tilted labels the
+  /** Asserts no two accepted label rects overlap at the 1× reference (4 px gap, as the
+   *  placer uses). F-37: wrapped labels reserve the multi-line box and tilted labels the
    *  rotated bounding box — the same footprints `computeRegionLabels` de-collides on. */
-  function expectNoLabelOverlap(items: readonly RegionLabelItem[], k: number): void {
-    const rects = labelRects(items, k);
+  function expectNoLabelOverlap(items: readonly RegionLabelItem[]): void {
+    const rects = labelRects(items);
     for (let i = 0; i < rects.length; i++) {
       for (let j = i + 1; j < rects.length; j++) {
         const a = rects[i];
         const b = rects[j];
         const overlap =
           Math.abs(a.cx - b.cx) < a.ex + b.ex + 4 && Math.abs(a.cy - b.cy) < a.ey + b.ey + 4;
-        expect(overlap, `${a.id} overlaps ${b.id} at k=${k}`).toBe(false);
+        expect(overlap, `${a.id} overlaps ${b.id}`).toBe(false);
       }
     }
   }
 
-  it("keeps Doomgard AND Higher Avalon labels at the zooms where one used to vanish (real pack)", async () => {
+  it("keeps Doomgard AND Higher Avalon labels at the 1× reference (real pack, F-43)", async () => {
     const { projection, occRings, unclRings, entries } = realPackInputs();
-    // Pre-fix: at k=1 Higher Avalon was dropped, at k=1.5 Doomgard was dropped, at k=2
-    // Doomgard was dropped again — whichever callout lost the greedy de-collision.
-    for (const k of [1, 1.5, 2]) {
-      const items = await computeRegionLabels({ projection, k, entries, occRings, unclRings });
-      const ids = new Set(items.map((item) => item.id));
-      // F-40: wall-kind domains never get a label entry, at any zoom.
-      expect(ids.has("the-shield"), `the-shield at k=${k}`).toBe(false);
-      expect(ids.has("doomgard"), `doomgard at k=${k}`).toBe(true);
-      expect(ids.has("higher-avalon"), `higher-avalon at k=${k}`).toBe(true);
-      expectNoLabelOverlap(items, k);
-      // Both are present at every zoom. F-37: either may now fit INSIDE its region
-      // (wrapped/tilted); outside placements still carry their leader anchor.
-      for (const id of ["doomgard", "higher-avalon"]) {
-        const item = items.find((i) => i.id === id)!;
-        if (!item.inside) expect(item.lx, `${id} leader at k=${k}`).not.toBeNull();
+    const items = await computeRegionLabels({ projection, k: 1, entries, occRings, unclRings });
+    const ids = new Set(items.map((item) => item.id));
+    // F-40: wall-kind domains never get a label entry.
+    expect(ids.has("the-shield")).toBe(false);
+    expect(ids.has("doomgard")).toBe(true);
+    expect(ids.has("higher-avalon")).toBe(true);
+    expectNoLabelOverlap(items);
+    // F-43: neither is whitelisted, so both render INSIDE their borders — no callout.
+    for (const id of ["doomgard", "higher-avalon"]) {
+      const item = items.find((i) => i.id === id)!;
+      expect(item.inside, `${id} must render inside`).toBe(true);
+      expect(item.lx).toBeNull();
+    }
+  }, 60000);
+
+  it("renders every non-whitelisted region inside; only the 8 whitelisted domains call out (F-43, real pack)", async () => {
+    const { projection, occRings, unclRings, entries } = realPackInputs();
+    const items = await computeRegionLabels({ projection, k: 1, entries, occRings, unclRings });
+    const byId = new Map<string, RegionLabelItem[]>();
+    for (const item of items) {
+      const list = byId.get(item.id) ?? [];
+      list.push(item);
+      byId.set(item.id, list);
+    }
+    // No item outside the whitelist may carry a callout leader.
+    for (const item of items) {
+      if (item.lx !== null) {
+        expect(CALLOUT_WHITELIST.has(item.id), `${item.id} may not call out`).toBe(true);
       }
     }
+    // Every placed non-whitelisted label is inside its borders at a ladder font.
+    for (const entry of entries) {
+      if (entry.prepared.feature.properties?.kind === "wall") continue;
+      for (const item of byId.get(entry.id) ?? []) {
+        if (CALLOUT_WHITELIST.has(entry.id)) continue;
+        expect(item.inside, `${entry.id} must render inside`).toBe(true);
+        expect(item.lx).toBeNull();
+        expect(item.fontPx).toBeGreaterThanOrEqual(LABEL_FONT_MIN_PX);
+        expect(item.fontPx).toBeLessThanOrEqual(LABEL_FONT_BASE_PX);
+      }
+    }
+    // Rare documented exception (PR notes): at the smallest 960×540 reference two
+    // regions cannot hold their name even at the 7 px floor — they get no permanent
+    // label there (they fit at normal desktop sizes). Everything else placed inside.
+    const unplaced = entries
+      .filter((entry) => entry.prepared.feature.properties?.kind !== "wall")
+      .filter((entry) => (byId.get(entry.id) ?? []).length === 0)
+      .map((entry) => entry.id)
+      .sort();
+    expect(unplaced).toEqual(["killville", "technopolis"]);
+    expectNoLabelOverlap(items);
   }, 60000);
 
   it("offsets two colliding outside callouts beside each other instead of dropping one (synthetic)", async () => {
@@ -783,14 +837,23 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
       mkEntry("region-b", "Southreach Fields", fb, { lon: -14, lat: 5 }),
     ];
     const occRings = [ringsOfPath(path(fa) ?? ""), ringsOfPath(path(fb) ?? "")];
-    const items = await computeRegionLabels({ projection, k: 1, entries, occRings, unclRings: [] });
+    // F-43: synthetic ids are outside the real whitelist — pass `calloutIds` so both
+    // still take the whitelisted outside-callout path this test exercises.
+    const items = await computeRegionLabels({
+      projection,
+      k: 1,
+      entries,
+      occRings,
+      unclRings: [],
+      calloutIds: new Set(["region-a", "region-b"]),
+    });
     // Pre-fix the second callout was dropped outright; now both render side by side.
     expect(items.map((item) => item.id).sort()).toEqual(["region-a", "region-b"]);
     for (const item of items) {
       expect(item.inside).toBe(false);
       expect(item.lx).not.toBeNull();
     }
-    expectNoLabelOverlap(items, 1);
+    expectNoLabelOverlap(items);
   }, 30000);
 
   /*
@@ -801,46 +864,48 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
    */
   it("never lets a callout leader or dot cross another label's text (F-42, real pack)", async () => {
     const { projection, occRings, unclRings, entries } = realPackInputs();
-    // Zooms where the pre-fix pack drew arrows over foreign names — including the
-    // reported New Quack City → The Far East crossing at k=3.
-    let itemsAtK3: RegionLabelItem[] = [];
-    for (const k of [1, 1.5, 2, 3, 4]) {
-      const items = await computeRegionLabels({ projection, k, entries, occRings, unclRings });
-      if (k === 3) itemsAtK3 = items;
-      const fontPx = labelFontPx(k);
+    // F-43: one fixed compute at the 1× reference — fonts and footprints are
+    // zoom-invariant, so checking the 1× screen geometry covers every zoom.
+    const items = await computeRegionLabels({ projection, k: 1, entries, occRings, unclRings });
+    // `placeRegionLabels` starts the leader at the underline point under the name
+    // and clips it before foreign text — simulate exactly that here. Items under
+    // the legibility gate paint nothing, so they neither clip nor get clipped.
+    const visible = items.filter((item) => item.regionPx >= DEFAULT_MIN_REGION_PX);
+    const rects = labelRects(visible);
+    for (const item of visible) {
+      if (item.lx === null || item.ly === null) continue;
       // `placeRegionLabels` starts the leader at the underline point under the name
       // and clips it before foreign text — simulate exactly that here.
-      const underlineY = fontPx * CALLOUT_UNDERLINE_Y_EM;
-      const pads = leaderStrokePads(fontPx);
+      const underlineY = item.fontPx * CALLOUT_UNDERLINE_Y_EM;
+      const pads = leaderStrokePads(item.fontPx);
       const clipPad = pads.linePad + 3;
-      const rects = labelRects(items, k);
-      for (const item of items) {
-        if (item.lx === null || item.ly === null) continue;
-        const sx = item.x * k;
-        const sy = item.y * k + underlineY;
-        const ex = item.lx * k;
-        const ey = item.ly * k;
-        const others = rects.filter((r) => r.key !== item.key);
-        const clip = clipLeaderEnd(sx, sy, ex, ey, others, clipPad);
-        // The segment the renderer actually draws must stay clear of every text rect.
+      const sx = item.x;
+      const sy = item.y + underlineY;
+      const ex = item.lx;
+      const ey = item.ly;
+      const others = rects.filter((r) => r.key !== item.key);
+      const clip = clipLeaderEnd(sx, sy, ex, ey, others, clipPad);
+      // The segment the renderer actually draws must stay clear of every text rect.
+      for (const r of others) {
+        expect(
+          segmentNearRect(sx, sy, clip.x, clip.y, r.cx, r.cy, r.ex, r.ey, 0),
+          `${item.id} drawn leader crosses ${r.id} text`,
+        ).toBe(false);
+      }
+      // The edge dot only survives an unclipped, clear run to the anchor.
+      if (clip.t >= 0.999) {
         for (const r of others) {
-          expect(
-            segmentNearRect(sx, sy, clip.x, clip.y, r.cx, r.cy, r.ex, r.ey, 0),
-            `${item.id} drawn leader crosses ${r.id} text at k=${k}`,
-          ).toBe(false);
-        }
-        // The edge dot only survives an unclipped, clear run to the anchor.
-        if (clip.t >= 0.999) {
-          for (const r of others) {
-            const dotHit = Math.abs(ex - r.cx) <= r.ex + pads.dotPad && Math.abs(ey - r.cy) <= r.ey + pads.dotPad;
-            expect(dotHit, `${item.id} dot lands on ${r.id} text at k=${k}`).toBe(false);
-          }
+          const dotHit = Math.abs(ex - r.cx) <= r.ex + pads.dotPad && Math.abs(ey - r.cy) <= r.ey + pads.dotPad;
+          expect(dotHit, `${item.id} dot lands on ${r.id} text`).toBe(false);
         }
       }
     }
-    // The reported pair still gets labels at the reported zoom — the fix relocates
-    // or shortens the callout, it does not silence it.
-    const ids = new Set(itemsAtK3.map((item) => item.id));
+    // The reported pair still gets labels — the fix relocates or shortens the
+    // callout, it does not silence it. Both are whitelisted (F-43), so callouts
+    // remain legal for them.
+    const ids = new Set(items.map((item) => item.id));
+    expect(CALLOUT_WHITELIST.has("new-quack-city")).toBe(true);
+    expect(CALLOUT_WHITELIST.has("the-far-east")).toBe(true);
     expect(ids.has("new-quack-city")).toBe(true);
     expect(ids.has("the-far-east")).toBe(true);
   }, 120000);
@@ -852,7 +917,7 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
     try {
       const items: RegionLabelItem[] = [
         // Inside label whose text the callout's leader would cross.
-        { key: "alpha:0", id: "alpha", name: "Alpha", color: "#fff", x: 300, y: 100, lx: null, ly: null, inside: true },
+        { key: "alpha:0", id: "alpha", name: "Alpha", color: "#fff", x: 300, y: 100, lx: null, ly: null, inside: true, fontPx: 11, regionPx: 100 },
         // Callout whose leader runs straight through Alpha's text rect.
         {
           key: "beta:0",
@@ -864,6 +929,8 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
           lx: 500,
           ly: 100,
           inside: false,
+          fontPx: 11,
+          regionPx: 100,
         },
         // A clear callout keeps its full leader and dot.
         {
@@ -876,6 +943,8 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
           lx: 800,
           ly: 300,
           inside: false,
+          fontPx: 11,
+          regionPx: 100,
         },
       ];
       act(() => root.render(<svg><RegionLabels items={items} /></svg>));
@@ -927,7 +996,7 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
     // And regions that only fit tilted come back with a rotation (Doomgard/Arachnia here).
     expect(items.some((item) => (item.rotationDeg ?? 0) !== 0)).toBe(true);
     // De-collision used the wrapped/rotated footprints: nothing overlaps.
-    expectNoLabelOverlap(items, 1);
+    expectNoLabelOverlap(items);
   }, 60000);
 
   it("renders wrapped lines as tspans and tilted labels with a rotate transform (F-37)", () => {
@@ -946,6 +1015,8 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
           lx: null,
           ly: null,
           inside: true,
+          fontPx: 11,
+          regionPx: 100,
           lines: ["Valley", "of Doom"],
         },
         {
@@ -958,6 +1029,8 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
           lx: null,
           ly: null,
           inside: true,
+          fontPx: 11,
+          regionPx: 100,
           rotationDeg: 61.3,
         },
         {
@@ -970,6 +1043,8 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
           lx: null,
           ly: null,
           inside: true,
+          fontPx: 11,
+          regionPx: 100,
         },
       ];
       act(() => root.render(<svg><RegionLabels items={items} /></svg>));
