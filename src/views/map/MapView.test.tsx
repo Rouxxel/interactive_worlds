@@ -724,6 +724,8 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
         cy: item.y,
         ex: foot.widthPx / 2,
         ey: foot.heightPx / 2,
+        // F-48: deferred labels only share the screen at their min zoom.
+        z: item.minZoom ?? 1,
       };
     });
   }
@@ -737,8 +739,11 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
       for (let j = i + 1; j < rects.length; j++) {
         const a = rects[i];
         const b = rects[j];
+        // F-48: mirrors `rectsOverlap` — separation is only required once both
+        // labels are visible, i.e. scaled by the larger min zoom.
+        const z = Math.max(a.z, b.z);
         const overlap =
-          Math.abs(a.cx - b.cx) < a.ex + b.ex + 4 && Math.abs(a.cy - b.cy) < a.ey + b.ey + 4;
+          Math.abs(a.cx - b.cx) * z < a.ex + b.ex + 4 && Math.abs(a.cy - b.cy) * z < a.ey + b.ey + 4;
         expect(overlap, `${a.id} overlaps ${b.id}`).toBe(false);
       }
     }
@@ -787,17 +792,77 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
         expect(item.fontPx).toBeLessThanOrEqual(LABEL_FONT_BASE_PX);
       }
     }
-    // Rare documented exception (PR notes): at the smallest 960×540 reference two
-    // regions cannot hold their name even at the 7 px floor — they get no permanent
-    // label there (they fit at normal desktop sizes). Everything else placed inside.
+    // F-48: at the smallest 960×540 reference neither region fits inside even at
+    // the 7 px floor — but they are no longer dropped: the compute retries them at
+    // higher reference zooms and tags the item with the zoom its inside-fit was
+    // validated at, so the name appears once there is room (inside, never outside).
     const unplaced = entries
       .filter((entry) => entry.prepared.feature.properties?.kind !== "wall")
       .filter((entry) => (byId.get(entry.id) ?? []).length === 0)
       .map((entry) => entry.id)
       .sort();
-    expect(unplaced).toEqual(["killville", "technopolis"]);
+    expect(unplaced).toEqual([]);
+    for (const id of ["killville", "technopolis"]) {
+      const item = items.find((i) => i.id === id);
+      expect(item, `${id} must render inside at some zoom`).toBeDefined();
+      expect(item!.inside).toBe(true);
+      expect(item!.lx).toBeNull();
+      expect(item!.minZoom).toBeGreaterThan(1);
+    }
     expectNoLabelOverlap(items);
   }, 60000);
+
+  it("keeps Technopolis and Killville inside-labelled at desktop reference sizes (F-48, real pack)", async () => {
+    // 1366×768-class viewport: both must produce inside placements at the 1×
+    // reference (no min-zoom deferral needed at desktop sizes).
+    const projection = createMapProjection({ width: 1366, height: 768 }, 48);
+    const { occRings, unclRings, entries } = realPackInputs(projection);
+    const items = await computeRegionLabels({ projection, k: 1, entries, occRings, unclRings });
+    for (const id of ["technopolis", "killville"]) {
+      const item = items.find((i) => i.id === id);
+      expect(item, `${id} must render inside at 1366x768`).toBeDefined();
+      expect(item!.inside).toBe(true);
+      expect(item!.lx).toBeNull();
+      expect(item!.minZoom).toBe(1);
+    }
+    expectNoLabelOverlap(items);
+  }, 60000);
+
+  it("gates a min-zoom label out below its validated zoom and in at it (F-48)", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      const items: RegionLabelItem[] = [
+        {
+          key: "technopolis:0",
+          id: "technopolis",
+          name: "Technopolis",
+          color: "#ffffff",
+          x: 100,
+          y: 100,
+          lx: null,
+          ly: null,
+          inside: true,
+          fontPx: 9,
+          regionPx: 80,
+          minZoom: 2,
+        },
+      ];
+      act(() => root.render(<svg><RegionLabels items={items} /></svg>));
+      const svg = container.querySelector("svg")!;
+      const group = () => container.querySelector<SVGGElement>("g[data-rl]")!;
+      // Below the validated zoom the name stays hidden even though regionPx passes.
+      placeRegionLabels(svg, zoomIdentity);
+      expect(group().getAttribute("visibility")).toBe("hidden");
+      // At the validated zoom the inside label shows.
+      placeRegionLabels(svg, zoomIdentity.scale(2));
+      expect(group().getAttribute("visibility")).toBe("visible");
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
 
   it("offsets two colliding outside callouts beside each other instead of dropping one (synthetic)", async () => {
     const projection = createMapProjection(FALLBACK_SIZE);
