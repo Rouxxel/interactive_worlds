@@ -4,6 +4,8 @@ This guide takes a new fictional world from a reference map to a merged pull req
 
 The contract behind it is ARCHITECTURE.md §5 "Worlds" ([`documentation/specs/ARCHITECTURE.md`](../specs/ARCHITECTURE.md)) and the PRD section "Delta: Multi-world readiness" ([`documentation/specs/PRD.md`](../specs/PRD.md)). In short, a world is **data, one registry line and a theme**. Views, UI components, the store, the loader, the schema and the tests are generic, and they pick the new world up by themselves.
 
+For the *why* behind the geometry rules and the full label-system contract (placement order, callout whitelist, per-view behaviour, pitfalls), read [`world-geometry-and-labels.md`](world-geometry-and-labels.md) — the playbook distilled from building Battleworld.
+
 Two worked examples are used throughout:
 
 - **Battleworld** (`public/data/battleworld/`): the real, registered world, with 41 domains and its own `battleworld` theme.
