@@ -1,6 +1,6 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import {
   BufferGeometry,
   Color,
@@ -19,6 +19,7 @@ import type { LonLat } from "../../geo/coords.ts";
 import type { FillPalette } from "../../geo/fillTexture.ts";
 import { appStore, useAppState } from "../../state/store.ts";
 import type { AppState, AppStore } from "../../state/store.ts";
+import CompassRose, { compassRotationDeg } from "../../ui/CompassRose.tsx";
 import { DRAWER_QUERY, SHEET_COLLAPSED } from "../../ui/Inspector.tsx";
 import { useSelectionPulse } from "../../ui/selectionPulse.ts";
 import Tooltip from "../../ui/Tooltip.tsx";
@@ -640,6 +641,27 @@ function PulseProjector({ registry }: { registry: MarkerRegistry }) {
   return null;
 }
 
+/**
+ * Inside the `<Canvas>`: counter-rotates the compass rose's marker ring with the camera
+ * azimuth every frame (F-47), so the rose keeps indicating world north while the globe spins.
+ * The azimuth is `atan2(x, z)` of the camera position — the same angle OrbitControls reports
+ * as `getAzimuthalAngle()` (three's `Spherical.theta`). Mount it after the controls and the
+ * camera focus so it sees the camera's final position for the frame; like every `useFrame`
+ * it freezes while the keep-alive view is hidden (`frameloop="never"`), which is correct —
+ * the rose resumes with the scene. Writes the CSS transform straight onto the ring `<g>`,
+ * the same direct-DOM pattern as `MarkerProjector` (no React re-render).
+ */
+function CompassRoseProjector({ ringRef }: { ringRef: RefObject<SVGGElement | null> }) {
+  const camera = useThree((state) => state.camera);
+  useFrame(() => {
+    const ring = ringRef.current;
+    if (ring === null) return;
+    const azimuth = Math.atan2(camera.position.x, camera.position.z);
+    ring.style.transform = `rotate(${compassRotationDeg(azimuth).toFixed(3)}deg)`;
+  });
+  return null;
+}
+
 interface GlobePulseLayerProps {
   registry: MarkerRegistry;
   /** Defaults to the app-wide store; tests pass their own. */
@@ -696,6 +718,10 @@ export default function GlobeView({ active = true }: { active?: boolean }) {
   const labelSetRef = useRef<GlobeLabels>({ items: [], isFree: () => true, isWater: () => true });
   const [labels, setLabels] = useState<GlobeLabelItem[]>([]);
   const rootRef = useRef<HTMLDivElement>(null);
+  // F-47 compass rose: the DOM overlay's rotating marker ring, written per frame by
+  // `CompassRoseProjector` inside the canvas.
+  const roseRingRef = useRef<SVGGElement>(null);
+  const selectedId = useAppState(selectSelectedId);
   const [viewportHeight, setViewportHeight] = useState(0);
 
   // Label placement depends on the viewport height (px-per-degree); recompute when it
@@ -760,6 +786,8 @@ export default function GlobeView({ active = true }: { active?: boolean }) {
           <MarkerProjector registry={markers} />
           <LabelProjector registry={labelRegistry} labels={labelSetRef} />
           <PulseProjector registry={pulses} />
+          {/* Last, so it reads the camera after controls.update() and the camera focus. */}
+          <CompassRoseProjector ringRef={roseRingRef} />
         </MountInNextTask>
       </Canvas>
     ),
@@ -773,6 +801,9 @@ export default function GlobeView({ active = true }: { active?: boolean }) {
       <div aria-hidden="true" className="scanlines pointer-events-none absolute inset-0" />
       <GlobePulseLayer registry={pulses} />
       <MarkerLayer registry={markers} labelRegistry={labelRegistry} labels={labels} />
+      {/* F-47: floating at the bottom-right corner (where the map keeps its zoom pair); the
+          marker ring counter-rotates with camera azimuth via `CompassRoseProjector`. */}
+      <CompassRose inspectorOpen={selectedId !== null} ringRef={roseRingRef} />
       <GlobeTooltip position={pointer} />
     </div>
   );
