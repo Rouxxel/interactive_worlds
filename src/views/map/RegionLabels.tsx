@@ -178,6 +178,171 @@ function rectsOverlap(a: LabelRect, b: LabelRect): boolean {
   );
 }
 
+// F-42 (user report #157): label-vs-label de-collision (F-36) never checked the
+// callout's leader/arrow geometry, so a leader could paint across another region's
+// name (New Quack City's arrow over The Far East's title). A placed callout's
+// leader stroke — the segment plus the edge dot — is now an obstacle in the same
+// pass: a candidate is rejected when its own leader crosses a placed label's text
+// rect, or when a placed leader crosses the candidate's text rect.
+
+/** A callout leader in screen px: the segment the F-35 line paints plus the edge dot. */
+export interface LeaderStroke {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  /** Px clearance the line needs around a foreign text rect (stroke reach + text halo). */
+  linePad: number;
+  /** Px clearance the edge dot needs around a foreign text rect (radius + stroke + halo). */
+  dotPad: number;
+}
+
+/**
+ * F-42 clearance for a callout leader/dot against another label's text rect: the
+ * painted stroke reach (halo half-width for the leader, radius + stroke for the dot)
+ * plus ~1.5 px for the foreign text's own 3 px `bg` halo.
+ */
+export function leaderStrokePads(fontPx: number): { linePad: number; dotPad: number } {
+  const scale = fontPx / LABEL_FONT_BASE_PX;
+  return {
+    linePad: ((CALLOUT_CORE_PX + 2 * CALLOUT_OUTLINE_PX) * scale) / 2 + 1.5,
+    // dotR = fontPx * 0.22, dot stroke = fontPx * 0.13 → reach = fontPx * 0.285.
+    dotPad: fontPx * 0.285 + 1.5,
+  };
+}
+
+/**
+ * True when segment (x1,y1)→(x2,y2) passes within `pad` px of the rect centred at
+ * (cx,cy) with half extents (ex,ey) — a Liang–Barsky clip against the padded box.
+ */
+export function segmentNearRect(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  cx: number,
+  cy: number,
+  ex: number,
+  ey: number,
+  pad: number,
+): boolean {
+  const minX = cx - ex - pad;
+  const maxX = cx + ex + pad;
+  const minY = cy - ey - pad;
+  const maxY = cy + ey + pad;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  let t0 = 0;
+  let t1 = 1;
+  for (const [p, q] of [
+    [-dx, x1 - minX],
+    [dx, maxX - x1],
+    [-dy, y1 - minY],
+    [dy, maxY - y1],
+  ] as const) {
+    if (p === 0) {
+      if (q < 0) return false;
+      continue;
+    }
+    const t = q / p;
+    if (p < 0) {
+      // Entering boundary: raises the earliest surviving t.
+      if (t > t1) return false;
+      if (t > t0) t0 = t;
+    } else {
+      // Leaving boundary: lowers the latest surviving t.
+      if (t < t0) return false;
+      if (t < t1) t1 = t;
+    }
+  }
+  return true;
+}
+
+/** True when a `LeaderStroke` touches a label text rect (line within `linePad`, dot within `dotPad`). */
+export function leaderHitsRect(
+  leader: LeaderStroke,
+  cx: number,
+  cy: number,
+  ex: number,
+  ey: number,
+): boolean {
+  if (segmentNearRect(leader.x1, leader.y1, leader.x2, leader.y2, cx, cy, ex, ey, leader.linePad)) {
+    return true;
+  }
+  return Math.abs(leader.x2 - cx) <= ex + leader.dotPad && Math.abs(leader.y2 - cy) <= ey + leader.dotPad;
+}
+
+/** A label text rect used as a leader-clipping obstacle, in screen px. */
+export interface ClipRect {
+  cx: number;
+  cy: number;
+  ex: number;
+  ey: number;
+}
+
+/** True when point (px,py) lies inside the rect padded by `pad` on every side. */
+export function pointNearRect(px: number, py: number, cx: number, cy: number, ex: number, ey: number, pad: number): boolean {
+  return Math.abs(px - cx) <= ex + pad && Math.abs(py - cy) <= ey + pad;
+}
+
+/**
+ * F-42: where a callout leader must stop so its stroke stays `pad` px clear of every
+ * rect in `rects` (the OTHER labels' text). Returns the point at fraction `t` of the
+ * segment S→E (`t` = 1 when nothing blocks it, smaller when clipped, 0 when the start
+ * itself is inside a padded rect). Liang–Barsky entry parameter per rect, earliest wins.
+ */
+export function clipLeaderEnd(
+  sx: number,
+  sy: number,
+  ex: number,
+  ey: number,
+  rects: readonly ClipRect[],
+  pad: number,
+): { x: number; y: number; t: number } {
+  const dx = ex - sx;
+  const dy = ey - sy;
+  let t = 1;
+  for (const r of rects) {
+    const minX = r.cx - r.ex - pad;
+    const maxX = r.cx + r.ex + pad;
+    const minY = r.cy - r.ey - pad;
+    const maxY = r.cy + r.ey + pad;
+    let t0 = 0;
+    let t1 = 1;
+    let hit = true;
+    for (const [p, q] of [
+      [-dx, sx - minX],
+      [dx, maxX - sx],
+      [-dy, sy - minY],
+      [dy, maxY - sy],
+    ] as const) {
+      if (p === 0) {
+        if (q < 0) {
+          hit = false;
+          break;
+        }
+        continue;
+      }
+      const u = q / p;
+      if (p < 0) {
+        if (u > t1) {
+          hit = false;
+          break;
+        }
+        if (u > t0) t0 = u;
+      } else {
+        if (u < t0) {
+          hit = false;
+          break;
+        }
+        if (u < t1) t1 = u;
+      }
+    }
+    if (hit && t0 < t) t = Math.max(0, t0);
+  }
+  return { x: sx + dx * t, y: sy + dy * t, t };
+}
+
 /** Half extents of a placement's on-screen footprint (rotated bounding box, F-37). */
 function placementHalfExtents(placement: LabelPlacement): { ex: number; ey: number } {
   const foot = rotatedLabelFootprint(placement.widthPx, placement.heightPx, placement.rotationDeg ?? 0);
@@ -400,14 +565,52 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
   // labels therefore never render on top of each other, and neither silently wins.
   candidates.sort((a, b) => b.entry.area - a.entry.area);
   const occupied: LabelRect[] = [];
+  /** Accepted callouts' leader strokes in compute-`k` screen px — obstacles for later labels (F-42). */
+  const placedLeaders: LeaderStroke[] = [];
   const accepted: { entry: PreparedLabelDomain; placement: LabelPlacement; center: LabelPoint }[] = [];
+  const strokePads = leaderStrokePads(fontPx);
+  // The underline offset `placeRegionLabels` gives the leader's label-side end.
+  const underlineYPx = fontPx * CALLOUT_UNDERLINE_Y_EM;
   for (const candidate of candidates) {
     const { placement } = candidate;
     // F-37: de-collide on the rotated bounding box, not the unrotated label rect.
     const half = placementHalfExtents(placement);
     const rect: LabelRect = { cx: candidate.cx, cy: candidate.cy, ex: half.ex, ey: half.ey };
-    if (!occupied.some((other) => rectsOverlap(other, rect))) {
+    // The leader stroke this placement would paint from a candidate centre: from the
+    // underline point under the name to the fixed region-edge anchor (it re-aims when
+    // the label is relocated). `null` for inside placements and degenerate leaders —
+    // the same cases `placeRegionLabels` hides the callout for.
+    const strokeAt = (cx: number, cy: number): LeaderStroke | null => {
+      if (placement.leaderTo === null) return null;
+      const p = project1x(placement.leaderTo.lon, placement.leaderTo.lat);
+      if (p === null) return null;
+      const a = { x: p[0] * k, y: p[1] * k };
+      if (Math.hypot(a.x - cx, a.y - cy) < 1) return null;
+      return { x1: cx, y1: cy + underlineYPx, x2: a.x, y2: a.y, ...strokePads };
+    };
+    // F-42: a position is blocked when its rect overlaps a placed label, its own
+    // leader crosses a placed label's text, or a placed leader crosses its text.
+    const blocked = (r: LabelRect, stroke: LeaderStroke | null): boolean => {
+      for (const other of occupied) {
+        if (rectsOverlap(other, r)) return true;
+        if (stroke !== null && leaderHitsRect(stroke, other.cx, other.cy, other.ex, other.ey)) {
+          return true;
+        }
+      }
+      for (const lead of placedLeaders) {
+        if (leaderHitsRect(lead, r.cx, r.cy, r.ex, r.ey)) return true;
+      }
+      return false;
+    };
+    const stroke = strokeAt(candidate.cx, candidate.cy);
+    // F-42: the placement engine's spot wins whenever its rect is legal — the exact
+    // pre-F-42 rule, so arrow-awareness never costs a label its designed position.
+    // Leaders that still reach foreign text are handled twice over: offsets below
+    // prefer arrow-clean spots, and `placeRegionLabels` shortens the drawn leader
+    // before the text (`clipLeaderEnd`) instead of dropping the name.
+    if (!occupied.some((o) => rectsOverlap(o, rect))) {
       occupied.push(rect);
+      if (stroke !== null) placedLeaders.push(stroke);
       accepted.push({ entry: candidate.entry, placement, center: placement.center });
       continue;
     }
@@ -421,18 +624,33 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
       ldx = b.x - a.x;
       ldy = b.y - a.y;
     }
-    for (const [ox, oy] of labelCollisionOffsets(ldx, ldy, placement.widthPx, placement.heightPx)) {
-      const moved = moveCenter(candidate, ox, oy);
-      if (moved === null) continue;
-      const movedRect: LabelRect = { cx: moved.cx, cy: moved.cy, ex: half.ex, ey: half.ey };
-      if (occupied.some((other) => rectsOverlap(other, movedRect))) continue;
-      if (!relocatedValid(candidate, moved.center)) continue;
-      occupied.push(movedRect);
-      accepted.push({ entry: candidate.entry, placement, center: moved.center });
-      break;
+    const offsets = labelCollisionOffsets(ldx, ldy, placement.widthPx, placement.heightPx);
+    const tryOffset = (arrowAware: boolean): boolean => {
+      for (const [ox, oy] of offsets) {
+        const moved = moveCenter(candidate, ox, oy);
+        if (moved === null) continue;
+        const movedRect: LabelRect = { cx: moved.cx, cy: moved.cy, ex: half.ex, ey: half.ey };
+        const movedStroke = strokeAt(moved.cx, moved.cy);
+        if (arrowAware ? blocked(movedRect, movedStroke) : occupied.some((o) => rectsOverlap(o, movedRect))) {
+          continue;
+        }
+        if (!relocatedValid(candidate, moved.center)) continue;
+        occupied.push(movedRect);
+        if (movedStroke !== null) placedLeaders.push(movedStroke);
+        accepted.push({ entry: candidate.entry, placement, center: moved.center });
+        return true;
+      }
+      return false;
+    };
+    // F-42: prefer a spot whose leader also clears every placed text rect; when the
+    // cluster is too tight for that (a leader anchor can sit inside foreign text, so
+    // no offset can ever clear it), take the nearest rect-legal spot anyway — the
+    // renderer then SHORTENS the leader before the foreign text (`placeRegionLabels`)
+    // instead of dropping the name, preserving F-36/F-41's never-drop rule.
+    if (!tryOffset(true) && !tryOffset(false)) {
+      // No legal non-overlapping spot at this zoom: the label is gated out — the same
+      // consistent rule for every label, never an arbitrary winner-takes-all.
     }
-    // No legal non-overlapping spot at this zoom: the label is gated out — the same
-    // consistent rule for every label, never an arbitrary winner-takes-all.
   }
 
   const items: RegionLabelItem[] = [];
@@ -484,25 +702,65 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
   const underlineY = fontPx * CALLOUT_UNDERLINE_Y_EM;
   const dotR = fontPx * 0.22;
   const dotW = fontPx * 0.13;
+  const strokePads = leaderStrokePads(fontPx);
+  // F-42 pass 1: place every label and collect its screen-space text rect (the
+  // rotated footprint `RegionLabels` baked into `data-rl-foot*`, scaled to `fontPx`)
+  // plus its leader's far endpoint. Pass 2 clips each leader before the OTHER
+  // labels' text, so an arrow never paints across a name even when de-collision
+  // could not find an arrow-clean spot.
+  interface PlacedLabel {
+    group: SVGGElement;
+    cx: number;
+    cy: number;
+    ex: number;
+    ey: number;
+    leaderEnd: { x: number; y: number } | null;
+  }
+  const placed: PlacedLabel[] = [];
   for (const group of root.querySelectorAll<SVGGElement>("g[data-rl]")) {
     const cx = t.x + t.k * Number(group.dataset.rlX);
     const cy = t.y + t.k * Number(group.dataset.rlY);
     group.setAttribute("transform", `translate(${cx} ${cy})`);
     const text = group.querySelector<SVGTextElement>("[data-rl-text]");
     text?.setAttribute("font-size", String(fontPx));
-
+    const footW = Number(group.dataset.rlFootw) * scale;
+    const footH = Number(group.dataset.rlFooth) * scale;
     const lxRaw = group.dataset.rlLx;
-    if (lxRaw === undefined) continue;
-    const lx = t.x + t.k * Number(lxRaw);
-    const ly = t.y + t.k * Number(group.dataset.rlLy);
-    const dx = lx - cx;
-    const dy = ly - cy;
+    const leaderEnd =
+      lxRaw === undefined
+        ? null
+        : { x: t.x + t.k * Number(lxRaw), y: t.y + t.k * Number(group.dataset.rlLy) };
+    placed.push({ group, cx, cy, ex: footW / 2, ey: footH / 2, leaderEnd });
+  }
+  for (const p of placed) {
+    const { group } = p;
+    if (p.leaderEnd === null) continue;
+    const lx = p.leaderEnd.x;
+    const ly = p.leaderEnd.y;
+    const dx = lx - p.cx;
+    const dy = ly - p.cy;
     const length = Math.hypot(dx, dy);
     const halo = group.querySelector<SVGLineElement>("[data-rl-halo]");
     const line = group.querySelector<SVGLineElement>("[data-rl-line]");
     const underline = group.querySelector<SVGLineElement>("[data-rl-underline]");
     const dot = group.querySelector<SVGCircleElement>("[data-rl-dot]");
     if (line === null || dot === null || length < 1) {
+      halo?.setAttribute("visibility", "hidden");
+      line?.setAttribute("visibility", "hidden");
+      underline?.setAttribute("visibility", "hidden");
+      dot?.setAttribute("visibility", "hidden");
+      continue;
+    }
+    // F-42: stop the leader where its stroke first reaches another label's text
+    // (pad covers the line's reach plus its round cap), and only keep the edge dot
+    // when the full leader reaches the anchor clear of every text rect.
+    const others: ClipRect[] = [];
+    for (const q of placed) {
+      if (q.group !== group) others.push({ cx: q.cx, cy: q.cy, ex: q.ex, ey: q.ey });
+    }
+    const clip = clipLeaderEnd(p.cx, p.cy + underlineY, lx, ly, others, strokePads.linePad + 3);
+    const dotClear = others.every((r) => !pointNearRect(lx, ly, r.cx, r.cy, r.ex, r.ey, strokePads.dotPad));
+    if (clip.t <= 0.02) {
       halo?.setAttribute("visibility", "hidden");
       line?.setAttribute("visibility", "hidden");
       underline?.setAttribute("visibility", "hidden");
@@ -517,8 +775,8 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
       el?.removeAttribute("visibility");
       el?.setAttribute("x1", "0");
       el?.setAttribute("y1", String(underlineY));
-      el?.setAttribute("x2", String(dx));
-      el?.setAttribute("y2", String(dy));
+      el?.setAttribute("x2", String(clip.x - p.cx));
+      el?.setAttribute("y2", String(clip.y - p.cy));
     }
     halo?.setAttribute("stroke-width", String(haloW));
     line?.setAttribute("stroke-width", String(coreW));
@@ -530,11 +788,15 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
     underline?.setAttribute("x2", String(halfUnderline));
     underline?.setAttribute("y2", String(underlineY));
     underline?.setAttribute("stroke-width", String(coreW));
-    dot.removeAttribute("visibility");
-    dot.setAttribute("cx", String(dx));
-    dot.setAttribute("cy", String(dy));
-    dot.setAttribute("r", String(dotR));
-    dot.setAttribute("stroke-width", String(dotW));
+    if (clip.t >= 0.999 && dotClear) {
+      dot.removeAttribute("visibility");
+      dot.setAttribute("cx", String(dx));
+      dot.setAttribute("cy", String(dy));
+      dot.setAttribute("r", String(dotR));
+      dot.setAttribute("stroke-width", String(dotW));
+    } else {
+      dot.setAttribute("visibility", "hidden");
+    }
   }
 }
 
@@ -552,7 +814,20 @@ interface RegionLabelsProps {
 export function RegionLabels({ items }: RegionLabelsProps) {
   return (
     <g className="pointer-events-none font-mono text-mono uppercase" aria-hidden="true">
-      {items.map((item) => (
+      {items.map((item) => {
+        // F-42: the rotated text footprint at the base font, baked into data attrs so
+        // `placeRegionLabels` can clip leaders against every label's text rect each
+        // frame (it scales linearly with the live `fontPx`).
+        const base = labelSizePx(item.name, LABEL_FONT_BASE_PX);
+        let footW = base.widthPx;
+        let footH = base.heightPx;
+        if (item.lines !== undefined && item.lines.length > 0) {
+          const charW = base.widthPx / Math.max(1, item.name.trim().length);
+          footW = Math.ceil(Math.max(...item.lines.map((line) => line.length)) * charW);
+          footH = base.heightPx * item.lines.length;
+        }
+        const foot = rotatedLabelFootprint(footW, footH, item.rotationDeg ?? 0);
+        return (
         <g
           key={item.key}
           data-rl={item.id}
@@ -561,6 +836,8 @@ export function RegionLabels({ items }: RegionLabelsProps) {
           data-rl-lx={item.lx ?? undefined}
           data-rl-ly={item.ly ?? undefined}
           data-rl-chars={item.name.length}
+          data-rl-footw={foot.widthPx}
+          data-rl-footh={foot.heightPx}
         >
           {item.lx !== null && item.ly !== null && (
             <>
@@ -604,7 +881,8 @@ export function RegionLabels({ items }: RegionLabelsProps) {
                 ))}
           </text>
         </g>
-      ))}
+        );
+      })}
     </g>
   );
 }

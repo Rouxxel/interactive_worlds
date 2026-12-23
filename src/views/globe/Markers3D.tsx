@@ -21,8 +21,12 @@ import {
   LABEL_LINE_EM,
   labelCollisionOffsets,
   labelSizePx,
+  leaderHitsRect,
+  leaderStrokePads,
+  clipLeaderEnd,
+  pointNearRect,
 } from "../map/RegionLabels.tsx";
-import type { PreparedLabelDomain } from "../map/RegionLabels.tsx";
+import type { LeaderStroke, PreparedLabelDomain } from "../map/RegionLabels.tsx";
 
 /** Minimum hit target of a marker, in CSS px (AESTHETICS.md §8 touch targets). */
 export const MARKER_HIT_PX = 44;
@@ -573,7 +577,15 @@ export class LabelRegistry {
 }
 
 const labelScratch = new Vector3();
-const acceptedLabels: { x: number; y: number; w: number; h: number }[] = [];
+/**
+ * Accepted label rects (centre + rotated-footprint size) plus, for callouts, the
+ * leader stroke they paint — F-42 makes both obstacles for later labels, exactly
+ * like the map's `computeRegionLabels` pass.
+ */
+const acceptedLabels: { key: string; x: number; y: number; w: number; h: number; leader: LeaderStroke | null }[] = [];
+/** The leader's label-side end sits this far below the label centre (F-35 underline point). */
+const LEADER_UNDERLINE_OFFSET_PX = LABEL_FONT_BASE_PX * CALLOUT_UNDERLINE_Y_EM;
+const LEADER_STROKE_PADS = leaderStrokePads(LABEL_FONT_BASE_PX);
 
 /** Hides a label's leader, underline and edge dot (the text stays governed by `placeMarker`). */
 function hideLabelLeader(parts: LabelParts): void {
@@ -707,18 +719,23 @@ function offsetCenter(
   return vec3ToLonLat(labelScratch);
 }
 
-/** Draws (or hides) the leader, underline and edge dot for an accepted label, in label-local px. */
+/**
+ * Draws (or hides) the leader, underline and edge dot for an accepted label, in
+ * label-local px. `leaderEnd` is the screen point the leader stops at — the region-edge
+ * anchor, or the F-42 clip point where it must yield to another label's text — and
+ * `drawDot` keeps the edge dot only when the full leader reaches the anchor clear of
+ * every text rect.
+ */
 function placeLabelLeader(
   parts: LabelParts,
   item: GlobeLabelItem,
   center: { x: number; y: number },
-  camera: Camera,
-  size: { width: number; height: number },
+  leaderEnd: { x: number; y: number } | null,
+  drawDot: boolean,
 ): void {
   const { halo, line, underline, dot } = parts;
-  const leader = leaderScreenPoint(item, camera, size);
-  const dx = leader === null ? Number.NaN : leader.x - center.x;
-  const dy = leader === null ? Number.NaN : leader.y - center.y;
+  const dx = leaderEnd === null ? Number.NaN : leaderEnd.x - center.x;
+  const dy = leaderEnd === null ? Number.NaN : leaderEnd.y - center.y;
   const length = Math.hypot(dx, dy);
   if (halo === null || line === null || dot === null || !Number.isFinite(length) || length < 1) {
     hideLabelLeader(parts);
@@ -745,9 +762,13 @@ function placeLabelLeader(
     el.setAttribute("y2", String(y2));
   }
   underline?.removeAttribute("visibility");
-  dot.removeAttribute("visibility");
-  dot.setAttribute("cx", String(x2));
-  dot.setAttribute("cy", String(y2));
+  if (drawDot) {
+    dot.removeAttribute("visibility");
+    dot.setAttribute("cx", String(x2));
+    dot.setAttribute("cy", String(y2));
+  } else {
+    dot.setAttribute("visibility", "hidden");
+  }
 }
 
 /**
@@ -768,6 +789,8 @@ export function projectGlobeLabels(
   const fov = camera instanceof PerspectiveCamera ? camera.fov : LABEL_FOV_DEG;
   const focalPx = size.height > 0 ? size.height / 2 / Math.tan((fov * Math.PI) / 360) : 0;
   acceptedLabels.length = 0;
+  // F-42: leaders draw in a second pass, after every label's final rect is known.
+  const drawList: { parts: LabelParts; item: GlobeLabelItem; placed: { x: number; y: number } }[] = [];
   for (const item of labels.items) {
     const parts = registry.get(item.key);
     if (parts === undefined) continue;
@@ -789,11 +812,43 @@ export function projectGlobeLabels(
       );
     let placed: { x: number; y: number } | null = null;
     if (point !== null) {
+      // F-42: the leader stroke this callout would paint from a candidate centre —
+      // from the underline point under the name to the fixed region-edge anchor —
+      // plus every accepted label's stroke, are obstacles alongside the text rects.
+      const leaderEnd = leaderScreenPoint(item, camera, size);
+      const strokeAt = (x: number, y: number): LeaderStroke | null => {
+        if (leaderEnd === null) return null;
+        // `placeLabelLeader` hides the callout when the anchor sits under the name.
+        if (Math.hypot(leaderEnd.x - x, leaderEnd.y - y) < 1) return null;
+        return {
+          x1: x,
+          y1: y + LEADER_UNDERLINE_OFFSET_PX,
+          x2: leaderEnd.x,
+          y2: leaderEnd.y,
+          ...LEADER_STROKE_PADS,
+        };
+      };
+      const blockedAt = (x: number, y: number): boolean => {
+        if (overlaps(x, y)) return true;
+        const stroke = strokeAt(x, y);
+        const ex = w / 2;
+        const ey = h / 2;
+        for (const other of acceptedLabels) {
+          if (stroke !== null && leaderHitsRect(stroke, other.x, other.y, other.w / 2, other.h / 2)) {
+            return true;
+          }
+          if (other.leader !== null && leaderHitsRect(other.leader, x, y, ex, ey)) return true;
+        }
+        return false;
+      };
       // F-41: a callout whose rect left free space (`free === false`) takes the same
       // offset path as a colliding label — it fans out to the nearest legal spot
       // rather than always losing its name (the Eye of Agamotto sits in a free-space
       // channel between Doomgard and Doomstadt where the fixed anchor almost never
       // keeps its whole rect clear).
+      // F-42: a free, non-overlapping spot is kept as-is — the exact pre-F-42 rule.
+      // Leaders that still reach foreign text are handled twice over: offsets prefer
+      // arrow-clean spots, and pass 2 shortens the drawn leader (`clipLeaderEnd`).
       if (point.free && !overlaps(point.x, point.y)) {
         placed = point;
       } else {
@@ -804,21 +859,31 @@ export function projectGlobeLabels(
         // ground, outside callouts keep their rect on free space. Only when no offset
         // qualifies is the label gated out — the same rule the map's
         // `computeRegionLabels` applies, never winner-takes-all.
-        const leader = leaderScreenPoint(item, camera, size);
-        const ldx = leader === null ? 0 : leader.x - point.x;
-        const ldy = leader === null ? 0 : leader.y - point.y;
-        for (const [ox, oy] of labelCollisionOffsets(ldx, ldy, w, h)) {
-          const cx = point.x + ox;
-          const cy = point.y + oy;
-          if (overlaps(cx, cy)) continue;
-          const center = offsetCenter(item, { x: ox, y: oy }, camera, point.pxPerRad, point.g);
-          if (center === null) continue;
-          const valid = item.inside
-            ? !labels.isFree(center.lon, center.lat)
-            : outsideStillFree(item, center, labels.isFree, point.pxPerRad, point.g);
-          if (!valid) continue;
-          placed = { x: cx, y: cy };
-          break;
+        const ldx = leaderEnd === null ? 0 : leaderEnd.x - point.x;
+        const ldy = leaderEnd === null ? 0 : leaderEnd.y - point.y;
+        const offsets = labelCollisionOffsets(ldx, ldy, w, h);
+        const tryOffsets = (arrowAware: boolean): boolean => {
+          for (const [ox, oy] of offsets) {
+            const cx = point.x + ox;
+            const cy = point.y + oy;
+            if (arrowAware ? blockedAt(cx, cy) : overlaps(cx, cy)) continue;
+            const center = offsetCenter(item, { x: ox, y: oy }, camera, point.pxPerRad, point.g);
+            if (center === null) continue;
+            const valid = item.inside
+              ? !labels.isFree(center.lon, center.lat)
+              : outsideStillFree(item, center, labels.isFree, point.pxPerRad, point.g);
+            if (!valid) continue;
+            placed = { x: cx, y: cy };
+            return true;
+          }
+          return false;
+        };
+        // F-42: prefer an arrow-clean spot; when the cluster is too tight (a leader
+        // anchor can sit inside foreign text, so no offset can ever clear it), take
+        // the nearest rect-legal spot — pass 2 then SHORTENS the leader before the
+        // foreign text instead of dropping the name (same never-drop rule as the map).
+        if (!tryOffsets(true)) {
+          tryOffsets(false);
         }
       }
     }
@@ -827,9 +892,51 @@ export function projectGlobeLabels(
       hideLabelLeader(parts);
       continue;
     }
-    acceptedLabels.push({ x: placed.x, y: placed.y, w, h });
-    placeMarker(parts.element, placed);
-    placeLabelLeader(parts, item, placed, camera, size);
+    // F-42: record the stroke this callout actually paints so later labels avoid it.
+    const placedLeaderEnd = leaderScreenPoint(item, camera, size);
+    const placedStroke: LeaderStroke | null =
+      placedLeaderEnd === null ||
+      Math.hypot(placedLeaderEnd.x - placed.x, placedLeaderEnd.y - placed.y) < 1
+        ? null
+        : {
+            x1: placed.x,
+            y1: placed.y + LEADER_UNDERLINE_OFFSET_PX,
+            x2: placedLeaderEnd.x,
+            y2: placedLeaderEnd.y,
+            ...LEADER_STROKE_PADS,
+          };
+    acceptedLabels.push({ key: item.key, x: placed.x, y: placed.y, w, h, leader: placedStroke });
+    drawList.push({ parts, item, placed });
+  }
+  // F-42 pass 2: every label is placed, so each leader can be clipped against ALL
+  // text rects — including labels accepted after it — before anything is drawn.
+  for (const d of drawList) {
+    placeMarker(d.parts.element, d.placed);
+    const leaderEnd = leaderScreenPoint(d.item, camera, size);
+    let end: { x: number; y: number } | null = leaderEnd;
+    let drawDot = true;
+    if (leaderEnd !== null) {
+      const others = acceptedLabels
+        .filter((o) => o.key !== d.item.key)
+        .map((o) => ({ cx: o.x, cy: o.y, ex: o.w / 2, ey: o.h / 2 }));
+      const clip = clipLeaderEnd(
+        d.placed.x,
+        d.placed.y + LEADER_UNDERLINE_OFFSET_PX,
+        leaderEnd.x,
+        leaderEnd.y,
+        others,
+        LEADER_STROKE_PADS.linePad + 3,
+      );
+      if (clip.t <= 0.02) {
+        end = null;
+      } else if (clip.t < 0.999) {
+        end = { x: clip.x, y: clip.y };
+      }
+      drawDot =
+        clip.t >= 0.999 &&
+        others.every((r) => !pointNearRect(leaderEnd.x, leaderEnd.y, r.cx, r.cy, r.ex, r.ey, LEADER_STROKE_PADS.dotPad));
+    }
+    placeLabelLeader(d.parts, d.item, d.placed, end, drawDot);
   }
 }
 

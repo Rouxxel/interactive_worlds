@@ -18,12 +18,17 @@ import { createStore, type AppStore } from "../../state/store.ts";
 import { SHIELD_TOLERANCE_PX } from "./DomainPaths.tsx";
 import MapView, { FALLBACK_SIZE, LABEL_SETTLE_MS } from "./MapView.tsx";
 import {
+  CALLOUT_UNDERLINE_Y_EM,
+  clipLeaderEnd,
   computeRegionLabels,
   labelFontPx,
   labelSizePx,
+  leaderStrokePads,
+  placeRegionLabels,
   RegionLabels,
   ringsOfPath,
   rotatedLabelFootprint,
+  segmentNearRect,
 } from "./RegionLabels.tsx";
 import type { PreparedLabelDomain, RegionLabelItem } from "./RegionLabels.tsx";
 import { zoomIdentity, zoomTransform } from "d3-zoom";
@@ -677,12 +682,11 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
     return { projection, occRings, unclRings, entries };
   }
 
-  /** Asserts no two accepted label rects overlap at zoom `k` (4 px gap, as the placer
-   *  uses). F-37: wrapped labels reserve the multi-line box and tilted labels the
-   *  rotated bounding box — the same footprints `computeRegionLabels` de-collides on. */
-  function expectNoLabelOverlap(items: readonly RegionLabelItem[], k: number): void {
+  /** Screen-px text rects (centre + rotated-footprint half extents) of every accepted
+   *  label at zoom `k` — the same footprints `computeRegionLabels` de-collides on. */
+  function labelRects(items: readonly RegionLabelItem[], k: number) {
     const fontPx = labelFontPx(k);
-    const rects = items.map((item) => {
+    return items.map((item) => {
       const single = labelSizePx(item.name, fontPx);
       let widthPx = single.widthPx;
       let heightPx = single.heightPx;
@@ -693,14 +697,28 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
         heightPx = single.heightPx * item.lines.length;
       }
       const foot = rotatedLabelFootprint(widthPx, heightPx, item.rotationDeg ?? 0);
-      return { id: item.id, cx: item.x * k, cy: item.y * k, w: foot.widthPx, h: foot.heightPx };
+      return {
+        key: item.key,
+        id: item.id,
+        cx: item.x * k,
+        cy: item.y * k,
+        ex: foot.widthPx / 2,
+        ey: foot.heightPx / 2,
+      };
     });
+  }
+
+  /** Asserts no two accepted label rects overlap at zoom `k` (4 px gap, as the placer
+   *  uses). F-37: wrapped labels reserve the multi-line box and tilted labels the
+   *  rotated bounding box — the same footprints `computeRegionLabels` de-collides on. */
+  function expectNoLabelOverlap(items: readonly RegionLabelItem[], k: number): void {
+    const rects = labelRects(items, k);
     for (let i = 0; i < rects.length; i++) {
       for (let j = i + 1; j < rects.length; j++) {
         const a = rects[i];
         const b = rects[j];
         const overlap =
-          Math.abs(a.cx - b.cx) < (a.w + b.w) / 2 + 4 && Math.abs(a.cy - b.cy) < (a.h + b.h) / 2 + 4;
+          Math.abs(a.cx - b.cx) < a.ex + b.ex + 4 && Math.abs(a.cy - b.cy) < a.ey + b.ey + 4;
         expect(overlap, `${a.id} overlaps ${b.id} at k=${k}`).toBe(false);
       }
     }
@@ -774,6 +792,112 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
     }
     expectNoLabelOverlap(items, 1);
   }, 30000);
+
+  /*
+   * F-42 (user report #157): F-36 de-collided the label rects but never the callout
+   * leader itself — in the Marville / The Far East / New Quack City cluster one
+   * arrow painted across another region's title. Leaders (and their edge dots) are
+   * now obstacles in the same de-collision pass, on the map and the globe.
+   */
+  it("never lets a callout leader or dot cross another label's text (F-42, real pack)", async () => {
+    const { projection, occRings, unclRings, entries } = realPackInputs();
+    // Zooms where the pre-fix pack drew arrows over foreign names — including the
+    // reported New Quack City → The Far East crossing at k=3.
+    let itemsAtK3: RegionLabelItem[] = [];
+    for (const k of [1, 1.5, 2, 3, 4]) {
+      const items = await computeRegionLabels({ projection, k, entries, occRings, unclRings });
+      if (k === 3) itemsAtK3 = items;
+      const fontPx = labelFontPx(k);
+      // `placeRegionLabels` starts the leader at the underline point under the name
+      // and clips it before foreign text — simulate exactly that here.
+      const underlineY = fontPx * CALLOUT_UNDERLINE_Y_EM;
+      const pads = leaderStrokePads(fontPx);
+      const clipPad = pads.linePad + 3;
+      const rects = labelRects(items, k);
+      for (const item of items) {
+        if (item.lx === null || item.ly === null) continue;
+        const sx = item.x * k;
+        const sy = item.y * k + underlineY;
+        const ex = item.lx * k;
+        const ey = item.ly * k;
+        const others = rects.filter((r) => r.key !== item.key);
+        const clip = clipLeaderEnd(sx, sy, ex, ey, others, clipPad);
+        // The segment the renderer actually draws must stay clear of every text rect.
+        for (const r of others) {
+          expect(
+            segmentNearRect(sx, sy, clip.x, clip.y, r.cx, r.cy, r.ex, r.ey, 0),
+            `${item.id} drawn leader crosses ${r.id} text at k=${k}`,
+          ).toBe(false);
+        }
+        // The edge dot only survives an unclipped, clear run to the anchor.
+        if (clip.t >= 0.999) {
+          for (const r of others) {
+            const dotHit = Math.abs(ex - r.cx) <= r.ex + pads.dotPad && Math.abs(ey - r.cy) <= r.ey + pads.dotPad;
+            expect(dotHit, `${item.id} dot lands on ${r.id} text at k=${k}`).toBe(false);
+          }
+        }
+      }
+    }
+    // The reported pair still gets labels at the reported zoom — the fix relocates
+    // or shortens the callout, it does not silence it.
+    const ids = new Set(itemsAtK3.map((item) => item.id));
+    expect(ids.has("new-quack-city")).toBe(true);
+    expect(ids.has("the-far-east")).toBe(true);
+  }, 120000);
+
+  it("clips a drawn leader before foreign text and hides the edge dot (F-42)", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      const items: RegionLabelItem[] = [
+        // Inside label whose text the callout's leader would cross.
+        { key: "alpha:0", id: "alpha", name: "Alpha", color: "#fff", x: 300, y: 100, lx: null, ly: null, inside: true },
+        // Callout whose leader runs straight through Alpha's text rect.
+        {
+          key: "beta:0",
+          id: "beta",
+          name: "Beta",
+          color: "#fff",
+          x: 100,
+          y: 100,
+          lx: 500,
+          ly: 100,
+          inside: false,
+        },
+        // A clear callout keeps its full leader and dot.
+        {
+          key: "gamma:0",
+          id: "gamma",
+          name: "Gamma",
+          color: "#fff",
+          x: 600,
+          y: 300,
+          lx: 800,
+          ly: 300,
+          inside: false,
+        },
+      ];
+      act(() => root.render(<svg><RegionLabels items={items} /></svg>));
+      const svg = container.querySelector("svg")!;
+      placeRegionLabels(svg, zoomIdentity);
+      const group = (id: string) =>
+        [...container.querySelectorAll<SVGGElement>("g[data-rl]")].find((g) => g.dataset.rl === id)!;
+      const betaLine = group("beta").querySelector<SVGLineElement>("line[data-rl-line]")!;
+      const betaDot = group("beta").querySelector<SVGCircleElement>("circle[data-rl-dot]")!;
+      // Full leader would reach x2 = 500 - 100 = 400; the clip stops it before Alpha's rect.
+      expect(Number(betaLine.getAttribute("x2"))).toBeLessThan(300);
+      expect(Number(betaLine.getAttribute("x2"))).toBeGreaterThan(150);
+      expect(betaDot.getAttribute("visibility")).toBe("hidden");
+      const gammaLine = group("gamma").querySelector<SVGLineElement>("line[data-rl-line]")!;
+      const gammaDot = group("gamma").querySelector<SVGCircleElement>("circle[data-rl-dot]")!;
+      expect(Number(gammaLine.getAttribute("x2"))).toBeCloseTo(200, 5);
+      expect(gammaDot.getAttribute("visibility")).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
 
   /*
    * F-37: `computeRegionLabels` opts into the F-34 wrapped/tilted layouts — the domain
