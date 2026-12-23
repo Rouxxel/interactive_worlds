@@ -539,6 +539,23 @@ describe("computeGlobeLabels", () => {
     expect(result.items.some((item) => item.lines !== undefined || (item.rotationDeg ?? 0) !== 0)).toBe(true);
   }, 30000);
 
+  it("keeps Technopolis, Killville and King James' England inside at short viewports (F-39)", async () => {
+    // User report (#154): these interiors fit but the globe sent them to arrow
+    // callouts. The reference scale divided by the camera's distance to the
+    // sphere CENTRE instead of the surface, shrinking every region ~1.8/2.8 —
+    // at a 500 px viewport all three fell back to callouts. They must place
+    // inside (King James' may wrap or tilt) at every realistic height.
+    for (const height of [500, 800]) {
+      const result = await computeGlobeLabels(REAL_PLANET, height);
+      for (const id of ["technopolis", "killville", "king-james-england"]) {
+        const item = result.items.find((entry) => entry.id === id);
+        expect(item, `${id} at height ${height}`).toBeDefined();
+        expect(item!.inside, `${id} should place inside at height ${height}`).toBe(true);
+        expect(item!.leaderTo, `${id} inside placement has no leader`).toBeNull();
+      }
+    }
+  }, 60000);
+
   it("emits at most one placement per domain — seam sides collapse on the globe (F-38)", async () => {
     const result = await computeGlobeLabels(REAL_PLANET, 800);
     const countById = new Map<string, number>();
