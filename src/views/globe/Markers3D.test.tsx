@@ -416,6 +416,29 @@ describe("projectGlobeLabels", () => {
     expect(separated).toBe(true);
   });
 
+  it("fans a callout out to a legal offset when its rect leaves free space instead of hiding (F-41)", () => {
+    const registry = new LabelRegistry();
+    const element = makeLabelElement();
+    registry.attach("test:0", element);
+    // Outside callout anchored at lon/lat 0,0. `isFree` reports a small "region"
+    // around the anchor: the anchor's own 9-sample rect clips it (not free), but
+    // free space exists a short screen distance away, so the F-36 offset fan-out
+    // must relocate the callout rather than drop it (the Eye of Agamotto case).
+    const isFree = (lon: number, lat: number) => !(Math.abs(lon) < 1 && Math.abs(lat) < 1);
+    const item = makeLabelItem({
+      inside: false,
+      leaderTo: { lon: 5, lat: 0 },
+      leaderAnchor: lonLatToVec3(5, 0, 1),
+    });
+
+    projectGlobeLabels(registry, labelSet([item], isFree), labelCamera(front), LABEL_SIZE, null);
+    expect(element.hidden).toBe(false);
+    // It moved off the anchor: the legal spot is not the dead-centre projection.
+    expect(element.style.transform).not.toBe("translate(720px, 450px) translate(-50%, -50%)");
+    // The leader still draws: the callout kept pointing at its region-edge anchor.
+    expect(element.querySelector("line[data-gl-line]")?.getAttribute("visibility")).toBeNull();
+  });
+
   it("de-collides on the rotated bounding box, not the unrotated rect (F-37)", () => {
     const registry = new LabelRegistry();
     const tilted = makeLabelElement();
@@ -573,6 +596,33 @@ describe("computeGlobeLabels", () => {
     // The reported seam domains each keep exactly one name.
     for (const id of ["domain-of-apocalypse", "limbo", "greenland"]) {
       expect(countById.get(id) ?? 0).toBe(1);
+    }
+  }, 30000);
+
+  it("renders The Eye of Agamotto's name whenever its region is visible and legible (F-41)", async () => {
+    const result = await computeGlobeLabels(REAL_PLANET, 800);
+    const item = result.items.find((entry) => entry.id === "the-eye-of-agamotto");
+    expect(item, "the Eye of Agamotto gets a label placement").toBeDefined();
+    // The Eye sits in a narrow free-space channel between Doomgard and Doomstadt:
+    // its callout anchor's live rect almost never stays fully on free space, so
+    // before F-41 the label hid at nearly every angle (user report #156). Register
+    // the full label set — de-collision included — and check the frames where the
+    // callout anchor faces the camera above the legibility gate.
+    const registry = new LabelRegistry();
+    const elements = new Map<string, HTMLElement>();
+    for (const entry of result.items) {
+      const element = makeLabelElement(entry.leaderTo !== null);
+      registry.attach(entry.key, element);
+      elements.set(entry.key, element);
+    }
+    const element = elements.get(item!.key)!;
+    for (const dist of [2.0, 2.4, 2.8, 3.2]) {
+      const camera = labelCamera(item!.anchor, dist);
+      projectGlobeLabels(registry, result, camera, LABEL_SIZE, null);
+      // Sanity: this frame really is one where the region is on screen, facing and
+      // above the 24 px legibility gate — only then is a hidden label a bug.
+      expect(isFacingCamera(item!.anchor, camera.position)).toBe(true);
+      expect(element.hidden, `Eye of Agamotto label at camera distance ${dist}`).toBe(false);
     }
   }, 30000);
 
