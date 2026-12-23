@@ -184,13 +184,23 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
   // `placeRegionLabels` only re-projects the fixed items and re-applies the
   // legibility gate on every zoom frame.
   const [labelItems, setLabelItems] = useState<RegionLabelItem[]>([]);
-  const labelJob = useRef({ running: false, again: false });
+  const labelJob = useRef({ running: false, again: false, epoch: 0 });
   // F-43: an unmounted view's in-flight compute aborts at the next domain boundary
   // instead of burning CPU on placements nobody will render.
   const labelsAlive = useRef(true);
+  // F-46: `runLabelCompute` closes over THIS render's projection/geometry, so the
+  // `again` re-run inside an in-flight pass would recompute with stale inputs and
+  // keep those items forever — on load the first pass runs at FALLBACK_SIZE, the
+  // real size arrives mid-pass (the compute is chunked over ~seconds), and every
+  // label stays in the fallback projection's pixel space while the regions render
+  // in the real one. F-43 removed the zoom-settle recompute that used to mask it.
+  // The ref always points at the newest closure, and `epoch` keeps only the latest
+  // pass's items (an older pass finishing after a newer request drops its result).
+  const runLabelComputeRef = useRef<() => void>(() => {});
 
   const runLabelCompute = useCallback(async () => {
     const job = labelJob.current;
+    const epoch = ++job.epoch;
     if (job.running) {
       job.again = true;
       return;
@@ -205,12 +215,12 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
         unclRings: geometry.unclRings,
         cancelled: () => !labelsAlive.current,
       });
-      if (labelsAlive.current) setLabelItems(items);
+      if (labelsAlive.current && job.epoch === epoch) setLabelItems(items);
     } finally {
       job.running = false;
       if (job.again) {
         job.again = false;
-        void runLabelCompute();
+        void runLabelComputeRef.current();
       }
     }
   }, [projection, geometry]);
@@ -274,6 +284,10 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
   // burn CPU — a hidden resize would otherwise trigger a full placement pass nobody sees.
   // `labelsAlive = false` also aborts an in-flight pass at the next domain boundary.
   useEffect(() => {
+    // `runLabelCompute` only changes identity when its inputs do, so this keeps the
+    // ref on the newest closure — the `again` re-run above then recomputes with the
+    // CURRENT projection/geometry instead of the superseded pass's stale ones.
+    runLabelComputeRef.current = runLabelCompute;
     if (!active) {
       labelsAlive.current = false;
       return;

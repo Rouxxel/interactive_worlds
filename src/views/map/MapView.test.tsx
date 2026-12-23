@@ -1072,3 +1072,89 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
     }
   });
 });
+
+/*
+ * F-46 (user report #169): on production every region label sat ~3 grid cells west
+ * of its region. Root cause: the label compute is chunked over ~seconds and starts
+ * at FALLBACK_SIZE while `useElementSize` waits for the ResizeObserver — the real
+ * size always lands mid-pass. The superseded pass's `again` re-run used its stale
+ * closure (old projection/geometry), so the kept items stayed in the fallback
+ * projection's pixel space while the regions rendered in the real one. jsdom has
+ * no layout (size never changes), so this test stubs the observer and element size
+ * to reproduce the race, then asserts every inside label's anchor lies inside its
+ * own region's rendered path — in the transform-invariant 1× map-px space.
+ */
+describe("map label viewport race (F-46)", () => {
+  it("keeps label anchors inside their regions when the real size arrives mid-compute", async () => {
+    // A ResizeObserver that reports once, right after observe — the real size lands
+    // while the first (FALLBACK_SIZE) label pass is still running.
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe() {
+          setTimeout(() => this.callback([], this as unknown as ResizeObserver), 0);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const widthSpy = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockReturnValue(1440);
+    const heightSpy = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockReturnValue(900);
+    stubReducedMotion();
+    const store = createStore();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <PlanetDataContext value={PLANET}>
+            <MapView store={store} />
+          </PlanetDataContext>,
+        );
+      });
+      // Flush the ResizeObserver callback and the resulting re-render + label
+      // effect while the first (FALLBACK_SIZE) compute is still running — the
+      // production race this regression covers.
+      for (let i = 0; i < 10; i++) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        });
+      }
+      // Two chunked placement passes run back to back (~4 s total at 1×).
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 12000));
+      });
+      const groups = [...container.querySelectorAll<SVGGElement>("g[data-rl]")];
+      expect(groups.length).toBeGreaterThan(30);
+      let checked = 0;
+      for (const group of groups) {
+        // Outside callouts anchor on water by design; their leader endpoint is
+        // checked separately. Inside labels must sit inside their own region.
+        if (group.dataset.rlLx !== undefined) continue;
+        const d = container
+          .querySelector<SVGPathElement>(`path[data-domain-id="${group.dataset.rl}"]`)
+          ?.getAttribute("d");
+        expect(d, `region path for ${group.dataset.rl}`).toBeTruthy();
+        const [x, y] = [Number(group.dataset.rlX), Number(group.dataset.rlY)];
+        expect(
+          pathContains(ringsOf(d!), [x, y]),
+          `${group.dataset.rl} label anchor (${x.toFixed(1)}, ${y.toFixed(1)}) inside its region`,
+        ).toBe(true);
+        checked++;
+      }
+      expect(checked).toBeGreaterThan(30);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      widthSpy.mockRestore();
+      heightSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  }, 30000);
+});
