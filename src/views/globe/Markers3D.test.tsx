@@ -24,6 +24,7 @@ import {
   projectMarkers,
 } from "./Markers3D.tsx";
 import type { GlobeLabelItem, GlobeLabels } from "./Markers3D.tsx";
+import { LABEL_FONT_BASE_PX, segmentNearRect } from "../map/RegionLabels.tsx";
 
 // React only enables act() warnings-free rendering when this flag is set.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -319,6 +320,71 @@ function labelSet(items: GlobeLabelItem[], isFree: (lon: number, lat: number) =>
   return { items, isFree, isWater: () => false };
 }
 
+// --- F-42 leader-vs-text readback --------------------------------------------
+
+/** Rotated-footprint half extents of a label item (the same math `projectGlobeLabels` uses). */
+function labelHalfExtents(item: GlobeLabelItem): { ex: number; ey: number } {
+  const rot = item.rotationDeg ?? 0;
+  const rad = (rot * Math.PI) / 180;
+  const c = Math.abs(Math.cos(rad));
+  const s = Math.abs(Math.sin(rad));
+  return {
+    ex: (item.widthPx * c + item.heightPx * s) / 2,
+    ey: (item.widthPx * s + item.heightPx * c) / 2,
+  };
+}
+
+/** Screen centre of a placed label element, or `null` while hidden/unplaced. */
+function placedCenter(element: HTMLElement): { x: number; y: number } | null {
+  if (element.hidden) return null;
+  const m = /translate\(([-\d.]+)px, ([-\d.]+)px\)/.exec(element.style.transform);
+  return m === null ? null : { x: Number(m[1]), y: Number(m[2]) };
+}
+
+/** The leader segment an element currently paints, in screen px (`null` when not drawn). */
+function placedLeader(item: GlobeLabelItem, element: HTMLElement): [number, number, number, number] | null {
+  const centre = placedCenter(element);
+  const line = element.querySelector("line[data-gl-line]");
+  if (centre === null || line === null || line.getAttribute("visibility") === "hidden") return null;
+  // The svg box is item.widthPx × item.heightPx and the element is centred on `centre`.
+  const x1 = Number(line.getAttribute("x1")) + centre.x - item.widthPx / 2;
+  const y1 = Number(line.getAttribute("y1")) + centre.y - item.heightPx / 2;
+  const x2 = Number(line.getAttribute("x2")) + centre.x - item.widthPx / 2;
+  const y2 = Number(line.getAttribute("y2")) + centre.y - item.heightPx / 2;
+  return [x1, y1, x2, y2];
+}
+
+/**
+ * F-42: asserts that no visible label's leader segment or edge dot touches another
+ * label's text rect — read back from the DOM the projector actually wrote.
+ */
+function expectNoLeaderTextOverlap(registry: LabelRegistry, items: readonly GlobeLabelItem[]): void {
+  const visible = items.flatMap((item) => {
+    const parts = registry.get(item.key);
+    if (parts === undefined) return [];
+    const centre = placedCenter(parts.element);
+    if (centre === null) return [];
+    const { ex, ey } = labelHalfExtents(item);
+    return [{ item, centre, ex, ey, seg: placedLeader(item, parts.element) }];
+  });
+  // Edge-dot reach: radius 11*0.22 + stroke 11*0.13/2 + the text's own 3 px halo.
+  const dotPad = LABEL_FONT_BASE_PX * 0.285 + 1.5;
+  for (const a of visible) {
+    if (a.seg === null) continue;
+    const [x1, y1, x2, y2] = a.seg;
+    for (const b of visible) {
+      if (a.item.key === b.item.key) continue;
+      expect(
+        segmentNearRect(x1, y1, x2, y2, b.centre.x, b.centre.y, b.ex, b.ey, 0),
+        `${a.item.id} leader crosses ${b.item.id} text`,
+      ).toBe(false);
+      const dotHit =
+        Math.abs(x2 - b.centre.x) <= b.ex + dotPad && Math.abs(y2 - b.centre.y) <= b.ey + dotPad;
+      expect(dotHit, `${a.item.id} dot lands on ${b.item.id} text`).toBe(false);
+    }
+  }
+}
+
 describe("projectGlobeLabels", () => {
   const front = { x: 1, y: 0, z: 0 };
 
@@ -437,6 +503,44 @@ describe("projectGlobeLabels", () => {
     expect(element.style.transform).not.toBe("translate(720px, 450px) translate(-50%, -50%)");
     // The leader still draws: the callout kept pointing at its region-edge anchor.
     expect(element.querySelector("line[data-gl-line]")?.getAttribute("visibility")).toBeNull();
+  });
+
+  it("never lets a callout leader or dot cross another label's text (F-42)", () => {
+    const registry = new LabelRegistry();
+    const a = makeLabelElement();
+    const b = makeLabelElement();
+    registry.attach("callout-a:0", a);
+    registry.attach("callout-b:0", b);
+    // A's leader runs +x across the screen; B sits on that line but clear of A's
+    // rect, so before F-42 the arrow painted over B's name. B has no leader of its
+    // own — the collision is purely A's stroke vs B's text.
+    const itemA = makeLabelItem({
+      key: "callout-a:0",
+      id: "callout-a",
+      name: "Alpha",
+      inside: false,
+      area: 2,
+      leaderTo: { lon: 12, lat: 0 },
+      leaderAnchor: lonLatToVec3(12, 0, 1),
+    });
+    const itemB = makeLabelItem({
+      key: "callout-b:0",
+      id: "callout-b",
+      name: "Beta",
+      inside: false,
+      area: 1,
+      center: { lon: 8, lat: 0 },
+      anchor: lonLatToVec3(8, 0, 1),
+      leaderTo: null,
+      leaderAnchor: null,
+    });
+    const labels = labelSet([itemA, itemB]);
+
+    projectGlobeLabels(registry, labels, labelCamera(front), LABEL_SIZE, null);
+    expect(a.hidden).toBe(false);
+    expect(b.hidden).toBe(false);
+    // The de-collision moved B off A's arrow line — and nothing else overlaps.
+    expectNoLeaderTextOverlap(registry, [itemA, itemB]);
   });
 
   it("de-collides on the rotated bounding box, not the unrotated rect (F-37)", () => {
@@ -625,6 +729,23 @@ describe("computeGlobeLabels", () => {
       expect(element.hidden, `Eye of Agamotto label at camera distance ${dist}`).toBe(false);
     }
   }, 30000);
+
+  it("never lets a callout leader or dot cross another label's text at any camera angle (F-42, real pack)", async () => {
+    const result = await computeGlobeLabels(REAL_PLANET, 800);
+    const registry = new LabelRegistry();
+    for (const entry of result.items) {
+      registry.attach(entry.key, makeLabelElement(entry.leaderTo !== null));
+    }
+    // Sweep the facing hemisphere: pre-fix the Eye of Agamotto's arrow painted
+    // across Manhattan's name over a wide range of angles (user report #157).
+    for (let lon = -170; lon <= 170; lon += 20) {
+      for (let lat = -60; lat <= 60; lat += 30) {
+        const camera = labelCamera(lonLatToVec3(lon, lat, 1));
+        projectGlobeLabels(registry, result, camera, LABEL_SIZE, null);
+        expectNoLeaderTextOverlap(registry, result.items);
+      }
+    }
+  }, 120000);
 
   it("agrees with pickDomain-based isFree on the vast majority of samples", async () => {
     const { pickDomain } = await import("../../geo/pick.ts");
