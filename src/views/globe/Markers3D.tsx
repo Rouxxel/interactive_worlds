@@ -189,7 +189,7 @@ export function MarkerProjector({ registry }: { registry: MarkerRegistry }) {
 // Region-name labels (F-33; PRD "Labels", AESTHETICS.md §2)
 //
 // `computeGlobeLabels` runs the F-31 `placeDomainLabels` search ONCE per data load
-// (and per viewport-height change) against a reference equirectangular viewport, and
+// (and per viewport-height change) against a reference sphere-metric viewport, and
 // returns lon/lat anchors. `projectGlobeLabels` then runs every frame inside the
 // canvas: it projects each anchor through the camera, culls back-facing/off-screen
 // labels, applies the zoom gate and a fit check from the region's apparent size,
@@ -445,17 +445,27 @@ export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: num
   const isFree = (lon: number, lat: number) => grid[gridIndex(lon, lat)] !== GRID_OCCUPIED;
   const isWater = (lon: number, lat: number) => grid[gridIndex(lon, lat)] === 0;
 
-  // Reference scale: px per degree at the equator for the default globe view
-  // (focal length / distance, degrees per radian). Uniform, like the map's
-  // equirectangular-ish metric — a good enough local scale for the search.
+  // Reference scale: px per degree of surface arc for a region facing the camera
+  // at the default globe view (focal length / surface depth, degrees per radian).
+  // The surface point under the camera axis is `LABEL_REF_DISTANCE - 1` from the
+  // camera (the globe's radius is 1), NOT `LABEL_REF_DISTANCE` — dividing by the
+  // centre distance shrank every region's apparent size by ~1.8/2.8, so interiors
+  // that fit on the map fell back to arrow callouts on the globe (F-39).
   const height = viewportHeightPx > 0 ? viewportHeightPx : 800;
   const focalPx = height / 2 / Math.tan((LABEL_FOV_DEG * Math.PI) / 360);
-  const pxPerDeg = (focalPx / LABEL_REF_DISTANCE) * DEG;
+  const pxPerDeg = (focalPx / (LABEL_REF_DISTANCE - 1)) * DEG;
   const viewport = {
-    project: (lon: number, lat: number) => ({ x: lon * pxPerDeg, y: -lat * pxPerDeg }),
+    // Sphere metric seen face-on: longitude degrees shrink by cos(latitude)
+    // (meridians converge toward the poles), latitude degrees are uniform arc.
+    // This tangent-plane approximation of the globe view lets `pxPerDegAt`
+    // derive the correct local scale per side/candidate — no `pxPerDeg`
+    // override, which would force one uniform equirectangular scale.
+    project: (lon: number, lat: number) => ({
+      x: lon * pxPerDeg * Math.cos(lat * DEG),
+      y: -lat * pxPerDeg,
+    }),
     isFree,
     isWater,
-    pxPerDeg: { lon: pxPerDeg, lat: pxPerDeg },
   };
 
   const items: GlobeLabelItem[] = [];
