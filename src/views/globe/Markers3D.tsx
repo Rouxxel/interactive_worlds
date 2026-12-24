@@ -23,10 +23,9 @@ import {
   labelSizePx,
   leaderHitsRect,
   leaderStrokePads,
-  clipLeaderEnd,
-  pointNearRect,
+  routeLeader,
 } from "../map/RegionLabels.tsx";
-import type { LeaderStroke, PreparedLabelDomain } from "../map/RegionLabels.tsx";
+import type { ClipRect, LeaderPoint, LeaderStroke, PreparedLabelDomain } from "../map/RegionLabels.tsx";
 
 /** Minimum hit target of a marker, in CSS px (AESTHETICS.md §8 touch targets). */
 export const MARKER_HIT_PX = 44;
@@ -237,6 +236,8 @@ export interface GlobeLabelItem {
   /** Region-edge anchor for the leader line (`null` = inside placement). */
   leaderTo: LabelPoint | null;
   leaderAnchor: Vec3 | null;
+  /** Nearest and distributed coast vertices, projected only when the preferred anchor is obstructed. */
+  boundary?: readonly Vec3[];
   inside: boolean;
   widthPx: number;
   heightPx: number;
@@ -506,6 +507,22 @@ export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: num
       const spanLat = side === undefined ? 0 : side.bounds.maxLat - side.bounds.minLat;
       const midLat = side === undefined ? 0 : (side.bounds.minLat + side.bounds.maxLat) / 2;
       const anchor = lonLatToVec3(placement.center.lon, placement.center.lat, 1);
+      const edge = placement.leaderTo && lonLatToVec3(placement.leaderTo.lon, placement.leaderTo.lat, 1);
+      let boundary: Vec3[] | undefined;
+      if (edge && side) {
+        const vertices = side.vertices.map(p => lonLatToVec3(p.lon, p.lat, 1));
+        const alignment = (p: Vec3) => p.x * edge.x + p.y * edge.y + p.z * edge.z;
+        vertices.sort((a, b) => alignment(b) - alignment(a));
+        // Keep nearby alternatives and sample the rest of the shore. Per-frame
+        // routing then has a fixed budget regardless of polygon resolution.
+        const nearCount = 16, coastSamples = 48;
+        boundary = vertices.slice(0, nearCount);
+        const remaining = vertices.length - nearCount;
+        const samples = Math.min(remaining, coastSamples);
+        for (let i = 0; i < samples; i++) {
+          boundary.push(vertices[nearCount + Math.floor(i * remaining / samples)]);
+        }
+      }
       items.push({
         key: `${entry.id}:${index}`,
         id: entry.id,
@@ -514,7 +531,8 @@ export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: num
         center: placement.center,
         anchor,
         leaderTo: placement.leaderTo,
-        leaderAnchor: placement.leaderTo === null ? null : lonLatToVec3(placement.leaderTo.lon, placement.leaderTo.lat, 1),
+        leaderAnchor: edge,
+        ...(boundary && { boundary }),
         inside: placement.inside,
         widthPx: placement.widthPx,
         heightPx: placement.heightPx,
@@ -541,8 +559,8 @@ export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: num
 export interface LabelParts {
   element: HTMLElement;
   /** Light casing under the domain-colour leader core (F-35). */
-  halo: SVGLineElement | null;
-  line: SVGLineElement | null;
+  halo: SVGPolylineElement | null;
+  line: SVGPolylineElement | null;
   /** Short domain-colour underline under the name that the leader meets (F-35). */
   underline: SVGLineElement | null;
   dot: SVGCircleElement | null;
@@ -558,8 +576,8 @@ export class LabelRegistry {
   attach(key: string, element: HTMLElement): void {
     this.items.set(key, {
       element,
-      halo: element.querySelector("line[data-gl-halo]"),
-      line: element.querySelector("line[data-gl-line]"),
+      halo: element.querySelector("polyline[data-gl-halo]"),
+      line: element.querySelector("polyline[data-gl-line]"),
       underline: element.querySelector("line[data-gl-underline]"),
       dot: element.querySelector("circle[data-gl-dot]"),
     });
@@ -678,11 +696,10 @@ function projectLabelAnchor(
 
 /** Screen position of the leader's region-edge anchor, or `null` when it must not draw. */
 function leaderScreenPoint(
-  item: GlobeLabelItem,
+  leader: Vec3 | null,
   camera: Camera,
   size: { width: number; height: number },
 ): { x: number; y: number } | null {
-  const leader = item.leaderAnchor;
   if (leader === null || !isFacingCamera(leader, camera.position)) return null;
   labelScratch.set(leader.x, leader.y, leader.z).project(camera);
   if (Math.abs(labelScratch.x) > 1 || Math.abs(labelScratch.y) > 1) return null;
@@ -719,56 +736,54 @@ function offsetCenter(
   return vec3ToLonLat(labelScratch);
 }
 
-/**
- * Draws (or hides) the leader, underline and edge dot for an accepted label, in
- * label-local px. `leaderEnd` is the screen point the leader stops at — the region-edge
- * anchor, or the F-42 clip point where it must yield to another label's text — and
- * `drawDot` keeps the edge dot only when the full leader reaches the anchor clear of
- * every text rect.
- */
-function placeLabelLeader(
-  parts: LabelParts,
-  item: GlobeLabelItem,
-  center: { x: number; y: number },
-  leaderEnd: { x: number; y: number } | null,
-  drawDot: boolean,
-): void {
-  const { halo, line, underline, dot } = parts;
-  const dx = leaderEnd === null ? Number.NaN : leaderEnd.x - center.x;
-  const dy = leaderEnd === null ? Number.NaN : leaderEnd.y - center.y;
-  const length = Math.hypot(dx, dy);
-  if (halo === null || line === null || dot === null || !Number.isFinite(length) || length < 1) {
-    hideLabelLeader(parts);
-    return;
+/** Draw a complete route in the label SVG's local coordinates. */
+function placeLabelLeader(parts: LabelParts, item: GlobeLabelItem, center: LeaderPoint, route: readonly LeaderPoint[]): void {
+  const ox = item.widthPx / 2 - center.x;
+  const oy = item.heightPx / 2 - center.y;
+  const points = route.map(p => `${p.x + ox},${p.y + oy}`).join(" ");
+  const edge = route[route.length - 1];
+  for (const el of [parts.halo, parts.line]) {
+    el?.removeAttribute("visibility");
+    el?.setAttribute("points", points);
   }
-  // The label's <svg> origin is its top-left corner, so the centre sits at (w/2, h/2).
-  const halfW = item.widthPx / 2;
-  const halfH = item.heightPx / 2;
-  // F-35: the leader always meets the name's underline — its label-side end sits at the
-  // underline's centre. For leaders leaving upward or sideways the middle of the segment
-  // passes behind the haloed text (the `<text>` paints after the lines), so only the stubs
-  // on either side of the name show. Globe labels keep the 11 px base font, so the
-  // underline offset is a constant.
-  const underlineY = halfH + LABEL_FONT_BASE_PX * CALLOUT_UNDERLINE_Y_EM;
-  const x1 = halfW;
-  const y1 = underlineY;
-  const x2 = halfW + dx;
-  const y2 = halfH + dy;
-  for (const el of [halo, line]) {
-    el.removeAttribute("visibility");
-    el.setAttribute("x1", String(x1));
-    el.setAttribute("y1", String(y1));
-    el.setAttribute("x2", String(x2));
-    el.setAttribute("y2", String(y2));
+  parts.underline?.removeAttribute("visibility");
+  parts.dot?.removeAttribute("visibility");
+  parts.dot?.setAttribute("cx", String(edge.x + ox));
+  parts.dot?.setAttribute("cy", String(edge.y + oy));
+}
+
+/** Route in screen pixels, where the fixed-width lettering and its halo are painted. */
+function globeLeaderRoute(
+  item: GlobeLabelItem, center: LeaderPoint, camera: Camera, size: ScreenSize, edgeDots: readonly ClipRect[],
+): LeaderPoint[] | null {
+  const start = { x: center.x, y: center.y + LEADER_UNDERLINE_OFFSET_PX };
+  const obstacles = [...edgeDots];
+  const pad = LEADER_STROKE_PADS.linePad + 3;
+  for (const other of acceptedLabels) {
+    if (other.key !== item.key) {
+      obstacles.push({ cx: other.x, cy: other.y, ex: other.w / 2 + pad, ey: other.h / 2 + pad });
+    }
   }
-  underline?.removeAttribute("visibility");
-  if (drawDot) {
-    dot.removeAttribute("visibility");
-    dot.setAttribute("cx", String(x2));
-    dot.setAttribute("cy", String(y2));
-  } else {
-    dot.setAttribute("visibility", "hidden");
+  // Protect this title too: a leader going north must leave from below its
+  // underline and pass around the letters. The lower edge allows attachment.
+  const top = center.y - item.heightPx / 2 - pad;
+  const bottom = start.y - 0.5;
+  obstacles.push({ cx: center.x, cy: (top + bottom) / 2, ex: item.widthPx / 2 + pad, ey: (bottom - top) / 2 });
+  const contains = (r: ClipRect, p: LeaderPoint) =>
+    Math.abs(p.x - r.cx) <= r.ex && Math.abs(p.y - r.cy) <= r.ey;
+  if (obstacles.some(r => contains(r, start))) return null;
+  const tryEdge = (edge: Vec3 | null) => {
+    const end = leaderScreenPoint(edge, camera, size);
+    if (!end || obstacles.some(r => contains(r, end))) return null;
+    return routeLeader(start, end, obstacles, 0);
+  };
+  const preferred = tryEdge(item.leaderAnchor);
+  if (preferred) return preferred;
+  for (const edge of item.boundary ?? []) {
+    const route = tryEdge(edge);
+    if (route) return route;
   }
+  return null;
 }
 
 /**
@@ -815,7 +830,10 @@ export function projectGlobeLabels(
       // F-42: the leader stroke this callout would paint from a candidate centre —
       // from the underline point under the name to the fixed region-edge anchor —
       // plus every accepted label's stroke, are obstacles alongside the text rects.
-      const leaderEnd = leaderScreenPoint(item, camera, size);
+      const leaderEnd = leaderScreenPoint(item.leaderAnchor, camera, size);
+      const coversEdge = (x: number, y: number) => leaderEnd !== null &&
+        Math.abs(leaderEnd.x - x) < w / 2 + LEADER_STROKE_PADS.dotPad &&
+        Math.abs(leaderEnd.y - y) < h / 2 + LEADER_STROKE_PADS.dotPad;
       const strokeAt = (x: number, y: number): LeaderStroke | null => {
         if (leaderEnd === null) return null;
         // `placeLabelLeader` hides the callout when the anchor sits under the name.
@@ -848,8 +866,8 @@ export function projectGlobeLabels(
       // keeps its whole rect clear).
       // F-42: a free, non-overlapping spot is kept as-is — the exact pre-F-42 rule.
       // Leaders that still reach foreign text are handled twice over: offsets prefer
-      // arrow-clean spots, and pass 2 shortens the drawn leader (`clipLeaderEnd`).
-      if (point.free && !overlaps(point.x, point.y)) {
+      // arrow-clean spots, and pass 2 routes around any remaining obstruction.
+      if (point.free && !overlaps(point.x, point.y) && !coversEdge(point.x, point.y)) {
         placed = point;
       } else {
         // F-36: a colliding label slides BESIDE the placed ones (perpendicular to its
@@ -866,6 +884,7 @@ export function projectGlobeLabels(
           for (const [ox, oy] of offsets) {
             const cx = point.x + ox;
             const cy = point.y + oy;
+            if (coversEdge(cx, cy)) continue;
             if (arrowAware ? blockedAt(cx, cy) : overlaps(cx, cy)) continue;
             const center = offsetCenter(item, { x: ox, y: oy }, camera, point.pxPerRad, point.g);
             if (center === null) continue;
@@ -880,8 +899,7 @@ export function projectGlobeLabels(
         };
         // F-42: prefer an arrow-clean spot; when the cluster is too tight (a leader
         // anchor can sit inside foreign text, so no offset can ever clear it), take
-        // the nearest rect-legal spot — pass 2 then SHORTENS the leader before the
-        // foreign text instead of dropping the name (same never-drop rule as the map).
+        // the nearest rect-legal spot and route around the obstruction in pass 2.
         if (!tryOffsets(true)) {
           tryOffsets(false);
         }
@@ -893,7 +911,7 @@ export function projectGlobeLabels(
       continue;
     }
     // F-42: record the stroke this callout actually paints so later labels avoid it.
-    const placedLeaderEnd = leaderScreenPoint(item, camera, size);
+    const placedLeaderEnd = leaderScreenPoint(item.leaderAnchor, camera, size);
     const placedStroke: LeaderStroke | null =
       placedLeaderEnd === null ||
       Math.hypot(placedLeaderEnd.x - placed.x, placedLeaderEnd.y - placed.y) < 1
@@ -908,35 +926,26 @@ export function projectGlobeLabels(
     acceptedLabels.push({ key: item.key, x: placed.x, y: placed.y, w, h, leader: placedStroke });
     drawList.push({ parts, item, placed });
   }
-  // F-42 pass 2: every label is placed, so each leader can be clipped against ALL
-  // text rects — including labels accepted after it — before anything is drawn.
-  for (const d of drawList) {
-    placeMarker(d.parts.element, d.placed);
-    const leaderEnd = leaderScreenPoint(d.item, camera, size);
-    let end: { x: number; y: number } | null = leaderEnd;
-    let drawDot = true;
-    if (leaderEnd !== null) {
-      const others = acceptedLabels
-        .filter((o) => o.key !== d.item.key)
-        .map((o) => ({ cx: o.x, cy: o.y, ex: o.w / 2, ey: o.h / 2 }));
-      const clip = clipLeaderEnd(
-        d.placed.x,
-        d.placed.y + LEADER_UNDERLINE_OFFSET_PX,
-        leaderEnd.x,
-        leaderEnd.y,
-        others,
-        LEADER_STROKE_PADS.linePad + 3,
-      );
-      if (clip.t <= 0.02) {
-        end = null;
-      } else if (clip.t < 0.999) {
-        end = { x: clip.x, y: clip.y };
+  // Route after placement so each leader can avoid every visible title.
+  const edgeDots: ClipRect[] = [];
+  for (const { parts, item, placed } of drawList) {
+    if (item.leaderAnchor !== null) {
+      const route = globeLeaderRoute(item, placed, camera, size, edgeDots);
+      if (!route) {
+        placeMarker(parts.element, null);
+        hideLabelLeader(parts);
+        continue;
       }
-      drawDot =
-        clip.t >= 0.999 &&
-        others.every((r) => !pointNearRect(leaderEnd.x, leaderEnd.y, r.cx, r.cy, r.ex, r.ey, LEADER_STROKE_PADS.dotPad));
+      placeLabelLeader(parts, item, placed, route);
+      // Touching domains may prefer the same coast corner. Keep both dots
+      // distinguishable and prevent subsequent leaders crossing an earlier dot.
+      const edge = route[route.length - 1];
+      const clearance = 2 * LEADER_STROKE_PADS.dotPad;
+      edgeDots.push({ cx: edge.x, cy: edge.y, ex: clearance, ey: clearance });
+    } else {
+      hideLabelLeader(parts);
     }
-    placeLabelLeader(d.parts, d.item, d.placed, end, drawDot);
+    placeMarker(parts.element, placed);
   }
 }
 
@@ -977,22 +986,18 @@ function GlobeLabelCallout({ item }: { item: GlobeLabelItem }) {
   const haloW = coreW + 2 * CALLOUT_OUTLINE_PX;
   return (
     <>
-      <line
+      <polyline
         data-gl-halo
-        x1={0}
-        y1={0}
-        x2={0}
-        y2={0}
+        fill="none"
+        strokeLinejoin="round"
         visibility="hidden"
         className="stroke-text"
         strokeWidth={haloW}
       />
-      <line
+      <polyline
         data-gl-line
-        x1={0}
-        y1={0}
-        x2={0}
-        y2={0}
+        fill="none"
+        strokeLinejoin="round"
         visibility="hidden"
         stroke={item.color}
         strokeWidth={coreW}

@@ -126,7 +126,7 @@ Map-specific rules:
 - culls selected-domain, back-facing (`isFacingCamera`) and off-screen labels;
 - applies the zoom gate: apparent extent (`wRad/hRad × pxPerRad × foreshortening g`) must reach 24 px; inside labels additionally need the region to clear the label rect by `INSIDE_FIT` = 1.15× (their degree footprint grows as the camera pulls back);
 - re-validates outside placements against the grid (`outsideStillFree` — all 9 rect samples free at the *live* degree footprint);
-- greedily de-collides screen rects in the same area-first order, reusing `labelCollisionOffsets`, `leaderHitsRect`, `clipLeaderEnd` from `RegionLabels.tsx` — including the F-41 rule that a callout whose rect left free space fans out to a legal offset instead of hiding, and the F-42 leader clipping.
+- Places larger labels first and moves an obstructed callout to nearby free space. A visible outside name has a continuous leader from its underline to a dot on the front-facing region boundary. Each frame the shared screen-space router checks other titles and the label's own lettering. A clear route stays straight. A blocked one bends around the text or connects to another visible point on the same coast.
 
 Globe-specific rules:
 
@@ -158,7 +158,7 @@ prepareDomain / placeDomainLabels        src/geo/labels.ts      — view-agnosti
         └──────── shared helpers ────────────────┘
         labelCollisionOffsets, labelSizePx, rotatedLabelFootprint,
         leaderStrokePads, leaderHitsRect, segmentNearRect,
-        clipLeaderEnd, pointNearRect  (all exported from RegionLabels.tsx;
+        routeLeader  (all exported from RegionLabels.tsx;
         the globe imports them from ../map/RegionLabels.tsx — an accepted
         layering quirk, since Markers3D must not import map *view* modules
         but this file is the shared label-metrics home)

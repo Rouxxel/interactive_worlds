@@ -310,7 +310,7 @@ function makeLabelElement(withLeader = true): HTMLElement {
   const element = document.createElement("div");
   element.innerHTML = `<svg width="60" height="15">${
     withLeader
-      ? '<line data-gl-halo x1="0" y1="0" x2="0" y2="0" visibility="hidden" class="stroke-text" stroke-width="5.5"/><line data-gl-line x1="0" y1="0" x2="0" y2="0" visibility="hidden" stroke="#3a5f8c" stroke-width="2.5"/><line data-gl-underline x1="0" y1="0" x2="0" y2="0" visibility="hidden" stroke="#3a5f8c" stroke-width="2.5"/><circle data-gl-dot cx="0" cy="0" r="2.42" visibility="hidden" fill="#3a5f8c" class="stroke-text" stroke-width="1.43"/>'
+      ? '<polyline data-gl-halo visibility="hidden" class="stroke-text" stroke-width="5.5"/><polyline data-gl-line visibility="hidden" stroke="#3a5f8c" stroke-width="2.5"/><line data-gl-underline x1="0" y1="0" x2="0" y2="0" visibility="hidden" stroke="#3a5f8c" stroke-width="2.5"/><circle data-gl-dot cx="0" cy="0" r="2.42" visibility="hidden" fill="#3a5f8c" class="stroke-text" stroke-width="1.43"/>'
       : ""
   }<text>Test</text></svg>`;
   return element;
@@ -341,17 +341,16 @@ function placedCenter(element: HTMLElement): { x: number; y: number } | null {
   return m === null ? null : { x: Number(m[1]), y: Number(m[2]) };
 }
 
-/** The leader segment an element currently paints, in screen px (`null` when not drawn). */
-function placedLeader(item: GlobeLabelItem, element: HTMLElement): [number, number, number, number] | null {
+/** Read the actual painted route back into screen coordinates. */
+function placedLeader(item: GlobeLabelItem, element: HTMLElement): { x: number; y: number }[] {
   const centre = placedCenter(element);
-  const line = element.querySelector("line[data-gl-line]");
-  if (centre === null || line === null || line.getAttribute("visibility") === "hidden") return null;
-  // The svg box is item.widthPx × item.heightPx and the element is centred on `centre`.
-  const x1 = Number(line.getAttribute("x1")) + centre.x - item.widthPx / 2;
-  const y1 = Number(line.getAttribute("y1")) + centre.y - item.heightPx / 2;
-  const x2 = Number(line.getAttribute("x2")) + centre.x - item.widthPx / 2;
-  const y2 = Number(line.getAttribute("y2")) + centre.y - item.heightPx / 2;
-  return [x1, y1, x2, y2];
+  const line = element.querySelector("[data-gl-line]");
+  const points = line?.getAttribute("points");
+  if (!centre || !points || line?.getAttribute("visibility") === "hidden") return [];
+  return points.split(" ").map(pair => {
+    const [x, y] = pair.split(",").map(Number);
+    return { x: x + centre.x - item.widthPx / 2, y: y + centre.y - item.heightPx / 2 };
+  });
 }
 
 /**
@@ -370,16 +369,17 @@ function expectNoLeaderTextOverlap(registry: LabelRegistry, items: readonly Glob
   // Edge-dot reach: radius 11*0.22 + stroke 11*0.13/2 + the text's own 3 px halo.
   const dotPad = LABEL_FONT_BASE_PX * 0.285 + 1.5;
   for (const a of visible) {
-    if (a.seg === null) continue;
-    const [x1, y1, x2, y2] = a.seg;
+    const end = a.seg.at(-1);
+    if (!end) continue;
     for (const b of visible) {
       if (a.item.key === b.item.key) continue;
-      expect(
-        segmentNearRect(x1, y1, x2, y2, b.centre.x, b.centre.y, b.ex, b.ey, 0),
-        `${a.item.id} leader crosses ${b.item.id} text`,
-      ).toBe(false);
+      for (let i = 1; i < a.seg.length; i++) {
+        const p = a.seg[i - 1], q = a.seg[i];
+        expect(segmentNearRect(p.x, p.y, q.x, q.y, b.centre.x, b.centre.y, b.ex, b.ey, 0),
+          `${a.item.id} leader crosses ${b.item.id} text`).toBe(false);
+      }
       const dotHit =
-        Math.abs(x2 - b.centre.x) <= b.ex + dotPad && Math.abs(y2 - b.centre.y) <= b.ey + dotPad;
+        Math.abs(end.x - b.centre.x) <= b.ex + dotPad && Math.abs(end.y - b.centre.y) <= b.ey + dotPad;
       expect(dotHit, `${a.item.id} dot lands on ${b.item.id} text`).toBe(false);
     }
   }
@@ -466,7 +466,7 @@ describe("projectGlobeLabels", () => {
     expect(b.hidden).toBe(false);
     // The whole callout group moved together: the leader still draws for the offset label.
     for (const element of [a, b]) {
-      expect(element.querySelector("line[data-gl-line]")?.getAttribute("visibility")).toBeNull();
+      expect(element.querySelector("polyline[data-gl-line]")?.getAttribute("visibility")).toBeNull();
     }
     const center = (element: HTMLElement) => {
       const match = /translate\(([-\d.]+)px, ([-\d.]+)px\)/.exec(element.style.transform);
@@ -502,7 +502,7 @@ describe("projectGlobeLabels", () => {
     // It moved off the anchor: the legal spot is not the dead-centre projection.
     expect(element.style.transform).not.toBe("translate(720px, 450px) translate(-50%, -50%)");
     // The leader still draws: the callout kept pointing at its region-edge anchor.
-    expect(element.querySelector("line[data-gl-line]")?.getAttribute("visibility")).toBeNull();
+    expect(element.querySelector("polyline[data-gl-line]")?.getAttribute("visibility")).toBeNull();
   });
 
   it("never lets a callout leader or dot cross another label's text (F-42)", () => {
@@ -620,19 +620,20 @@ describe("projectGlobeLabels", () => {
 
     projectGlobeLabels(registry, labelSet([item], () => true), labelCamera(front), LABEL_SIZE, null);
     expect(element.hidden).toBe(false);
-    const line = element.querySelector("line[data-gl-line]")!;
-    const halo = element.querySelector("line[data-gl-halo]")!;
+    const line = element.querySelector("polyline[data-gl-line]")!;
+    const halo = element.querySelector("polyline[data-gl-halo]")!;
     const underline = element.querySelector("line[data-gl-underline]")!;
     const dot = element.querySelector("circle[data-gl-dot]")!;
     expect(line.getAttribute("visibility")).toBeNull();
     expect(halo.getAttribute("visibility")).toBeNull();
     expect(underline.getAttribute("visibility")).toBeNull();
     expect(dot.getAttribute("visibility")).toBeNull();
-    expect(Number(line.getAttribute("x2"))).toBeGreaterThan(0);
+    const points = line.getAttribute("points")!.split(" ").map(pair => pair.split(",").map(Number));
+    expect(points.at(-1)![0]).toBeCloseTo(Number(dot.getAttribute("cx")));
     expect(Number(dot.getAttribute("cx"))).toBeGreaterThan(0);
     // F-35: the leader's label-side end sits at the underline's centre (halfW, halfH + 0.72 em).
-    expect(Number(line.getAttribute("x1"))).toBeCloseTo(item.widthPx / 2, 5);
-    expect(Number(line.getAttribute("y1"))).toBeCloseTo(item.heightPx / 2 + 11 * 0.72, 5);
+    expect(points[0][0]).toBeCloseTo(item.widthPx / 2, 5);
+    expect(points[0][1]).toBeCloseTo(item.heightPx / 2 + 11 * 0.72, 5);
 
     // The same anchor now sits on a region: the whole label hides.
     projectGlobeLabels(registry, labelSet([item], () => false), labelCamera(front), LABEL_SIZE, null);
@@ -729,6 +730,68 @@ describe("computeGlobeLabels", () => {
       expect(element.hidden, `Eye of Agamotto label at camera distance ${dist}`).toBe(false);
     }
   }, 30000);
+
+  it("connects the globe cluster to its visible coast as the camera rotates (F-56)", async () => {
+    const size = { width: 720, height: 450 };
+    const result = await computeGlobeLabels(REAL_PLANET, size.height);
+    const registry = new LabelRegistry();
+    for (const item of result.items) registry.attach(item.key, makeLabelElement(item.leaderTo !== null));
+    const cluster = ["marville", "new-quack-city", "the-far-east"];
+    for (const lon of [-47, -42, -47]) {
+      const camera = labelCamera(lonLatToVec3(lon, -42, 1), 1.6);
+      projectGlobeLabels(registry, result, camera, size, null);
+      expectNoLeaderTextOverlap(registry, result.items);
+      for (const id of cluster) {
+        const item = result.items.find(entry => entry.id === id)!;
+        expect(registry.get(item.key)!.element.hidden, id + " title").toBe(false);
+      }
+      const ends: { x: number; y: number }[] = [];
+      for (const item of result.items) {
+        const parts = registry.get(item.key)!;
+        const center = placedCenter(parts.element);
+        if (!center || !item.leaderAnchor) continue;
+        const route = placedLeader(item, parts.element);
+        expect(route.length, item.id).toBeGreaterThanOrEqual(2);
+        expect(route[0].x).toBeCloseTo(center.x, 1);
+        expect(route[0].y).toBeCloseTo(center.y + 11 * 0.72, 1);
+        expect(parts.dot?.getAttribute("visibility"), item.id + " boundary endpoint").toBeNull();
+        const end = route[route.length - 1];
+        for (const other of ends) expect(Math.hypot(other.x - end.x, other.y - end.y)).toBeGreaterThan(6);
+        ends.push(end);
+        expect(Number(parts.dot?.getAttribute("cx")) + center.x - item.widthPx / 2).toBeCloseTo(end.x);
+        expect(Number(parts.dot?.getAttribute("cy")) + center.y - item.heightPx / 2).toBeCloseTo(end.y);
+        for (let i = 1; i < route.length; i++) {
+          const a = route[i - 1], b = route[i];
+          expect(segmentNearRect(a.x, a.y, b.x, b.y, center.x, center.y,
+            item.widthPx / 2, item.heightPx / 2 - 1, 0), item.id + " own lettering").toBe(false);
+        }
+        // Project the source coastline independently of the chosen routing anchor.
+        const geometry = REAL_PLANET.features.features.find(f => f.id === item.id)!.geometry;
+        const rings = geometry.type === "Polygon" ? geometry.coordinates :
+          geometry.type === "MultiPolygon" ? geometry.coordinates.flat() : [];
+        let closest = Infinity;
+        for (const ring of rings) {
+          let prev: { x: number; y: number } | null = null;
+          for (const [lon, lat] of ring) {
+            const v = lonLatToVec3(lon, lat, 1);
+            if (!isFacingCamera(v, camera.position)) { prev = null; continue; }
+            const ndc = new Vector3(v.x, v.y, v.z).project(camera);
+            const cur = { x: (1 + ndc.x) * size.width / 2, y: (1 - ndc.y) * size.height / 2 };
+            if (prev) {
+              const dx = cur.x - prev.x, dy = cur.y - prev.y;
+              const t = Math.max(0, Math.min(1, ((end.x - prev.x) * dx + (end.y - prev.y) * dy) / (dx*dx + dy*dy || 1)));
+              closest = Math.min(closest, Math.hypot(prev.x + t*dx - end.x, prev.y + t*dy - end.y));
+            }
+            prev = cur;
+          }
+        }
+        expect(closest, item.id + " distance from visible coast").toBeLessThan(1);
+      }
+    }
+    const farCamera = labelCamera(lonLatToVec3(133, 42, 1), 1.6);
+    projectGlobeLabels(registry, result, farCamera, size, null);
+    for (const item of result.items.filter(i => cluster.includes(i.id))) expect(registry.get(item.key)!.element.hidden).toBe(true);
+  });
 
   it("never lets a callout leader or dot cross another label's text at any camera angle (F-42, real pack)", async () => {
     const result = await computeGlobeLabels(REAL_PLANET, 800);
@@ -830,14 +893,14 @@ describe("MarkerLayer region labels (F-33)", () => {
     ]);
     const inside = container.querySelector('[data-globe-label="inside:0"]')!;
     const outside = container.querySelector('[data-globe-label="outside:0"]')!;
-    expect(inside.querySelector("line[data-gl-line]")).toBeNull();
+    expect(inside.querySelector("polyline[data-gl-line]")).toBeNull();
     expect(inside.querySelector("line[data-gl-underline]")).toBeNull();
-    expect(outside.querySelector("line[data-gl-line]")).not.toBeNull();
-    expect(outside.querySelector("line[data-gl-halo]")).not.toBeNull();
+    expect(outside.querySelector("polyline[data-gl-line]")).not.toBeNull();
+    expect(outside.querySelector("polyline[data-gl-halo]")).not.toBeNull();
     expect(outside.querySelector("line[data-gl-underline]")).not.toBeNull();
     expect(outside.querySelector("circle[data-gl-dot]")?.getAttribute("visibility")).toBe("hidden");
     // F-35: the callout core, underline and dot take the pointing region's colour.
-    const core = outside.querySelector<SVGLineElement>("line[data-gl-line]")!;
+    const core = outside.querySelector<SVGPolylineElement>("polyline[data-gl-line]")!;
     expect(core.getAttribute("stroke")).toBe("#3a5f8c");
     const renderedUnderline = outside.querySelector<SVGLineElement>("line[data-gl-underline]")!;
     expect(renderedUnderline.getAttribute("stroke")).toBe("#3a5f8c");
