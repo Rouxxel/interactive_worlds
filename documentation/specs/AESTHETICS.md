@@ -123,6 +123,7 @@ Allowed effects, each with a purpose. Everything else is static.
 | Boot sequence (loading state) | mono status lines typed in (the world's boot line, e.g. `ACQUIRING BATTLEWORLD…`, then `DOMAINS: <n>`), ≤ 1.2 s, skipped as soon as data is ready. (planned: F-15) The boot line comes from `world.json` `bootLine`; before the manifest is known it is the generic `ACQUIRING WORLD…` |
 | Scanline overlay | static 2 px horizontal lines at 3 % opacity over the canvas only; does not animate |
 | Graticule | static 15° lat/lon grid on globe and map in `graticule` |
+| Graticule labels | small gray coordinate text along grid lines on the 2D map (9 px `text-muted` mono, gated below 1.5× zoom, `pointer-events-none`, `aria-hidden`) |
 
 - **Feedback:**
   - errors are an inline panel with an `accent` left bar plus a retry button; the wording names no world (planned: F-15);

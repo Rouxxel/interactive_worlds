@@ -34,6 +34,7 @@ import {
   rotatedLabelFootprint,
   segmentNearRect,
 } from "./RegionLabels.tsx";
+import { computeGraticuleLabels } from "./GraticuleLabels.tsx";
 import type { PreparedLabelDomain, RegionLabelItem } from "./RegionLabels.tsx";
 import { zoomIdentity, zoomTransform } from "d3-zoom";
 import {
@@ -1222,4 +1223,46 @@ describe("map label viewport race (F-46)", () => {
       vi.unstubAllGlobals();
     }
   }, 30000);
+});
+
+/*
+ * F-50: graticule labels — small gray lat/lon text along the 15° grid lines.
+ * Labels sit at map edges, are gated below 1.5× zoom, and render under region labels.
+ */
+describe("graticule labels (F-50)", () => {
+  it("computes labels at 15° intervals along the grid lines", () => {
+    const projection = createMapProjection(FALLBACK_SIZE);
+    const labels = computeGraticuleLabels(projection, FALLBACK_SIZE.width, FALLBACK_SIZE.height);
+
+    // Should have latitude labels (-75° to 75°, 12 lines)
+    const latLabels = labels.filter((l) => l.isLat);
+    expect(latLabels.length).toBeGreaterThan(0);
+    expect(latLabels.every((l) => l.text.includes("°N") || l.text.includes("°S") || l.text === "0°")).toBe(true);
+
+    // Should have longitude labels (-165° to 165°, 24 lines)
+    const lonLabels = labels.filter((l) => !l.isLat);
+    expect(lonLabels.length).toBeGreaterThan(0);
+    expect(lonLabels.every((l) => l.text.includes("°E") || l.text.includes("°W") || l.text === "0°")).toBe(true);
+
+    // All labels should be within the viewport
+    for (const label of labels) {
+      expect(label.x).toBeGreaterThanOrEqual(0);
+      expect(label.x).toBeLessThanOrEqual(FALLBACK_SIZE.width);
+      expect(label.y).toBeGreaterThanOrEqual(0);
+      expect(label.y).toBeLessThanOrEqual(FALLBACK_SIZE.height);
+    }
+  });
+
+  it("formats coordinates with hemisphere letters (N/S/E/W)", () => {
+    const projection = createMapProjection(FALLBACK_SIZE);
+    const labels = computeGraticuleLabels(projection, FALLBACK_SIZE.width, FALLBACK_SIZE.height);
+
+    const latLabel = labels.find((l) => l.isLat && l.text.includes("45°"));
+    expect(latLabel).toBeDefined();
+    expect(latLabel?.text).toMatch(/45°[NS]/);
+
+    const lonLabel = labels.find((l) => !l.isLat && l.text.includes("90°"));
+    expect(lonLabel).toBeDefined();
+    expect(lonLabel?.text).toMatch(/90°[EW]/);
+  });
 });
