@@ -60,7 +60,7 @@ Do not use `sample`. The fixture world uses it, and `src/worlds/registry.test.ts
    - The image is third-party artwork. Never commit it, never copy it into `src/` or `public/`, and never ship its pixels in any output. The repo holds only numbers traced from it.
    - Before every commit, check that no image is staged: `git diff --cached --name-only`.
    - All lore is original prose (see Step 5). The world's IP notice goes in `world.json` `credits`.
-4. **AI agents working in worktrees:** a fresh worktree does not contain git-ignored files. Add a line `copy documentation/references/<slug>.<ext>` to `.factory/worktree-bootstrap.txt` (it already has one for `battleworld.jpeg`), or copy the image in by hand.
+4. A fresh worktree omits ignored files. If tracing there, copy the reference into its ignored reference folder.
 
 ## Step 3: Trace the map
 
@@ -151,16 +151,16 @@ The file is validated by `DomainsFileSchema` in `src/data/schema.ts`. Its top le
 | `id` | yes | A slug, unique in the file, equal to its `Feature.id` in `map.geojson`. Ids stay stable, because deep links use them (`?domain=<id>`) |
 | `legendNumber` | yes | An integer. Together the legend numbers are exactly `1..legendSize`: no gaps, no duplicates |
 | `name` | yes | Display name |
-| `kind` | yes | `"region"` (an area) or `"wall"` (a line, like Battleworld's Shield) |
+| `kind` | yes | `"region"` (an area) or `"wall"` (a line or filled barrier) |
 | `ruler` | no | Ruler, if known |
 | `sourceUniverse` | no | The universe or story the domain comes from |
 | `summary` | yes | Original lore, **40–120 words** (see the lore rules below) |
 | `tags` | yes | An array of non-empty strings. It may be empty |
 | `color` | yes | Lowercase `#rrggbb`. Regions use one of the theme's `domain-1…12` values, and walls use the theme's `accent` (see the colour rules below) |
-| `center` | yes | `{ "lat": …, "lon": … }` in degrees. Labels and focus use it. It must lie inside the region (for a MultiPolygon, inside one of its parts). For a wall it must lie within 1° of the line |
+| `center` | yes | `{ "lat": …, "lon": … }` in degrees. Labels and focus use it. It must lie inside the region (for a MultiPolygon, inside one of its parts). For a line wall use a center within 1° of the line. A filled wall contains its center |
 | `notableCharacters` | no | An array of non-empty strings. The inspector shows them as a "Notable characters" row |
 | `notableLocations` | no | An array of non-empty strings |
-| `tiny` | no | `true` only for a region too small to click reliably: under 0.25 % of the sphere. Tiny domains get a 44 × 44 px label button in both views |
+| `tiny` | no | `true` only for a region too small to click reliably: under 0.25 % of the sphere. Tiny domains get a 44 × 44 px dot-only button with the domain’s accessible name in both views |
 | `loreStatus` | yes | `"unverified"` until a human has reviewed the summary, then `"verified"` |
 
 An example entry from the sample fixture. It is a tiny island next to a larger region, so it needs a different colour:
@@ -199,7 +199,7 @@ The map is an RFC 7946 `FeatureCollection`, validated by `PlanetFeatureCollectio
 | Kind | `id` | Geometry | `domains.json` entry |
 | --- | --- | --- | --- |
 | `region` | the domain id | `Polygon` or `MultiPolygon` | exactly one, with `kind: "region"` |
-| `wall` | the domain id | `LineString` or `MultiLineString` | exactly one, with `kind: "wall"` |
+| `wall` | the domain id | `LineString`, `MultiLineString`, `Polygon` or `MultiPolygon` | exactly one, with `kind: "wall"` |
 | `unclaimed` | `unclaimed-<n>` (`unclaimed-1`, `unclaimed-2`, …) | `Polygon` or `MultiPolygon` | none. It has no legend number and draws as hatched land |
 
 Geometry rules:
@@ -220,7 +220,7 @@ Geometry rules:
   ```
 
 - Land polygons (regions and unclaimed areas) must not overlap by more than 0.01 % of the smaller one.
-- A wall is a line, not a strip. The sample's `the-hollow-wall` is a `LineString` from `[-100, -20]` to `[-100, 20]`.
+- Battleworld's Shield is a filled polygon wall. The sample's `the-hollow-wall` is a `LineString` from `[-100, -20]` to `[-100, 20]`.
 
 ## Step 7: Register the world
 
@@ -320,7 +320,20 @@ npm run test:e2e                                # Playwright; needs `npx playwri
 
 On a slow machine, run the targeted e2e file only (`npx playwright test tests/e2e/domains.spec.ts`) and leave the full run to CI.
 
-Then look at the world in the browser: `npm run dev`, then open `/?world=<slug>` (globe) and `/?world=<slug>&view=map` (2D map). Check the header title, the theme colours, a tiny domain's label button, the wall and the switcher. AI agents use their reserved port (`npm run dev -- --port 5197 --strictPort`) and leave 5173 and 4173 to the user.
+For a registered pack, start the dev server (`npm run dev -- --port 5197 --strictPort`) and open `/?world=<slug>`. The manifest sets the default view. Use the view toggle to visit both. Check the header title, theme colours, wall and switcher before the label checks below.
+
+### Fixture walkthrough
+
+From a clean checkout with the locked dependencies installed (`npm ci`), run:
+
+```sh
+npx --no-install vitest run src/worlds/registry.test.ts src/data/integrity.test.ts src/geo/labels.test.ts src/views/map/MapView.test.tsx src/views/globe/Markers3D.test.tsx
+```
+
+1. Inspect the [sample pack](../../tests/fixtures/worlds/sample). Its default view is the map. Ember Reach spans both map edges, Glasswater borders The Lantern Isle, The Hollow Wall is a line, and `unclaimed-1` has no domain entry. The registry test injects this pack, loads four domains and checks that The Lantern Isle is the only tiny region. Integrity checks exercise the seam, IDs, geometry and palette. The fixture stays out of the production registry. [Registry checks](../../src/worlds/registry.test.ts) · [Integrity checks](../../src/data/integrity.test.ts)
+   In a browser walkthrough with the same fixture injected, the 1440×900 map at 1× showed Glasswater once and Ember Reach on both sides. The Hollow Wall had no ordinary name. The Lantern Isle’s ordinary title was hidden, but clicking its 44 px dot selected the island. At 375×812 the map panned and exposed graticule coordinates after zooming in. The globe supported rotation, and map → globe → map → globe kept both visited layers mounted.
+2. Use the renderer tests in the same command for dense geometry the sample lacks. Compare Killville with Technopolis at 960×540 and 1366×768, then use Hala Field and the Doomgard pair at desktop and portrait sizes. Compare rendered text and selection, then follow the line to the coast after panning, zooming and rotating. The exact transforms and camera settings are in [the label troubleshooting guide](world-geometry-and-labels.md#missing-interior-title).
+3. For your registered world, repeat at 375×812 and 1440×900 and resize while the initial map is loading. Record the viewport in CSS pixels, zoom or camera direction, region ID and observed name or endpoint. Switch map → globe → map → globe and verify that the active view still accepts clicks, zoom or rotation. [Orientation and warm switches](world-geometry-and-labels.md#orientation-and-warm-switches)
 
 ## Step 12: Open the pull request
 
@@ -397,7 +410,7 @@ These parts are generic. If adding a world seems to need a change here, that is 
 - **The world loads in grey:** the theme's selector does not include `[data-world="<slug>"]` (Step 8).
 - **A domain draws as a band around the whole globe, or the whole globe fills in:** a ring crosses the antimeridian without being split (Step 6).
 - **An edge-split domain shows the `CHECK` flag in the trace summary, or only one half appears:** give it one seed per map edge in `seeds.json` and keep both parts in one `MultiPolygon` feature.
-- **A domain cannot be clicked reliably:** if it covers less than 0.25 % of the sphere, mark it `"tiny": true` to give it a label button.
+- **A domain cannot be clicked reliably:** if it covers less than 0.25 % of the sphere, mark it `"tiny": true` to give it a selectable dot.
 - **The switcher does not appear:** fewer than two slugs are in `WORLDS`.
 - **Mojibake (`â€"` instead of `—`):** the file was saved in a legacy code page. Re-save it as UTF-8 without a BOM.
 
@@ -408,13 +421,15 @@ These parts are generic. If adding a world seems to need a change here, that is 
 - [ ] `tools/trace/worlds/<slug>/calibration.json` (calibrate exits `0`) and `seeds.json` written. Draft extracted outside the repo and hand-corrected (Step 3).
 - [ ] `public/data/<slug>/world.json` with every required field, `legendSize` equal to the domain count and `credits` filled in (Step 4).
 - [ ] `public/data/<slug>/domains.json`: `planet` is the slug, `version: 1`, legend numbers `1..legendSize`, original 40–120-word summaries, `loreStatus: "unverified"`, palette colours, walls in the accent, `tiny` only on small regions (Step 5).
-- [ ] `public/data/<slug>/map.geojson`: ids match the domains, three kinds only, antimeridian splits, walls as lines, `unclaimed-<n>` ids, no overlaps (Step 6).
+- [ ] `public/data/<slug>/map.geojson`: ids match the domains, three kinds only, antimeridian splits, wall geometry matching the barrier, `unclaimed-<n>` ids, no overlaps (Step 6).
 - [ ] `src/worlds/registry.ts`: the slug added to `WORLDS` and its `world.json` `name` to `WORLD_NAMES` (Step 7).
 - [ ] Theme: the selector added to a reused theme, **or** a new `src/themes/<theme>.css` with every token and its `@import` in `src/index.css` (Step 8).
 - [ ] `documentation/specs/worlds/<slug>/AESTHETICS.md` written (Step 8).
 - [ ] `README.md` Disclaimer covers the new rights holder, if there is one.
 - [ ] No file on the never-change list touched.
 - [ ] `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` and the e2e tests pass. Both views checked in the browser (Step 11).
+- [ ] Complete the [author preflight](world-geometry-and-labels.md#author-preflight) and [fixture walkthrough](#fixture-walkthrough). Check [missing interior titles](world-geometry-and-labels.md#missing-interior-title) and [tiny-marker selection and nearby names](world-geometry-and-labels.md#tiny-marker-with-no-nearby-name) at small and large viewports and after resize.
+- [ ] Check [islet clearance](world-geometry-and-labels.md#title-touching-an-islet) and [leader endpoints](world-geometry-and-labels.md#truncated-or-misdirected-leader) after pan, zoom and rotation. Check [orientation and warm switches](world-geometry-and-labels.md#orientation-and-warm-switches) in both views.
 - [ ] PR opened with this checklist, no images staged, CI green (Step 12).
 
 ---
