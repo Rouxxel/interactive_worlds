@@ -4,7 +4,7 @@
 // F-43 fixed layouts: `computeRegionLabels` runs ONCE per data load / resize at the
 // 1× reference scale and returns items whose layout — line breaks, rotation and font
 // size — is final. `RegionLabels` renders them as SVG `<text>` and `placeRegionLabels`
-// only re-projects them (plus the per-frame F-42 leader clipping) on every zoom frame;
+// only re-projects them (plus the per-frame leader routing) on every zoom frame;
 // nothing re-runs the placement or de-collision search on zoom. Each item's font is a
 // fixed screen-px size (like the map's other screen-space labels and markers), so the
 // once-computed de-collision stays valid at every zoom: positions scale by `k` while
@@ -132,6 +132,8 @@ export interface RegionLabelItem {
   /** Region-edge anchor for the leader line, projected at 1× (`null` = inside label). */
   lx: number | null;
   ly: number | null;
+  /** Vertices of this same region side, nearest to the preferred edge anchor first. */
+  boundary?: readonly [number, number][];
   inside: boolean;
   /** F-43 fixed layout: the label's font size in screen px, constant at all zooms. */
   fontPx: number;
@@ -428,6 +430,90 @@ export function clipLeaderEnd(
     if (hit && t0 < t) t = Math.max(0, t0);
   }
   return { x: sx + dx * t, y: sy + dy * t, t };
+}
+
+export interface LeaderPoint {
+  x: number;
+  y: number;
+}
+
+/** Shortest visible path around padded text boxes. The usual straight segment
+ * takes one intersection pass. Only boxes obstructing a proposed route contribute
+ * corners to the graph, so an unrelated label never expands the search. */
+export function routeLeader(
+  start: LeaderPoint,
+  end: LeaderPoint,
+  obstacles: readonly ClipRect[],
+  pad: number,
+): LeaderPoint[] | null {
+  let path = [start, end];
+  const active = new Set<ClipRect>();
+  while (true) {
+    const previousSize = active.size;
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1];
+      const b = path[i];
+      for (const r of obstacles) {
+        if (active.has(r)) continue;
+        if (hits(a, b, r)) active.add(r);
+      }
+    }
+    if (active.size === previousSize) return path;
+    const boxes = [...active];
+    if (boxes.some((r) => hits(start, start, r) || hits(end, end, r))) return null;
+    const nodes = [start, end];
+    for (const r of boxes) {
+      const c = r.cos ?? 1;
+      const s = r.sin ?? 0;
+      // Half a pixel outside the forbidden rectangle keeps tangent segments clear.
+      const w = r.ex + pad + 0.5;
+      const h = r.ey + pad + 0.5;
+      for (const x of [-w, w]) {
+        for (const y of [-h, h]) {
+          nodes.push({ x: r.cx + c * x - s * y, y: r.cy + s * x + c * y });
+        }
+      }
+    }
+    // Dijkstra on the visibility graph; edges need no persistent allocation.
+    const distance = nodes.map(() => Infinity);
+    const parent = nodes.map(() => -1);
+    const visited = new Set<number>();
+    distance[0] = 0;
+    while (true) {
+      let next = -1;
+      let best = Infinity;
+      for (let i = 0; i < nodes.length; i++) {
+        if (!visited.has(i) && distance[i] < best) {
+          next = i;
+          best = distance[i];
+        }
+      }
+      if (next < 0) return null;
+      if (next === 1) break;
+      visited.add(next);
+      const a = nodes[next];
+      for (let i = 1; i < nodes.length; i++) {
+        if (visited.has(i)) continue;
+        const b = nodes[i];
+        const d = best + Math.hypot(b.x - a.x, b.y - a.y);
+        if (d < distance[i] && !boxes.some((r) => hits(a, b, r))) {
+          distance[i] = d;
+          parent[i] = next;
+        }
+      }
+    }
+    path = [];
+    for (let i = 1; i !== -1; i = parent[i]) path.push(nodes[i]);
+    path.reverse();
+  }
+
+  function hits(a: LeaderPoint, b: LeaderPoint, r: ClipRect): boolean {
+    const c = r.cos ?? 1;
+    const s = r.sin ?? 0;
+    const ax = a.x - r.cx, ay = a.y - r.cy;
+    const bx = b.x - r.cx, by = b.y - r.cy;
+    return segmentNearRect(c * ax + s * ay, c * ay - s * ax, c * bx + s * by, c * by - s * bx, 0, 0, r.ex, r.ey, pad);
+  }
 }
 
 /** Half extents of a placement's on-screen footprint (rotated bounding box, F-37). */
@@ -856,7 +942,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     // F-42: prefer a spot whose leader also clears every placed text rect; when the
     // cluster is too tight for that (a leader anchor can sit inside foreign text, so
     // no offset can ever clear it), take the nearest rect-legal spot anyway — the
-    // renderer then SHORTENS the leader before the foreign text (`placeRegionLabels`)
+    // renderer then routes the leader around foreign text (`placeRegionLabels`)
     // instead of dropping the name, preserving F-36/F-41's never-drop rule.
     if (tryOffset(true)) continue;
     if (textClear) acceptOriginal();
@@ -889,6 +975,17 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
         ly = l[1];
       }
     }
+    let boundary: [number, number][] | undefined;
+    if (placement.leaderTo && lx !== null && ly !== null) {
+      const edge = { x: lx, y: ly };
+      const sign = Math.sign(placement.leaderTo.lon);
+      const side = entry.prepared.sides.find(s => s.sign === 0 || s.sign === sign);
+      // A nearby name can cover the preferred anchor after zoom. Use a real
+      // vertex of the same region when we need another point on its boundary.
+      boundary = side?.vertices.map(v => project1x(v.lon, v.lat))
+        .filter((point): point is [number, number] => point !== null)
+        .sort((a, b) => Math.hypot(a[0] - edge.x, a[1] - edge.y) - Math.hypot(b[0] - edge.x, b[1] - edge.y));
+    }
     items.push({
       key: `${entry.id}:${index}`,
       id: entry.id,
@@ -898,6 +995,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
       y: c[1],
       lx,
       ly,
+      ...(boundary && { boundary }),
       inside: placement.inside,
       fontPx,
       // Only deferred inside fits use a magnified projection. Outside layouts
@@ -924,10 +1022,11 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
  * missing callout part forces a re-query, so the caches can never go stale.
  */
 const lastVisibility = new WeakMap<Element, string>();
+const boundaries = new WeakMap<SVGGElement, readonly [number, number][]>();
 
 interface CalloutParts {
-  halo: SVGLineElement | null;
-  line: SVGLineElement | null;
+  halo: SVGPolylineElement | null;
+  line: SVGPolylineElement | null;
   underline: SVGLineElement | null;
   dot: SVGCircleElement | null;
 }
@@ -938,8 +1037,8 @@ function calloutParts(group: SVGGElement): CalloutParts {
   let parts = calloutPartsCache.get(group);
   if (parts === undefined || !parts.line?.isConnected) {
     parts = {
-      halo: group.querySelector<SVGLineElement>("[data-rl-halo]"),
-      line: group.querySelector<SVGLineElement>("[data-rl-line]"),
+      halo: group.querySelector<SVGPolylineElement>("[data-rl-halo]"),
+      line: group.querySelector<SVGPolylineElement>("[data-rl-line]"),
       underline: group.querySelector<SVGLineElement>("[data-rl-underline]"),
       dot: group.querySelector<SVGCircleElement>("[data-rl-dot]"),
     };
@@ -959,7 +1058,7 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
   if (root === null) return;
   // F-42 pass 1: place every label and collect its screen-space text rect (the
   // oriented text box `RegionLabels` baked into the group at the label's own
-  // fixed font) plus its leader's far endpoint. Pass 2 clips each leader before the
+  // fixed font) plus its leader's far endpoint. Pass 2 routes each leader around the
   // OTHER labels' text, so an arrow never paints across a name even when
   // de-collision could not find an arrow-clean spot.
   interface PlacedLabel extends ClipRect {
@@ -1019,67 +1118,69 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
     const dotW = fontPx * 0.13;
     const strokePads = leaderStrokePads(fontPx);
     if (p.leaderEnd === null) continue;
-    const lx = p.leaderEnd.x;
-    const ly = p.leaderEnd.y;
-    const dx = lx - p.cx;
-    const dy = ly - p.cy;
-    const length = Math.hypot(dx, dy);
     const { halo, line, underline, dot } = calloutParts(group);
-    if (line === null || dot === null || length < 1) {
+    if (line === null || dot === null) {
       halo?.setAttribute("visibility", "hidden");
       line?.setAttribute("visibility", "hidden");
       underline?.setAttribute("visibility", "hidden");
       dot?.setAttribute("visibility", "hidden");
       continue;
     }
-    // F-42: stop the leader where its stroke first reaches another label's text
-    // (pad covers the line's reach plus its round cap), and only keep the edge dot
-    // when the full leader reaches the anchor clear of every text rect. `others` is a
-    // scratch array refilled per callout — `PlacedLabel` already carries the ClipRect
-    // fields, so no per-rect objects are allocated on a zoom frame (F-45).
     others.length = 0;
     for (const q of placed) {
       if (q.group !== group) others.push(q);
     }
-    const clip = clipLeaderEnd(p.cx, p.cy + underlineY, lx, ly, others, strokePads.linePad + 3);
-    const dotClear = clipLeaderEnd(lx, ly, lx, ly, others, strokePads.dotPad).t === 1;
-    if (clip.t <= 0.02) {
-      halo?.setAttribute("visibility", "hidden");
-      line?.setAttribute("visibility", "hidden");
-      underline?.setAttribute("visibility", "hidden");
-      dot?.setAttribute("visibility", "hidden");
+    const start = { x: p.cx, y: p.cy + underlineY };
+    let end = p.leaderEnd;
+    // Tight margins may leave an endpoint inside the clearance padding. In
+    // that case retry with just the painted stroke before trying the other
+    // ends of the underline. All alternatives still touch the same title.
+    const chars = Number(group.dataset.rlChars);
+    const halfUnderline = chars * fontPx * LABEL_CHAR_EM * CALLOUT_UNDERLINE_WIDTH / 2;
+    const tryAnchor = (target: LeaderPoint) => {
+      if (Math.hypot(target.x - start.x, target.y - start.y) < 1) return null;
+      if (clipLeaderEnd(target.x, target.y, target.x, target.y, others, strokePads.dotPad).t < 1) return null;
+      const direct = routeLeader(start, target, others, strokePads.linePad + 3);
+      if (direct) return direct;
+      for (const offset of [0, -halfUnderline, halfUnderline]) {
+        const route = routeLeader({ x: start.x + offset, y: start.y }, target, others, haloW / 2);
+        if (route) return route;
+      }
+      return null;
+    };
+    let route = tryAnchor(end);
+    if (!route) {
+      for (const [x, y] of boundaries.get(group) ?? []) {
+        end = { x: t.x + t.k * x, y: t.y + t.k * y };
+        route = tryAnchor(end);
+        if (route) break;
+      }
+    }
+    if (!route) {
+      // A boundary underneath text has no legal connector. Never leave a
+      // visible name with a misleading truncated leader.
+      group.setAttribute("visibility", "hidden");
+      lastVisibility.delete(group);
       continue;
     }
-    // F-35: the leader always meets the name's underline — its label-side end sits at the
-    // underline's centre (0, underlineY). For leaders leaving upward or sideways the middle
-    // of the segment passes behind the haloed text (the `<text>` paints after the lines), so
-    // only the stubs on either side of the name show.
+    const points = route.map(({ x, y }) => `${x - p.cx},${y - p.cy}`).join(" ");
     for (const el of [halo, line]) {
       el?.removeAttribute("visibility");
-      el?.setAttribute("x1", "0");
-      el?.setAttribute("y1", String(underlineY));
-      el?.setAttribute("x2", String(clip.x - p.cx));
-      el?.setAttribute("y2", String(clip.y - p.cy));
+      el?.setAttribute("points", points);
     }
     halo?.setAttribute("stroke-width", String(haloW));
     line?.setAttribute("stroke-width", String(coreW));
-    const chars = Number(group.dataset.rlChars);
-    const halfUnderline = (chars * fontPx * LABEL_CHAR_EM * CALLOUT_UNDERLINE_WIDTH) / 2;
     underline?.removeAttribute("visibility");
     underline?.setAttribute("x1", String(-halfUnderline));
     underline?.setAttribute("y1", String(underlineY));
     underline?.setAttribute("x2", String(halfUnderline));
     underline?.setAttribute("y2", String(underlineY));
     underline?.setAttribute("stroke-width", String(coreW));
-    if (clip.t >= 0.999 && dotClear) {
-      dot.removeAttribute("visibility");
-      dot.setAttribute("cx", String(dx));
-      dot.setAttribute("cy", String(dy));
-      dot.setAttribute("r", String(dotR));
-      dot.setAttribute("stroke-width", String(dotW));
-    } else {
-      dot.setAttribute("visibility", "hidden");
-    }
+    dot.removeAttribute("visibility");
+    dot.setAttribute("cx", String(end.x - p.cx));
+    dot.setAttribute("cy", String(end.y - p.cy));
+    dot.setAttribute("r", String(dotR));
+    dot.setAttribute("stroke-width", String(dotW));
   }
 }
 
@@ -1099,7 +1200,7 @@ export function RegionLabels({ items }: RegionLabelsProps) {
     <g className="pointer-events-none font-mono text-mono uppercase" aria-hidden="true">
       {items.map((item) => {
         // F-42/F-43: the rotated text footprint at the label's OWN fixed font,
-        // baked into data attrs so `placeRegionLabels` can clip leaders against
+        // baked into data attrs so `placeRegionLabels` can route leaders around
         // every label's text rect each frame (the font never changes with zoom).
         const size = labelSizePx(item.name, item.fontPx);
         let footW = size.widthPx;
@@ -1113,6 +1214,7 @@ export function RegionLabels({ items }: RegionLabelsProps) {
         return (
         <g
           key={item.key}
+          ref={group => { if (group && item.boundary) boundaries.set(group, item.boundary); }}
           data-rl={item.id}
           data-rl-x={item.x}
           data-rl-y={item.y}
@@ -1135,8 +1237,8 @@ export function RegionLabels({ items }: RegionLabelsProps) {
               {/* F-35 callout: a light-cased, domain-colour leader ending in a matching
                   edge dot, plus a short domain-colour underline under the name that the
                   leader meets. Widths/radii are set per frame by `placeRegionLabels`. */}
-              <line data-rl-halo x1={0} y1={0} x2={0} y2={0} className="stroke-text" strokeWidth={1} />
-              <line data-rl-line x1={0} y1={0} x2={0} y2={0} stroke={item.color} strokeWidth={1} />
+              <polyline data-rl-halo fill="none" strokeLinejoin="round" className="stroke-text" strokeWidth={1} />
+              <polyline data-rl-line fill="none" strokeLinejoin="round" stroke={item.color} strokeWidth={1} />
               <line data-rl-underline x1={0} y1={0} x2={0} y2={0} stroke={item.color} strokeWidth={1} />
               <circle data-rl-dot cx={0} cy={0} r={1.5} fill={item.color} className="stroke-text" strokeWidth={1} />
             </>
