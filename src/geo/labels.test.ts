@@ -308,3 +308,90 @@ describe("placeDomainLabels on the real pack (F-34)", () => {
     }, 120000);
   }
 });
+
+// F-49 regression: New Quack City and Hala Field callout labels land ~5–6 graticule
+// cells too far north instead of using nearer water. This test verifies that callout
+// placements sit adjacent to their regions (within ~1–2 cells), on water, never over
+// land/other regions.
+describe("placeDomainLabels callout proximity (F-49)", () => {
+  const domains = (JSON.parse(domainsRaw) as DomainsFile).domains;
+  const mapFc = JSON.parse(mapRaw) as PlanetFeatureCollection;
+  const features = rewindForD3(mapFc);
+  const data: PlanetData = {
+    domains,
+    byId: new Map(domains.map((d) => [d.id, d])),
+    features,
+  };
+
+  function realViewport(width: number, height: number, top: number, k: number): LabelViewport {
+    const projection = geoNaturalEarth1().fitExtent(
+      [
+        [12, Math.min(top + 12, Math.max(0, height - 24))],
+        [Math.max(13, width - 12), Math.max(Math.min(top + 12, Math.max(0, height - 24)) + 1, height - 12)],
+      ],
+      { type: "Sphere" },
+    );
+    return {
+      project: (lon, lat) => {
+        const p = projection([lon, lat]);
+        return p === null ? { x: 0, y: 0 } : { x: p[0] * k, y: p[1] * k };
+      },
+      isFree: (lon, lat) => pickDomain({ lon, lat }, data, 0.5) === null,
+      isWater: (lon, lat) => pickDomain({ lon, lat }, data, 0.5) === null,
+    };
+  }
+
+  const realSize = (name: string) => ({
+    widthPx: Math.ceil(name.length * 11 * 0.68),
+    heightPx: Math.ceil(11 * 1.4),
+  });
+
+  it("places New Quack City and Hala Field callouts on nearest legal water", () => {
+    const viewport = realViewport(1920, 1080, 48, 1);
+    const problemDomains = ["new-quack-city", "hala-field"];
+
+    for (const id of problemDomains) {
+      const domain = data.byId.get(id)!;
+      const feature = features.features.find((f) => f.id === id)!;
+      const prepared = prepareDomain(feature, { lon: domain.center.lon, lat: domain.center.lat });
+
+      const placements = placeDomainLabels(prepared, realSize(domain.name), viewport, {
+        text: domain.name,
+        allowRotated: true,
+      });
+
+      // These domains are on the callout whitelist, so they should have outside placements
+      const outside = placements.filter((p) => !p.inside);
+      expect(outside.length).toBeGreaterThan(0);
+
+      for (const p of outside) {
+        // The label must sit on free space (water or unclaimed)
+        expect(pickDomain(p.center, data, 0.5)).toBeNull();
+
+        // The label should be reasonably close to the region's center (within ~30°)
+        // This catches the bug where it lands 5-6 cells (15° per cell = 75-90°) away
+        const centerLon = domain.center.lon;
+        const centerLat = domain.center.lat;
+        const labelLon = p.center.lon;
+        const labelLat = p.center.lat;
+
+        // Handle ±180 seam wrapping for distance calculation
+        const lonDiff = Math.abs(
+          Math.abs(labelLon - centerLon) > 180
+            ? 360 - Math.abs(labelLon - centerLon)
+            : labelLon - centerLon,
+        );
+        const latDiff = Math.abs(labelLat - centerLat);
+
+        // The label should be within ~30° of the region center
+        // (approx 2 graticule cells, reasonable for a callout)
+        expect(lonDiff).toBeLessThan(30);
+        expect(latDiff).toBeLessThan(30);
+
+        // The leader anchor should be on the region's edge
+        expect(p.leaderTo).not.toBeNull();
+        expect(pickDomain(p.leaderTo!, data, 0.5)).toBe(id);
+      }
+    }
+  }, 120000);
+});
