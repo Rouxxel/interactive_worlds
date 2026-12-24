@@ -910,6 +910,43 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
     }
   }, 60000);
 
+  it.each([[960, 540, 1.53], [1024, 576, 1.42], [1440, 900, 1], [375, 812, 3.93]])("connects both Doomgard-area callouts at %ix%i and zoom %s (F-54)", async (width, height, scale) => {
+    const projection = createMapProjection({ width, height }, 48);
+    const inputs = realPackInputs(projection);
+    const items = await computeRegionLabels({ ...inputs, k: 1 });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      act(() => root.render(<svg><RegionLabels items={items} /></svg>));
+      // The reported crop shows the Eye and Manhattan marker centres about 74px apart.
+      for (const zoom of [scale, scale * 1.25]) {
+        placeRegionLabels(host, zoomIdentity.translate(-20, 10).scale(zoom));
+        for (const id of ["manhattan", "the-eye-of-agamotto"]) {
+          const group = host.querySelector<SVGGElement>(`g[data-rl="${id}"]`)!;
+          const item = items.find((entry) => entry.id === id)!;
+          expect(group.getAttribute("visibility"), id).toBe("visible");
+          expect(group.querySelector("text")!.textContent?.replace(/\s/g, "")).toBe(item.name.replace(/\s/g, ""));
+          // Even a small islet between sampled points must stay outside the title.
+          const bounds = labelRects([item])[0];
+          for (const rings of inputs.occRings) {
+            const hit = rings.some((ring) => ring.some(([x, y], i) =>
+              segmentNearRect(x, y, ...ring[(i + 1) % ring.length], item.x, item.y,
+                bounds.ex / zoom, bounds.ey / zoom, 0)));
+            expect(hit, `${id} covers a projected coastline`).toBe(false);
+          }
+          const line = group.querySelector("[data-rl-line]")!;
+          const dot = group.querySelector("[data-rl-dot]")!;
+          expect(line.getAttribute("visibility"), id).not.toBe("hidden");
+          expect(dot.getAttribute("visibility"), id).not.toBe("hidden");
+          expect(Number(line.getAttribute("x2")), id).toBeCloseTo(zoom * (item.lx! - item.x));
+          expect(Number(line.getAttribute("y2")), id).toBeCloseTo(zoom * (item.ly! - item.y));
+        }
+      }
+    } finally {
+      act(() => root.unmount());
+    }
+  }, 60000);
+
   it("gates a min-zoom label out below its validated zoom and in at it (F-48)", () => {
     const container = document.createElement("div");
     document.body.append(container);
