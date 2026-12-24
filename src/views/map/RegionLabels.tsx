@@ -860,7 +860,19 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     // instead of dropping the name, preserving F-36/F-41's never-drop rule.
     if (tryOffset(true)) continue;
     if (textClear) acceptOriginal();
-    else tryOffset(false);
+    else if (!tryOffset(false) && stroke !== null) {
+      // Sparse fan offsets may skip a narrow legal gap between two names. Only
+      // a callout that would otherwise disappear needs this finer ring search.
+      const step = fontPx / 2;
+      const reach = 3 * Math.max(placement.widthPx, placement.heightPx);
+      for (let radius = step; radius <= reach; radius += step) {
+        offsets.length = 0;
+        for (let tangent = -radius; tangent < radius; tangent += step) {
+          offsets.push([radius, tangent], [-tangent, radius], [-radius, -tangent], [tangent, -radius]);
+        }
+        if (tryOffset(true) || tryOffset(false)) break;
+      }
+    }
   }
 
   const items: RegionLabelItem[] = [];
