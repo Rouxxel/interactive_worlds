@@ -86,8 +86,6 @@ export const LABEL_LINE_EM = 1.4;
 const LABEL_COLLISION_GAP_PX = 4;
 /** Clearance re-checked around a relocated label rect (F-31's `paddingPx` default). */
 const LABEL_RELOCATE_PAD_PX = 2;
-/** Fraction grid for re-validating a relocated outside rect (labels.ts `OUTSIDE_SAMPLE_FRACS`). */
-const RELOCATE_OUTSIDE_FRACS = [-1, 0, 1] as const;
 /** Fraction grid for re-validating a relocated inside rect (labels.ts `INSIDE_SAMPLE_FRACS`). */
 const RELOCATE_INSIDE_FRACS = [-1, -0.5, 0, 0.5, 1] as const;
 /** Macrotask yield cadence inside `computeRegionLabels` so the UI never blocks on one task. */
@@ -137,7 +135,7 @@ export interface RegionLabelItem {
   inside: boolean;
   /** F-43 fixed layout: the label's font size in screen px, constant at all zooms. */
   fontPx: number;
-  /** F-43 zoom gate: the gated side's smallest projected size in px at 1× — the
+  /** F-43 zoom gate: the layout's projected gate dimension in px at 1× — the
    *  label shows once `zoom × regionPx` reaches `DEFAULT_MIN_REGION_PX`. */
   regionPx: number;
   /** F-48: the reference zoom this item's inside-fit was validated at (1 for every
@@ -361,6 +359,9 @@ export interface ClipRect {
   cy: number;
   ex: number;
   ey: number;
+  /** Rotation of the label. Transforming a leader into these axes tests the actual text rectangle. */
+  cos?: number;
+  sin?: number;
 }
 
 /** True when point (px,py) lies inside the rect padded by `pad` on every side. */
@@ -386,18 +387,21 @@ export function clipLeaderEnd(
   const dy = ey - sy;
   let t = 1;
   for (const r of rects) {
-    const minX = r.cx - r.ex - pad;
-    const maxX = r.cx + r.ex + pad;
-    const minY = r.cy - r.ey - pad;
-    const maxY = r.cy + r.ey + pad;
+    const c = r.cos ?? 1;
+    const s = r.sin ?? 0;
+    // Rotate the segment into the text rectangle’s local coordinates.
+    const x = (sx - r.cx) * c + (sy - r.cy) * s;
+    const y = -(sx - r.cx) * s + (sy - r.cy) * c;
+    const localDx = dx * c + dy * s;
+    const localDy = -dx * s + dy * c;
     let t0 = 0;
     let t1 = 1;
     let hit = true;
     for (const [p, q] of [
-      [-dx, sx - minX],
-      [dx, maxX - sx],
-      [-dy, sy - minY],
-      [dy, maxY - sy],
+      [-localDx, x + r.ex + pad],
+      [localDx, r.ex + pad - x],
+      [-localDy, y + r.ey + pad],
+      [localDy, r.ey + pad - y],
     ] as const) {
       if (p === 0) {
         if (q < 0) {
@@ -542,7 +546,32 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     const p = project1x(lon, lat);
     return p === null ? false : !pointInAny(unclRings, p);
   };
-  const viewport = { project, isFree: fastFree, isWater: fastWater };
+  const coastRings = occRings.flat().map((ring) => {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const [x, y] of ring) {
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    }
+    return { ring, minX, minY, maxX, maxY };
+  });
+  // Point samples miss small islands between samples. An otherwise-free box is
+  // legal only if no projected coast enters it (including a ring wholly inside).
+  const isFreeBox = (lon: number, lat: number, halfW: number, halfH: number) => {
+    const p = project1x(lon, lat);
+    if (!p || pointInAny(occRings, p)) return false;
+    const [cx, cy] = p;
+    const ex = halfW / k, ey = halfH / k;
+    for (const { ring, minX, minY, maxX, maxY } of coastRings) {
+      if (maxX < cx - ex || minX > cx + ex || maxY < cy - ey || minY > cy + ey) continue;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        if (segmentNearRect(...ring[j], ...ring[i], cx, cy, ex, ey, 0)) return false;
+      }
+    }
+    return true;
+  };
+  const viewport = { project, isFree: fastFree, isWater: fastWater, isFreeBox };
   /** F-48: the same viewport evaluated as if the map were at reference zoom `z` —
    *  projected px scaled by `z`, so a region occupies `z`× the screen space it has
    *  at 1× while label sizes stay fixed screen px (exactly the geometry the user
@@ -685,14 +714,10 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
       }
       return true;
     }
-    const hwDeg = (placement.widthPx / 2 + LABEL_RELOCATE_PAD_PX) / degScale.lon;
-    const hhDeg = (placement.heightPx / 2 + LABEL_RELOCATE_PAD_PX) / degScale.lat;
-    for (const fx of RELOCATE_OUTSIDE_FRACS) {
-      for (const fy of RELOCATE_OUTSIDE_FRACS) {
-        if (!fastFree(center.lon + fx * hwDeg, center.lat + fy * hhDeg)) return false;
-      }
-    }
-    return true;
+    return isFreeBox(center.lon, center.lat,
+      (placement.widthPx / 2 + LABEL_RELOCATE_PAD_PX) / refZoom,
+      (placement.heightPx / 2 + LABEL_RELOCATE_PAD_PX) / refZoom);
+
   };
 
   /** Screen-px offset (at compute `k`) → a new label centre in lon/lat, or null when the
@@ -705,8 +730,8 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     const { placement } = candidate;
     const scale = scaleAt(placement.center.lon, placement.center.lat);
     if (scale === null) return null;
-    const lon = wrapDeg(placement.center.lon + ox / (k * scale.lon));
-    const lat = placement.center.lat - oy / (k * scale.lat);
+    const lon = wrapDeg(placement.center.lon + ox / (k * candidate.refZoom * scale.lon));
+    const lat = placement.center.lat - oy / (k * candidate.refZoom * scale.lat);
     if (lat < -90 || lat > 90) return null;
     // A wrapped longitude means the offset crossed the seam: the label would jump to
     // the map's opposite edge, so reject it (seam-side labels stay on their side).
@@ -724,7 +749,18 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
   candidates.sort((a, b) => b.entry.area - a.entry.area);
   const occupied: LabelRect[] = [];
   /** Accepted callouts' leader strokes in compute-`k` screen px — obstacles for later labels (F-42). */
-  const placedLeaders: LeaderStroke[] = [];
+  type MapLeader = LeaderStroke & { z: number; underline: number };
+  const placedLeaders: MapLeader[] = [];
+  // Text and stroke widths stay constant as zoom magnifies the map positions.
+  const crossesText = (leader: MapLeader, rect: LabelRect) => {
+    const z = Math.max(leader.z, rect.z);
+    const stroke = {
+      x1: (leader.x1 - rect.cx) * z, y1: (leader.y1 - rect.cy) * z + leader.underline,
+      x2: (leader.x2 - rect.cx) * z, y2: (leader.y2 - rect.cy) * z,
+      linePad: leader.linePad + 3, dotPad: leader.dotPad,
+    };
+    return leaderHitsRect(stroke, 0, 0, rect.ex, rect.ey);
+  };
   const accepted: {
     entry: PreparedLabelDomain;
     placement: LabelPlacement;
@@ -755,38 +791,38 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     // underline point under the name to the fixed region-edge anchor (it re-aims when
     // the label is relocated). `null` for inside placements and degenerate leaders —
     // the same cases `placeRegionLabels` hides the callout for.
-    const strokeAt = (cx: number, cy: number): LeaderStroke | null => {
+    const strokeAt = (cx: number, cy: number): MapLeader | null => {
       if (placement.leaderTo === null) return null;
       const p = project1x(placement.leaderTo.lon, placement.leaderTo.lat);
       if (p === null) return null;
       const a = { x: p[0] * k, y: p[1] * k };
       if (Math.hypot(a.x - cx, a.y - cy) < 1) return null;
-      return { x1: cx, y1: cy + underlineYPx, x2: a.x, y2: a.y, ...strokePads };
+      return { x1: cx, y1: cy, x2: a.x, y2: a.y, z: refZoom, underline: underlineYPx, ...strokePads };
     };
     // F-42: a position is blocked when its rect overlaps a placed label, its own
     // leader crosses a placed label's text, or a placed leader crosses its text.
-    const blocked = (r: LabelRect, stroke: LeaderStroke | null): boolean => {
+    const blocked = (r: LabelRect, stroke: MapLeader | null): boolean => {
       for (const other of occupied) {
         if (rectsOverlap(other, r)) return true;
-        if (stroke !== null && leaderHitsRect(stroke, other.cx, other.cy, other.ex, other.ey)) {
+        if (stroke !== null && crossesText(stroke, other)) {
           return true;
         }
       }
       for (const lead of placedLeaders) {
-        if (leaderHitsRect(lead, r.cx, r.cy, r.ex, r.ey)) return true;
+        if (crossesText(lead, r)) return true;
       }
       return false;
     };
     const stroke = strokeAt(candidate.cx, candidate.cy);
-    // F-42: the placement engine's spot wins whenever its rect is legal — the exact
-    // pre-F-42 rule, so arrow-awareness never costs a label its designed position.
-    // Leaders that still reach foreign text are handled twice over: offsets below
-    // prefer arrow-clean spots, and `placeRegionLabels` shortens the drawn leader
-    // before the text (`clipLeaderEnd`) instead of dropping the name.
-    if (!occupied.some((o) => rectsOverlap(o, rect))) {
+    // A clear text box can still have a leader cut short by a neighbor’s name.
+    const textClear = !occupied.some((other) => rectsOverlap(other, rect));
+    const acceptOriginal = () => {
       occupied.push(rect);
       if (stroke !== null) placedLeaders.push(stroke);
       accepted.push({ entry: candidate.entry, placement, fontPx, refZoom, center: placement.center });
+    };
+    if (textClear && (stroke === null || !blocked(rect, stroke))) {
+      acceptOriginal();
       continue;
     }
     // Collides: fan out beside the placed labels. The leader direction in screen px
@@ -822,10 +858,9 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     // no offset can ever clear it), take the nearest rect-legal spot anyway — the
     // renderer then SHORTENS the leader before the foreign text (`placeRegionLabels`)
     // instead of dropping the name, preserving F-36/F-41's never-drop rule.
-    if (!tryOffset(true) && !tryOffset(false)) {
-      // No legal non-overlapping spot at this zoom: the label is gated out — the same
-      // consistent rule for every label, never an arbitrary winner-takes-all.
-    }
+    if (tryOffset(true)) continue;
+    if (textClear) acceptOriginal();
+    else tryOffset(false);
   }
 
   const items: RegionLabelItem[] = [];
@@ -911,16 +946,12 @@ function calloutParts(group: SVGGElement): CalloutParts {
 export function placeRegionLabels(root: Element | null, t: ZoomTransform): void {
   if (root === null) return;
   // F-42 pass 1: place every label and collect its screen-space text rect (the
-  // rotated footprint `RegionLabels` baked into `data-rl-foot*` at the label's own
+  // oriented text box `RegionLabels` baked into the group at the label's own
   // fixed font) plus its leader's far endpoint. Pass 2 clips each leader before the
   // OTHER labels' text, so an arrow never paints across a name even when
   // de-collision could not find an arrow-clean spot.
-  interface PlacedLabel {
+  interface PlacedLabel extends ClipRect {
     group: SVGGElement;
-    cx: number;
-    cy: number;
-    ex: number;
-    ey: number;
     leaderEnd: { x: number; y: number } | null;
     /** The label's fixed font size (F-43), for the callout metrics. */
     fontPx: number;
@@ -930,7 +961,7 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
     const cx = t.x + t.k * Number(group.dataset.rlX);
     const cy = t.y + t.k * Number(group.dataset.rlY);
     group.setAttribute("transform", `translate(${cx} ${cy})`);
-    // F-43 zoom gate: `data-rl-gate` is the gated side's smallest projected size in
+    // F-43 zoom gate: `data-rl-gate` is the layout's projected gate dimension in
     // px at 1×; the region's on-screen size is `t.k` times that. Below the legibility
     // threshold the whole label group (text AND callout) hides. F-48: `data-rl-minzoom`
     // is the reference zoom the inside-fit was validated at — a deferred small-region
@@ -951,14 +982,18 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
     // F-43: the font is part of the fixed layout — React wrote it, no per-frame write.
     // Callout metrics below still scale with each label's own font size.
     const fontPx = Number(group.dataset.rlFont);
-    const footW = Number(group.dataset.rlFootw);
-    const footH = Number(group.dataset.rlFooth);
+    const footW = Number(group.dataset.rlTextw ?? group.dataset.rlFootw);
+    const footH = Number(group.dataset.rlTexth ?? group.dataset.rlFooth);
     const lxRaw = group.dataset.rlLx;
     const leaderEnd =
       lxRaw === undefined
         ? null
         : { x: t.x + t.k * Number(lxRaw), y: t.y + t.k * Number(group.dataset.rlLy) };
-    placed.push({ group, cx, cy, ex: footW / 2, ey: footH / 2, leaderEnd, fontPx });
+    placed.push({
+      group, cx, cy, ex: footW / 2, ey: footH / 2, leaderEnd, fontPx,
+      cos: Number(group.dataset.rlCos ?? 1),
+      sin: Number(group.dataset.rlSin ?? 0),
+    });
   }
   const others: ClipRect[] = [];
   for (const p of placed) {
@@ -995,7 +1030,7 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
       if (q.group !== group) others.push(q);
     }
     const clip = clipLeaderEnd(p.cx, p.cy + underlineY, lx, ly, others, strokePads.linePad + 3);
-    const dotClear = others.every((r) => !pointNearRect(lx, ly, r.cx, r.cy, r.ex, r.ey, strokePads.dotPad));
+    const dotClear = clipLeaderEnd(lx, ly, lx, ly, others, strokePads.dotPad).t === 1;
     if (clip.t <= 0.02) {
       halo?.setAttribute("visibility", "hidden");
       line?.setAttribute("visibility", "hidden");
@@ -1076,6 +1111,10 @@ export function RegionLabels({ items }: RegionLabelsProps) {
           data-rl-font={item.fontPx}
           data-rl-gate={item.regionPx}
           data-rl-minzoom={item.minZoom ?? 1}
+          data-rl-textw={footW}
+          data-rl-texth={footH}
+          data-rl-cos={item.rotationDeg ? Math.cos(item.rotationDeg * Math.PI / 180) : undefined}
+          data-rl-sin={item.rotationDeg ? Math.sin(item.rotationDeg * Math.PI / 180) : undefined}
           data-rl-footw={foot.widthPx}
           data-rl-footh={foot.heightPx}
         >

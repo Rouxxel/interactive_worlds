@@ -51,6 +51,8 @@ export interface LabelViewport {
   isFree(lon: number, lat: number): boolean;
   /** Optional: true over open water (vs unclaimed land) for the water preference. */
   isWater?(lon: number, lat: number): boolean;
+  /** For planar views, check the entire box against projected polygon boundaries. */
+  isFreeBox?(lon: number, lat: number, halfWidthPx: number, halfHeightPx: number): boolean;
   /** Optional px-per-degree override; derived from `project` around each side's
    *  centroid when absent (two extra `project` calls per side per evaluation). */
   pxPerDeg?: { lon: number; lat: number };
@@ -100,7 +102,7 @@ export interface LabelPlacement {
    *  positive = clockwise on screen, y-down), applied around `center`. Absent/0 =
    *  upright. Only set when `LabelOptions.allowRotated` was passed. */
   rotationDeg?: number;
-  /** The gated side's smallest projected screen dimension in px at the viewport's
+  /** The projected dimension used to gate this layout in px at the viewport's
    *  scale (the same value the `minRegionPx` gate compares against). F-43: the map
    *  computes placements once at its 1× reference and re-applies the legibility
    *  gate per zoom frame, so it needs this number per placement. */
@@ -488,6 +490,7 @@ function findOutside(
   size: LabelSize,
   padPx: number,
   coast?: Position[][],
+  visibleScale = 1,
 ): OutsideCandidate | null {
   const { bounds, center } = side;
   const bcLon = (bounds.minLon + bounds.maxLon) / 2;
@@ -513,6 +516,8 @@ function findOutside(
       if (!inWorld(clon, clat)) break;
       if (side.sign !== 0 && sideSign(clon) !== side.sign) continue;
       if (!rectFree(viewport.isFree, clon, clat, hwDeg, hhDeg)) continue;
+      if (viewport.isFreeBox && !viewport.isFreeBox(clon, clat,
+        (size.widthPx / 2 + padPx) / visibleScale, (size.heightPx / 2 + padPx) / visibleScale)) continue;
       // Compute actual distance from the region's center
       const dLon = clon - center.lon;
       const dLat = clat - center.lat;
@@ -884,30 +889,42 @@ export function placeDomainLabels(
     if (options?.insideOnly === true) continue;
     const rings = linearRings(prepared.feature.geometry);
     const gate = options?.calloutGatePx;
-    const visibleScale = gate && regionPx > 0 ? Math.max(1, gate / regionPx) : 1;
-    const calloutScale = { lon: scale.lon * visibleScale, lat: scale.lat * visibleScale };
-    const search = (box: LabelSize) => findOutside(
-      side, viewport, calloutScale,
-      (box.widthPx / 2 + padPx) / calloutScale.lon,
-      (box.heightPx / 2 + padPx) / calloutScale.lat,
-      box, padPx, gate ? rings : undefined,
-    );
-    let outside = search(size);
-    let layout: WrappedLayout | undefined;
-    let bestCost = outside?.distFromCenterPx ?? Infinity;
-    if (gate && text) {
-      for (const wrap of wrapCandidates(text, size)) {
-        const candidate = search(wrap);
-        if (!candidate || (outside?.clearLeader && !candidate.clearLeader)) continue;
-        // Prefer fewer lines unless the extra row saves at least a line of travel.
-        const cost = candidate.distFromCenterPx + wrap.heightPx - size.heightPx;
-        if (cost < bestCost || (candidate.clearLeader && !outside?.clearLeader)) {
-          bestCost = cost;
-          outside = candidate;
-          layout = wrap;
+    const layoutAt = (extent: number) => {
+      const visibleScale = gate && extent > 0 ? Math.max(1, gate / extent) : 1;
+      const calloutScale = { lon: scale.lon * visibleScale, lat: scale.lat * visibleScale };
+      const search = (box: LabelSize) => findOutside(
+        side, viewport, calloutScale,
+        (box.widthPx / 2 + padPx) / calloutScale.lon,
+        (box.heightPx / 2 + padPx) / calloutScale.lat,
+        box, padPx, gate ? rings : undefined, visibleScale,
+      );
+      let outside = search(size);
+      let layout: WrappedLayout | undefined;
+      let bestCost = (outside?.distFromCenterPx ?? Infinity) + Math.hypot(size.widthPx, size.heightPx) / 2;
+      if (gate && text) {
+        for (const wrap of wrapCandidates(text, size)) {
+          const candidate = search(wrap);
+          if (!candidate || (outside?.clearLeader && !candidate.clearLeader)) continue;
+          // Keep the whole name near the region, including the far corners of a wide line.
+          const cost = candidate.distFromCenterPx + Math.hypot(wrap.widthPx, wrap.heightPx) / 2;
+          if (cost < bestCost || (candidate.clearLeader && !outside?.clearLeader)) {
+            bestCost = cost;
+            outside = candidate;
+            layout = wrap;
+          }
         }
       }
+      return { outside, layout, extent };
+    };
+    let choice = layoutAt(regionPx);
+    // Outside text only needs one discernible dimension to identify the region.
+    // Prefer the earlier legal layout unless it loses direct access to the coast.
+    const longSide = Math.max(screenW, screenH);
+    if (gate && regionPx < gate && longSide > regionPx) {
+      const earlier = layoutAt(longSide);
+      if (earlier.outside && (earlier.outside.clearLeader || !choice.outside?.clearLeader)) choice = earlier;
     }
+    const { outside, layout, extent } = choice;
     if (outside === null) continue;
     placements.push({
       center: outside.center,
@@ -916,7 +933,7 @@ export function placeDomainLabels(
       widthPx: layout?.widthPx ?? size.widthPx,
       heightPx: layout?.heightPx ?? size.heightPx,
       ...(layout && { lines: layout.lines }),
-      regionPx,
+      regionPx: extent,
     });
   }
   return placements;
