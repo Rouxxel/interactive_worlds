@@ -14,6 +14,8 @@ export interface UrlSyncOptions {
   world?: WorldSlug;
   /** The world's `manifest.defaultView`: applied when the URL has no valid `view`, and never written. Defaults to `globe`. */
   defaultView?: View;
+  /** Most recent user choice if they switched modes while the world pack was downloading. */
+  initialView?: View | undefined;
   /** Domains carrying `submap: true`; `submap` on any other domain is dropped immediately. */
   submapIds?: ReadonlySet<string>;
 }
@@ -108,7 +110,7 @@ export function startUrlSync(store: AppStore, validIds: ReadonlySet<string>, opt
   store.closeSubmap();
   const selectedId = domain !== null && validIds.has(domain) ? domain : null;
   store.select(selectedId);
-  store.setView(isView(view) ? view : defaultView);
+  store.setView(options.initialView ?? (isView(view) ? view : defaultView));
   if (selectedId !== null && submapIds.has(selectedId) && (params.get(SUBMAP_PARAM) === "1" || district !== null)) {
     store.openSubmap({ districtId: district, layerId: layer });
   }

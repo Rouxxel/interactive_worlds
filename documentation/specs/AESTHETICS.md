@@ -120,7 +120,8 @@ Allowed effects, each with a purpose. Everything else is static.
 | View toggle crossfade | 250 ms opacity crossfade between globe and map |
 | Overlay panel open/close (planned: S-05) | 200 ms `ease-out`: the backdrop fades in, the panel fades in and scales from 0.98 to 1 (the phone sheet slides up instead); reversed on close |
 | Sub-map layer switch (planned: S-05) | 150 ms opacity crossfade between layers |
-| Boot sequence (loading state) | mono status lines typed in (the world's boot line, e.g. `ACQUIRING BATTLEWORLD…`, then `DOMAINS: <n>`), ≤ 1.2 s, skipped as soon as data is ready. (planned: F-15) The boot line comes from `world.json` `bootLine`; before the manifest is known it is the generic `ACQUIRING WORLD…` |
+| First visit to a mode | Empty ocean or sphere with the static 15° grid on the first paint. A brief geographic sweep fades each available region into its color. Outlines and labels follow the shape. Selected regions lead. |
+| Loading status | Small mono status at the lower right while the destination surface initializes. Type the manifest boot line and domain count within 1.2 s. Use `ACQUIRING WORLD…` before the manifest arrives. |
 | Scanline overlay | static 2 px horizontal lines at 3 % opacity over the canvas only; does not animate |
 | Graticule | static 15° lat/lon grid on globe and map in `graticule` |
 | Graticule labels | small gray coordinate text along grid lines on the 2D map (9 px `text-muted` mono, gated below 1.5× zoom, `pointer-events-none`, `aria-hidden`) |
@@ -130,7 +131,7 @@ Allowed effects, each with a purpose. Everything else is static.
   - empty search results show the mono line `NO MATCHING DOMAINS`;
   - no toasts in v1.
 - **`prefers-reduced-motion: reduce`:**
-  - no auto-rotate, no pulse, no boot typing, no crossfade;
+  - no auto-rotate, no pulse, no boot typing, no crossfade, no region stagger or fade;
   - the overlay panel opens and closes with no animation, and layer switches are instant;
   - camera and pan moves become instant;
   - hover changes stay.
@@ -144,7 +145,7 @@ Allowed effects, each with a purpose. Everything else is static.
 - **Domain list:** a left collapsible panel, 280 px, closed by default on < 1024 px.
 - **Overlay panel** (planned: S-05): sits above the view, the header, the inspector and the domain list. About 80 vw × 80 vh centred at ≥ 768 px; a full-screen sheet below 768 px. Its district pane is on the right at ≥ 768 px and at the bottom below. It must work at 1440×900, 1024×441 (short landscape: the pane scrolls, the map keeps at least half the panel height) and 375×812.
 - **Breakpoints that matter:** 768 px (drawer vs sheet) and 1024 px (list open by default). Test widths are 375, 768 and 1440.
-- Lore column max width is 65 ch inside the inspector. Text is left-aligned, never centered, except the boot sequence.
+- Lore column max width is 65 ch inside the inspector. Text is left-aligned.
 
 ## 8. Accessibility Floor
 Every theme must meet these; its measured ratios go in its theme spec §8.

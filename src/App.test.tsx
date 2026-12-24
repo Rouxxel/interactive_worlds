@@ -150,6 +150,21 @@ describe("App", () => {
     expect(container.querySelectorAll("main")).toHaveLength(1);
   });
 
+  it("keeps a mode switch made before the data arrives and resolves the deep-linked selection", async () => {
+    window.history.replaceState(null, "", "/?view=map&domain=doomstadt");
+    const load = deferred<WorldData>();
+    mockedLoad.mockReturnValue(load.promise);
+    act(() => root.render(<App />));
+    expect(container.querySelector("[data-shape=map]")).not.toBeNull();
+    act(() => appStore.setView("globe"));
+    expect(container.querySelector("[data-shape=globe]")).not.toBeNull();
+    load.resolve(fakePlanet(["doomstadt"]));
+    await flush();
+    expect(appStore.getSnapshot().view).toBe("globe");
+    expect(window.location.search).toBe("?domain=doomstadt");
+    expect(container.querySelector('[role="complementary"] h2')?.textContent).toBe("doomstadt");
+  });
+
   it("keeps the boot overlay up while the view holds the ready gate", async () => {
     globeGate.hold = true;
     try {
@@ -158,6 +173,9 @@ describe("App", () => {
       await flush();
       expect(globe()).not.toBeNull();
       expect(status()).not.toBeNull();
+      expect(container.querySelector("[data-shape=globe]")).not.toBeNull();
+      act(() => appStore.select("doomstadt"));
+      expect(container.querySelector('[role="complementary"] h2')?.textContent).toBe("doomstadt");
 
       act(() => globeGate.release?.());
       await flush();
