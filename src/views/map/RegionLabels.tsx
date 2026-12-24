@@ -104,6 +104,11 @@ export const CALLOUT_OUTLINE_PX = 1.5;
 export const CALLOUT_UNDERLINE_Y_EM = 0.72;
 export const CALLOUT_UNDERLINE_WIDTH = 0.6;
 
+/** The underline follows the bottom row of a wrapped callout. */
+function underlineOffset(fontPx: number, lines: number): number {
+  return fontPx * (CALLOUT_UNDERLINE_Y_EM + (lines - 1) * LABEL_LINE_EM / 2);
+}
+
 /** One domain ready for placement: its F-31 precomputation plus display fields. */
 export interface PreparedLabelDomain {
   id: string;
@@ -571,10 +576,14 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
       // first, then the outside arrow callout. Its layout is fixed like everyone
       // else's; only the callout fallback is whitelist-gated.
       const size = labelSizePx(entry.name, LABEL_FONT_BASE_PX);
-      const placements = placeDomainLabels(entry.prepared, size, viewport, options);
+      const placements = placeDomainLabels(entry.prepared, size, viewport, {
+        ...options,
+        calloutGatePx: DEFAULT_MIN_REGION_PX,
+      });
       for (const placement of placements) {
         const c = project(placement.center.lon, placement.center.lat);
-        candidates.push({ entry, placement, fontPx: LABEL_FONT_BASE_PX, refZoom: 1, cx: c.x, cy: c.y });
+        const refZoom = placement.inside ? 1 : Math.max(1, DEFAULT_MIN_REGION_PX / (placement.regionPx || 1));
+        candidates.push({ entry, placement, fontPx: LABEL_FONT_BASE_PX, refZoom, cx: c.x, cy: c.y });
       }
     } else {
       // Every other domain MUST render inside (F-43): walk the font ladder
@@ -740,7 +749,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     const half = placementHalfExtents(placement);
     const rect: LabelRect = { cx: candidate.cx, cy: candidate.cy, ex: half.ex, ey: half.ey, z: refZoom };
     // The underline offset `placeRegionLabels` gives the leader's label-side end.
-    const underlineYPx = fontPx * CALLOUT_UNDERLINE_Y_EM;
+    const underlineYPx = underlineOffset(fontPx, placement.lines?.length ?? 1);
     const strokePads = strokePadsFor(fontPx);
     // The leader stroke this placement would paint from a candidate centre: from the
     // underline point under the name to the fixed region-edge anchor (it re-aims when
@@ -844,11 +853,9 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
       ly,
       inside: placement.inside,
       fontPx,
-      // `regionPx` is measured at the item's reference zoom (`refZoom` — the 1×
-      // map for normal placements, higher for F-48 deferred fits); normalise to
-      // the 1× reference so the per-frame gate (`t.k × regionPx`) is
-      // zoom-scale independent.
-      regionPx: (placement.regionPx ?? 0) / refZoom,
+      // Only deferred inside fits use a magnified projection. Outside layouts
+      // measure the actual region at 1× and fit the text at its first visible scale.
+      regionPx: (placement.regionPx ?? 0) / (placement.inside ? refZoom : 1),
       // F-48: the label only appears once the map is at least as zoomed-in as the
       // reference the inside-fit was validated at — the name can never render
       // outside its borders, and never stays permanently hidden when room exists.
@@ -960,7 +967,7 @@ export function placeRegionLabels(root: Element | null, t: ZoomTransform): void 
     const scale = fontPx / LABEL_FONT_BASE_PX;
     const coreW = CALLOUT_CORE_PX * scale;
     const haloW = coreW + 2 * CALLOUT_OUTLINE_PX * scale;
-    const underlineY = fontPx * CALLOUT_UNDERLINE_Y_EM;
+    const underlineY = underlineOffset(fontPx, Number(group.dataset.rlLines ?? 1));
     const dotR = fontPx * 0.22;
     const dotW = fontPx * 0.13;
     const strokePads = leaderStrokePads(fontPx);
@@ -1064,7 +1071,8 @@ export function RegionLabels({ items }: RegionLabelsProps) {
           data-rl-y={item.y}
           data-rl-lx={item.lx ?? undefined}
           data-rl-ly={item.ly ?? undefined}
-          data-rl-chars={item.name.length}
+          data-rl-chars={item.lines?.at(-1)?.length ?? item.name.length}
+          data-rl-lines={item.lines?.length}
           data-rl-font={item.fontPx}
           data-rl-gate={item.regionPx}
           data-rl-minzoom={item.minZoom ?? 1}

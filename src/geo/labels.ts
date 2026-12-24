@@ -72,6 +72,9 @@ export interface LabelOptions {
    *  placement carries `rotationDeg`. Only enable when the renderer can rotate the
    *  label around `center`; without it placement stays upright. */
   allowRotated?: boolean;
+  /** Map callouts are laid out at their first visible scale. Prefer a reachable
+   *  water pocket, wrapping if a narrower text block fits nearer the region. */
+  calloutGatePx?: number;
   /** F-43: skip the outside callout search entirely — a side with no fitting
    *  inside layout (horizontal, wrapped or tilted) yields no placement. The map
    *  uses this for every domain outside its callout whitelist. Default false
@@ -91,7 +94,7 @@ export interface LabelPlacement {
   widthPx: number;
   heightPx: number;
   /** Wrapped layout: the display text split into lines, top to bottom. Present only
-   *  on multi-line inside placements (see `LabelOptions.text`). */
+   *  on multi-line placements (see `LabelOptions.text`). */
   lines?: string[];
   /** Screen-space rotation of the label in degrees (SVG `rotate` convention:
    *  positive = clockwise on screen, y-down), applied around `center`. Absent/0 =
@@ -467,6 +470,7 @@ interface OutsideCandidate {
   waterRank: number;
   /** Distance from the region's actual center, in screen px. */
   distFromCenterPx: number;
+  clearLeader: boolean;
 }
 
 /** Outside search: for each of `OUTSIDE_ANGLES` directions around the region's
@@ -483,6 +487,7 @@ function findOutside(
   hhDeg: number,
   size: LabelSize,
   padPx: number,
+  coast?: Position[][],
 ): OutsideCandidate | null {
   const { bounds, center } = side;
   const bcLon = (bounds.minLon + bounds.maxLon) / 2;
@@ -518,6 +523,7 @@ function findOutside(
         angleIndex: i,
         waterRank: viewport.isWater !== undefined && viewport.isWater(clon, clat) ? 0 : 1,
         distFromCenterPx,
+        clearLeader: false,
       });
       break;
     }
@@ -534,6 +540,29 @@ function findOutside(
       a.waterRank - b.waterRank ||
       a.angleIndex - b.angleIndex,
   );
+  if (coast) {
+    // A nearby basin across another domain is not the region's adjoining water.
+    // Inspect shortest candidates first and prefer a free approach to the edge.
+    for (const candidate of candidates) {
+      const { center } = candidate;
+      const edge = closestOnRings(coast, center, scale);
+      const dx = wrapDeg(center.lon - edge.lon);
+      const dy = center.lat - edge.lat;
+      const samples = Math.max(1, Math.ceil(Math.hypot(dx * scale.lon, dy * scale.lat) / 3));
+      let clear = true;
+      for (let i = 0; i < samples; i++) {
+        const t = (i + 0.5) / samples;
+        if (!viewport.isFree(wrapDeg(edge.lon + t * dx), edge.lat + t * dy)) {
+          clear = false;
+          break;
+        }
+      }
+      if (clear) {
+        candidate.clearLeader = true;
+        return candidate;
+      }
+    }
+  }
   return candidates[0];
 }
 
@@ -853,15 +882,40 @@ export function placeDomainLabels(
     // F-43 `insideOnly`: domains outside the map's callout whitelist never get an
     // outside placement — a side that fits nowhere inside simply yields no label.
     if (options?.insideOnly === true) continue;
-    const outside = findOutside(side, viewport, scale, hwDeg, hhDeg, size, padPx);
-    if (outside === null) continue;
     const rings = linearRings(prepared.feature.geometry);
+    const gate = options?.calloutGatePx;
+    const visibleScale = gate && regionPx > 0 ? Math.max(1, gate / regionPx) : 1;
+    const calloutScale = { lon: scale.lon * visibleScale, lat: scale.lat * visibleScale };
+    const search = (box: LabelSize) => findOutside(
+      side, viewport, calloutScale,
+      (box.widthPx / 2 + padPx) / calloutScale.lon,
+      (box.heightPx / 2 + padPx) / calloutScale.lat,
+      box, padPx, gate ? rings : undefined,
+    );
+    let outside = search(size);
+    let layout: WrappedLayout | undefined;
+    let bestCost = outside?.distFromCenterPx ?? Infinity;
+    if (gate && text) {
+      for (const wrap of wrapCandidates(text, size)) {
+        const candidate = search(wrap);
+        if (!candidate || (outside?.clearLeader && !candidate.clearLeader)) continue;
+        // Prefer fewer lines unless the extra row saves at least a line of travel.
+        const cost = candidate.distFromCenterPx + wrap.heightPx - size.heightPx;
+        if (cost < bestCost || (candidate.clearLeader && !outside?.clearLeader)) {
+          bestCost = cost;
+          outside = candidate;
+          layout = wrap;
+        }
+      }
+    }
+    if (outside === null) continue;
     placements.push({
       center: outside.center,
       leaderTo: closestOnRings(rings, outside.center, scale),
       inside: false,
-      widthPx: size.widthPx,
-      heightPx: size.heightPx,
+      widthPx: layout?.widthPx ?? size.widthPx,
+      heightPx: layout?.heightPx ?? size.heightPx,
+      ...(layout && { lines: layout.lines }),
       regionPx,
     });
   }

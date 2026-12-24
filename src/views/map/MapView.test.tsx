@@ -867,6 +867,49 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
     }
   }, 60000);
 
+  it.each([[960, 540, 1.55], [1024, 576, 1.55], [375, 812, 4], [1920, 1080, 1]])("renders Hala Field in the adjoining water at %ix%i, zoom %i (F-53)", async (width, height, scale) => {
+    const projection = createMapProjection({ width, height }, 48);
+    const inputs = realPackInputs(projection);
+    const items = await computeRegionLabels({ ...inputs, k: 1 });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      act(() => root.render(<svg><RegionLabels items={items} /></svg>));
+      // At this scale Hala is roughly 70px tall, as in the reported crop.
+      const zoom = zoomIdentity.scale(scale);
+      placeRegionLabels(host, zoom);
+      const group = host.querySelector<SVGGElement>('g[data-rl="hala-field"]')!;
+      expect(group.getAttribute("visibility")).toBe("visible");
+      const item = items.find((entry) => entry.id === "hala-field")!;
+      const text = group.querySelector("text")!;
+      expect(text.textContent?.replace(/\s/g, "")).toBe("HalaField");
+      const x = item.x;
+      const y = item.y;
+      const dx = zoom.k * (x - item.lx!);
+      const dy = zoom.k * (y - item.ly!);
+      // The pocket directly north of Hala is about two single-line text widths deep.
+      // An ocean across the map is also free water, but outside this local scene.
+      expect(dy).toBeLessThan(0);
+      expect(Math.hypot(dx, dy)).toBeLessThan(150);
+      const halfW = Number(group.dataset.rlFootw) / (2 * zoom.k);
+      const halfH = Number(group.dataset.rlFooth) / (2 * zoom.k);
+      for (const fx of [-1, 0, 1]) {
+        for (const fy of [-1, 0, 1]) {
+          const [lon, lat] = projection.invert!([x + fx * halfW, y + fy * halfH])!;
+          expect(pickDomain({ lon, lat }, PLANET, 0)).toBeNull();
+        }
+      }
+      const line = group.querySelector("[data-rl-line]")!;
+      const dot = group.querySelector("[data-rl-dot]")!;
+      expect(line.getAttribute("visibility")).not.toBe("hidden");
+      expect(dot.getAttribute("visibility")).not.toBe("hidden");
+      expect(Number(line.getAttribute("x2"))).toBeCloseTo(-dx);
+      expect(Number(line.getAttribute("y2"))).toBeCloseTo(-dy);
+    } finally {
+      act(() => root.unmount());
+    }
+  }, 60000);
+
   it("gates a min-zoom label out below its validated zoom and in at it (F-48)", () => {
     const container = document.createElement("div");
     document.body.append(container);
