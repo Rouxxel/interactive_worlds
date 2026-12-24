@@ -1,10 +1,11 @@
-import { createContext, lazy, startTransition, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { loadWorld, PlanetLoadError, type PlanetLoadErrorKind } from "./data/loadPlanet.ts";
 import type { PlanetData, WorldData } from "./data/schema.ts";
 import { appStore, isView, useAppState } from "./state/store.ts";
 import type { AppState, View } from "./state/store.ts";
 import { resolveWorld, startUrlSync } from "./state/urlSync.ts";
 import DomainList from "./ui/DomainList.tsx";
+import EmptyAtlas from "./ui/EmptyAtlas.tsx";
 import ErrorState from "./ui/ErrorState.tsx";
 import Header from "./ui/Header.tsx";
 import Inspector from "./ui/Inspector.tsx";
@@ -114,26 +115,34 @@ type LoadState =
 
 /**
  * One view layer: the view plus a sibling that tells the gate once the view chunk has rendered.
- * `onMounted` fires when that has happened and the view released every hold on the gate.
+ * Keep the shared shell above this layer until it has mounted and released all first-frame holds.
  * `active` is false while the layer is kept alive but hidden (F-45): the view pauses its
  * per-frame work (the globe's render loop, the map's label compute) until shown again.
  */
 function ViewLayer({
   Component,
-  onMounted,
+  view,
   active,
 }: {
   Component: (typeof VIEW_COMPONENTS)[View];
-  onMounted: () => void;
+  view: View;
   active: boolean;
 }) {
-  const [gate] = useState(() => new ReadyGate(onMounted));
+  const [ready, setReady] = useState(false);
+  const [gate] = useState(() => new ReadyGate(() => setReady(true)));
+  const data = usePlanetData();
   return (
     <ViewReadyGateContext value={gate}>
       <Suspense fallback={null}>
         <Component active={active} />
         <OnMounted gate={gate} />
       </Suspense>
+      {active && !ready && (
+        <>
+          <EmptyAtlas view={view} />
+          <LoadingState domainCount={data.domains.length} />
+        </>
+      )}
     </ViewReadyGateContext>
   );
 }
@@ -158,7 +167,7 @@ const selectSubmapDomainId = (state: AppState) => (state.submap.open ? state.sel
  * own Suspense boundary, so the first visit's chunk loading never hides the current view. Both
  * views focus the persisted selection when they mount.
  */
-function ViewStage({ onMounted }: { onMounted: () => void }) {
+function ViewStage() {
   const view = useAppState(selectView);
   const [visited, setVisited] = useState<readonly View[]>(() => [view]);
 
@@ -175,10 +184,10 @@ function ViewStage({ onMounted }: { onMounted: () => void }) {
         data-view-layer={layerView}
         inert={outgoing}
         className={`absolute inset-0 transition-opacity duration-250 ease-out motion-reduce:transition-none ${
-          outgoing ? "pointer-events-none opacity-0" : "opacity-100 starting:opacity-0"
+          outgoing ? "pointer-events-none opacity-0" : "opacity-100"
         }`}
       >
-        <ViewLayer Component={Component} onMounted={onMounted} active={!outgoing} />
+        <ViewLayer Component={Component} view={layerView} active={!outgoing} />
       </div>
     );
   });
@@ -194,7 +203,8 @@ export default function App() {
   const [world] = useState(resolveWorld);
   const [attempt, setAttempt] = useState(0);
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
-  const [viewReady, setViewReady] = useState(false);
+  const view = useAppState(selectView);
+  const pendingView = useRef<View | undefined>(undefined);
   const submapDomainId = useAppState(selectSubmapDomainId);
   // One request per attempt, even when StrictMode runs the effect twice.
   const pending = useRef<{ attempt: number; promise: Promise<WorldData> } | null>(null);
@@ -206,10 +216,21 @@ export default function App() {
   // without this a `?view=map` load would mount the globe for one commit and then boot the
   // whole WebGL globe in the background for a visitor who only wanted the map. An absent or
   // invalid `view` is left alone: urlSync applies the world's `defaultView` once it is known.
-  useEffect(() => {
-    const view = new URLSearchParams(window.location.search).get("view");
-    if (isView(view)) appStore.setView(view);
+  useLayoutEffect(() => {
+    const requested = new URLSearchParams(window.location.search).get("view");
+    if (isView(requested)) appStore.setView(requested);
   }, []);
+
+  // Remember a switch made before the pack arrives. URL validation still handles domain and submap.
+  useLayoutEffect(() => {
+    if (load.status === "ready") return;
+    let previous = appStore.getSnapshot().view;
+    return appStore.subscribe(() => {
+      const next = appStore.getSnapshot().view;
+      if (previous !== next) pendingView.current = next;
+      previous = next;
+    });
+  }, [load.status]);
 
   // Until a manifest has loaded (and after a failed load) the boot and error screens wear the default world's theme.
   useEffect(() => {
@@ -241,11 +262,11 @@ export default function App() {
   const data = load.status === "ready" ? load.data : null;
   const manifest = data?.manifest ?? null;
 
-  // The URL is authoritative at startup, so sync starts right after the load, before anything else sets state.
-  useEffect(() => {
+  // Resolve the selection and view before painting the newly available controls.
+  useLayoutEffect(() => {
     if (data === null) return;
     const submapIds = new Set(data.domains.filter((domain) => domain.submap === true).map((domain) => domain.id));
-    return startUrlSync(appStore, new Set(data.byId.keys()), { world, defaultView: data.manifest.defaultView, submapIds });
+    return startUrlSync(appStore, new Set(data.byId.keys()), { world, defaultView: data.manifest.defaultView, initialView: pendingView.current, submapIds });
   }, [data, world]);
 
   const retry = useCallback(() => {
@@ -253,20 +274,21 @@ export default function App() {
     setAttempt((count) => count + 1);
   }, []);
 
-  // A transition, so React may yield while it renders the panels that mount with it.
-  const markViewReady = useCallback(() => startTransition(() => setViewReady(true)), []);
-
   return (
     <WorldManifestContext value={manifest}>
       <div className="relative h-dvh w-full overflow-hidden bg-bg text-text">
         <main className="absolute inset-0" aria-label={manifest === null ? "World view" : `${manifest.name} view`}>
           {data !== null && (
             <PlanetDataContext value={data}>
-              <ViewStage onMounted={markViewReady} />
+              <ViewStage />
             </PlanetDataContext>
           )}
-          {/* One boot overlay across both waits (data, then the view chunk), so the typing never restarts. */}
-          {load.status !== "error" && !viewReady && <LoadingState domainCount={data?.domains.length ?? null} />}
+          {load.status === "loading" && (
+            <>
+              <EmptyAtlas view={view} />
+              <LoadingState domainCount={null} />
+            </>
+          )}
           {load.status === "error" && <ErrorState kind={load.kind} onRetry={retry} />}
         </main>
         <div className="absolute inset-x-0 top-0 z-10">
@@ -274,23 +296,21 @@ export default function App() {
             <Header />
           </PlanetDataContext>
         </div>
-        {/* Outside the view's Suspense boundary (it never waits for three.js), but only once the boot overlay is gone. */}
-        {/* Left panel under the header, below the header's z-10 (its narrow search results drop over it)
-            and the inspector's z-20; mounted with the inspector once the boot overlay is gone. */}
-        {data !== null && viewReady && (
+        {/* The controls become usable with the pack, independently of either renderer. */}
+        {data !== null && (
           <div className="absolute top-header left-0 z-[5]">
             <PlanetDataContext value={data}>
               <DomainList />
             </PlanetDataContext>
           </div>
         )}
-        {data !== null && viewReady && (
+        {data !== null && (
           <PlanetDataContext value={data}>
             <Inspector />
           </PlanetDataContext>
         )}
         {/* Above the active view, header, list and inspector; the view behind stays mounted. */}
-        {data !== null && viewReady && submapDomainId !== null && data.byId.get(submapDomainId)?.submap === true && (
+        {data !== null && submapDomainId !== null && data.byId.get(submapDomainId)?.submap === true && (
           <PlanetDataContext value={data}>
             <Suspense fallback={null}>
               <SubmapOverlay world={data} domainId={submapDomainId} />

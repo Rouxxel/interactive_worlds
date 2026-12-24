@@ -63,11 +63,11 @@ export default function LoadingState({ domainCount }: LoadingStateProps) {
     <div
       role="status"
       data-typing={reducedMotion ? "false" : "true"}
-      className="absolute inset-0 flex items-center justify-center bg-bg"
+      className="pointer-events-none absolute bottom-3 right-3"
     >
       {/* Screen readers get the whole status at once, not one announcement per typed character. */}
       <span className="sr-only">{lines.join(". ")}</span>
-      <div aria-hidden="true" className="min-w-64 font-mono text-mono text-text-muted">
+      <div aria-hidden="true" className="font-mono text-mono text-text-muted">
         {visible.map((text, index) => (
           <p key={index} data-boot-line={index} className="min-h-[1.4em] whitespace-pre">
             {text}
