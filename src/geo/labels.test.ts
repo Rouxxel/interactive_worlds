@@ -307,6 +307,32 @@ describe("placeDomainLabels on the real pack (F-34)", () => {
       if (w === 1920) expect(seen.size).toBeGreaterThan(0);
     }, 120000);
   }
+
+  // F-52 (user report #180): Killville's name stayed hidden by default on smaller
+  // viewports — the coarse upright spiral stepped over the only feasible pocket, so
+  // the domain only got a label via the F-48 zoom deferral. The fine upright retry
+  // must find an inside placement at the 7 px legibility floor on the smallest
+  // 960×540 reference, so the map shows it at the default zoom.
+  it("fits Killville inside at the 960×540 reference without zoom deferral (F-52)", () => {
+    const viewport = realViewport(960, 540, 48, 1);
+    const domain = data.byId.get("killville")!;
+    const feature = features.features.find((f) => f.id === "killville")!;
+    const prepared = prepareDomain(feature, { lon: domain.center.lon, lat: domain.center.lat });
+    // The 7 px legibility floor — the smallest size the map's font ladder offers.
+    const size = { widthPx: Math.ceil(domain.name.length * 7 * 0.68), heightPx: Math.ceil(7 * 1.4) };
+    const placements = placeDomainLabels(prepared, size, viewport, {
+      text: domain.name,
+      allowRotated: true,
+      minRegionPx: 0,
+      insideOnly: true,
+    });
+    const inside = placements.filter((p) => p.inside);
+    expect(inside.length).toBeGreaterThan(0);
+    for (const p of inside) {
+      expect(p.leaderTo).toBeNull();
+      expect(pickDomain(p.center, data, 0.5)).toBe("killville");
+    }
+  }, 120000);
 });
 
 // F-49/F-51 regression: New Quack City and Hala Field callout labels used to land
