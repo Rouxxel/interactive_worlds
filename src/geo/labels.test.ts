@@ -309,11 +309,11 @@ describe("placeDomainLabels on the real pack (F-34)", () => {
   }
 });
 
-// F-49 regression: New Quack City and Hala Field callout labels land ~5–6 graticule
-// cells too far north instead of using nearer water. This test verifies that callout
-// placements sit adjacent to their regions (within ~1–2 cells), on water, never over
-// land/other regions.
-describe("placeDomainLabels callout proximity (F-49)", () => {
+// F-49/F-51 regression: New Quack City and Hala Field callout labels used to land
+// cells away from their regions (Hala Field's name floated far north of the
+// southern enclave). This test verifies that callout placements sit adjacent to
+// their regions on free space, near the region's centre in screen px.
+describe("placeDomainLabels callout proximity (F-49/F-51)", () => {
   const domains = (JSON.parse(domainsRaw) as DomainsFile).domains;
   const mapFc = JSON.parse(mapRaw) as PlanetFeatureCollection;
   const features = rewindForD3(mapFc);
@@ -364,9 +364,17 @@ describe("placeDomainLabels callout proximity (F-49)", () => {
       const outside = placements.filter((p) => !p.inside);
       expect(outside.length).toBeGreaterThan(0);
 
+      // F-51: screen-px distance from the region's centre to the callout centre.
+      // The buggy F-49 build put Hala Field's callout ~135 px out (far north);
+      // the nearest legal water sits ~110 px out. 128 px separates the two.
+      const c = viewport.project(domain.center.lon, domain.center.lat);
       for (const p of outside) {
         // The label must sit on free space (water or unclaimed)
         expect(pickDomain(p.center, data, 0.5)).toBeNull();
+
+        const l = viewport.project(p.center.lon, p.center.lat);
+        const distPx = Math.hypot(l.x - c.x, l.y - c.y);
+        expect(distPx, `${id} callout ${distPx.toFixed(0)}px from centre`).toBeLessThan(128);
 
         // The label should be reasonably close to the region's center (within ~30°)
         // This catches the bug where it lands 5-6 cells (15° per cell = 75-90°) away
@@ -388,9 +396,22 @@ describe("placeDomainLabels callout proximity (F-49)", () => {
         expect(lonDiff).toBeLessThan(30);
         expect(latDiff).toBeLessThan(30);
 
-        // The leader anchor should be on the region's edge
+        // The leader anchor should sit on the region's own degree bounds (the
+        // closestOnRings result is always on the rings; the bounds check keeps
+        // it honest). NOTE: pickDomain(leaderTo) need NOT return this domain —
+        // Hala Field is an enclave inside Valley of Flame, so its edge picks
+        // the surrounding region (F-51).
         expect(p.leaderTo).not.toBeNull();
-        expect(pickDomain(p.leaderTo!, data, 0.5)).toBe(id);
+        const side = prepared.sides.reduce((a, b) =>
+          (b.bounds.maxLon - b.bounds.minLon) * (b.bounds.maxLat - b.bounds.minLat) >
+          (a.bounds.maxLon - a.bounds.minLon) * (a.bounds.maxLat - a.bounds.minLat)
+            ? b
+            : a,
+        );
+        expect(p.leaderTo!.lon).toBeGreaterThan(side.bounds.minLon - 1);
+        expect(p.leaderTo!.lon).toBeLessThan(side.bounds.maxLon + 1);
+        expect(p.leaderTo!.lat).toBeGreaterThan(side.bounds.minLat - 1);
+        expect(p.leaderTo!.lat).toBeLessThan(side.bounds.maxLat + 1);
       }
     }
   }, 120000);

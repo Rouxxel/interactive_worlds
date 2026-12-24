@@ -136,8 +136,10 @@ const INSIDE_MAX_RINGS = 12;
 const INSIDE_FINE_ANGLES = 12;
 const INSIDE_FINE_MAX_RINGS = 20;
 const INSIDE_FINE_STEP_DIV = 8;
-const OUTSIDE_ANGLES = 24;
-const OUTSIDE_MAX_STEPS = 48;
+const OUTSIDE_ANGLES = 48;
+// With the finer /6 step, 64 steps still reach ~10.7 label-widths — beyond the
+// `depthPx` cap for every realistic region, so `depthPx` stays the real limit.
+const OUTSIDE_MAX_STEPS = 64;
 const INSIDE_SAMPLE_FRACS = [-1, -0.5, 0, 0.5, 1];
 const OUTSIDE_SAMPLE_FRACS = [-1, 0, 1];
 /** Most lines a wrapped inside label may use (2..this, bounded by word count). */
@@ -469,7 +471,8 @@ interface OutsideCandidate {
 /** Outside search: for each of `OUTSIDE_ANGLES` directions around the region's
  *  degree-bounds centre, march outward in screen-px steps from just past the bounds
  *  edge until the whole label rect samples free. Candidates are ordered by their
- *  actual distance from the region's center (not the search radius), then water
+ *  actual distance from the region's center (not the search radius — the bounds
+ *  centre can sit well off the region's real centre), then search radius, water
  *  preference, then angle for determinism. */
 function findOutside(
   side: DomainSide,
@@ -486,7 +489,7 @@ function findOutside(
   const boundsWpx = Math.max(1e-6, (bounds.maxLon - bounds.minLon) * scale.lon);
   const boundsHpx = Math.max(1e-6, (bounds.maxLat - bounds.minLat) * scale.lat);
   const halfLabelPx = Math.hypot(size.widthPx, size.heightPx) / 2 + padPx;
-  const stepPx = Math.max(size.widthPx, size.heightPx) / 4;
+  const stepPx = Math.max(size.widthPx, size.heightPx) / 6;
   const depthPx = Math.max(
     3 * Math.max(size.widthPx, size.heightPx),
     0.6 * Math.hypot(boundsWpx, boundsHpx),
@@ -519,17 +522,17 @@ function findOutside(
     }
   }
   if (candidates.length === 0) return null;
-  // Sort by search radius first (to keep leader anchors on the correct region),
-  // then by actual distance from the region center as a secondary preference
-  candidates.sort((a, b) => {
-    const rDiff = a.rPx - b.rPx;
-    if (Math.abs(rDiff) > 1) return rDiff; // Different radii: choose the closer one
-    // Similar radii: prefer the one closer to the region's actual center
-    const centerDiff = a.distFromCenterPx - b.distFromCenterPx;
-    if (Math.abs(centerDiff) > 5) return centerDiff;
-    // Very similar both in radius and center distance: use water preference
-    return centerDiff || a.waterRank - b.waterRank || a.angleIndex - b.angleIndex;
-  });
+  // Sort by actual distance from the region's center — the callout should hug the
+  // region, and `rPx` (march distance from the *bounds* centre) is a poor proxy
+  // whenever the bounds centre sits off the region's real centre (F-51). `rPx`
+  // then water preference then angle keep the ordering deterministic.
+  candidates.sort(
+    (a, b) =>
+      a.distFromCenterPx - b.distFromCenterPx ||
+      a.rPx - b.rPx ||
+      a.waterRank - b.waterRank ||
+      a.angleIndex - b.angleIndex,
+  );
   return candidates[0];
 }
 

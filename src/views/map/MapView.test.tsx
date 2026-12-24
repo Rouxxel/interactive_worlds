@@ -829,6 +829,31 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
     expectNoLabelOverlap(items);
   }, 60000);
 
+  it("keeps New Quack City and Hala Field callouts on the nearest legal water (F-51, real pack)", async () => {
+    // F-51 (user report #179): after F-49 the callouts STILL landed far from their
+    // regions — Hala Field's name floated far north of the southern enclave and
+    // New Quack City's sat cells west. This runs the REAL production path
+    // (planar projected-ring `isFree`/`isWater`, `computeRegionLabels` de-collision)
+    // at a desktop 1× reference and measures each callout's screen-px distance
+    // from its region centre: the buggy build measured ~135 px for Hala Field,
+    // the nearest legal water ~110 px.
+    const projection = createMapProjection({ width: 1920, height: 1080 }, 48);
+    const { occRings, unclRings, entries } = realPackInputs(projection);
+    const items = await computeRegionLabels({ projection, k: 1, entries, occRings, unclRings });
+    for (const id of ["new-quack-city", "hala-field"]) {
+      const item = items.find((i) => i.id === id && !i.inside);
+      expect(item, `${id} must have an outside callout`).toBeDefined();
+      const domain = PLANET.byId.get(id)!;
+      const c = projection([domain.center.lon, domain.center.lat]);
+      expect(c).not.toBeNull();
+      const distPx = Math.hypot(item!.x - c![0], item!.y - c![1]);
+      expect(distPx, `${id} callout ${distPx.toFixed(0)}px from centre`).toBeLessThan(128);
+      // The leader must still aim back at the region (F-32/F-35 contract).
+      expect(item!.lx).not.toBeNull();
+      expect(item!.ly).not.toBeNull();
+    }
+  }, 60000);
+
   it("gates a min-zoom label out below its validated zoom and in at it (F-48)", () => {
     const container = document.createElement("div");
     document.body.append(container);
