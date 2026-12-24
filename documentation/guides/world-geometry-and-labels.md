@@ -109,7 +109,7 @@ Label-vs-label de-collision is **never** the engine's job — each view runs its
 
 ### 2.2 The 2D map: fixed layouts (F-43)
 
-`computeRegionLabels` (`RegionLabels.tsx`) runs **once per data load / resize at the 1× reference scale** and returns `RegionLabelItem`s whose layout — line breaks, rotation and **font size** — is final. Per zoom frame, `placeRegionLabels` only re-projects positions, re-applies the zoom gate (`t.k × regionPx ≥ 24`), and repositions/clips callout leaders. Fonts are absolute screen px, so once-computed de-collision stays valid at every zoom: positions scale by `k` while rects keep their size, which can only increase gaps.
+`computeRegionLabels` (`RegionLabels.tsx`) runs **once per data load / resize at the 1× reference scale** and returns `RegionLabelItem`s whose layout — line breaks, rotation and **font size** — is final. Per zoom frame, `placeRegionLabels` only re-projects positions, re-applies the zoom gate (`t.k × regionPx ≥ 24`), and routes callout leaders. Fonts are absolute screen px, so once-computed de-collision stays valid at every zoom: positions scale by `k` while rects keep their size, which can only increase gaps.
 
 Map-specific rules:
 
@@ -117,7 +117,7 @@ Map-specific rules:
 - **Walls are never labelled** (F-40): `kind === "wall"` domains are skipped — they are barriers, pickable and shown via the inspector/selected plate.
 - **`isFree` is planar, not spherical:** the map backs `isFree`/`isWater` with even-odd point-in-ring tests over the *already-projected* region/unclaimed rings — pixel-identical to the rendered fill and ~50× faster than `pickDomain`. Spherical `geoContains` can disagree with the render near edges; for on-screen labels the planar test is correct (a parity test validates the rule against real hit-testing).
 - **De-collision:** candidates sort by descending region `area`; a colliding label is *repositioned* via `labelCollisionOffsets` (fan out perpendicular to its leader, then along it, then a fallback spiral), each offset re-validated for legality (inside stays inside its own region and seam side; outside stays free). Dropped only when nothing qualifies — never silently.
-- **Leaders (F-35/F-42):** outside callouts get a domain-colour leader core + light casing meeting a domain-colour underline, ending in an edge dot. Leader strokes are de-collision obstacles during compute, and `placeRegionLabels` clips each drawn leader before other labels' text (`clipLeaderEnd`) — an arrow never paints across a name; if the cluster is too tight the leader shortens instead of dropping the label.
+- **Leaders:** a domain-colour line with a light casing joins the title underline to a dot on its region edge. The map keeps a straight line when the route is clear. If another title blocks it, the line bends around the oriented text bounds. If the preferred edge point is covered, the map tries nearby vertices on the same region. Panning and zooming keep the connectors aligned with the map.
 
 ### 2.3 The globe: per-frame projection (F-33…F-39)
 

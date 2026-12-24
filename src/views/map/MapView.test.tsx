@@ -19,7 +19,6 @@ import { SHIELD_TOLERANCE_PX } from "./DomainPaths.tsx";
 import MapView, { FALLBACK_SIZE } from "./MapView.tsx";
 import { DEFAULT_MIN_REGION_PX } from "../../geo/labels.ts";
 import {
-  CALLOUT_UNDERLINE_Y_EM,
   CALLOUT_WHITELIST,
   clipLeaderEnd,
   computeRegionLabels,
@@ -52,6 +51,10 @@ import {
 import type { MapInsets, MapSize } from "./mapTransform.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function leaderPoints(line: Element): number[][] {
+  return (line.getAttribute("points") ?? "").trim().split(/\s+/).map(point => point.split(",").map(Number));
+}
 
 const domainsFile = DomainsFileSchema.parse(JSON.parse(domainsRaw));
 const PLANET: PlanetData = {
@@ -487,7 +490,7 @@ describe("MapView (real pack)", () => {
     let outside = 0;
     for (const group of labelGroups()) {
       const lx = group.dataset.rlLx;
-      const core = group.querySelector<SVGLineElement>("line[data-rl-line]");
+      const core = group.querySelector<SVGPolylineElement>("polyline[data-rl-line]");
       const underline = group.querySelector("line[data-rl-underline]");
       if (lx === undefined) {
         // Inside placements stay plain haloed text: no callout, no underline (F-35).
@@ -497,7 +500,7 @@ describe("MapView (real pack)", () => {
       }
       outside++;
       // F-35 callout: light casing + domain-colour core, underline and edge dot.
-      expect(group.querySelector("line[data-rl-halo]")).not.toBeNull();
+      expect(group.querySelector("polyline[data-rl-halo]")).not.toBeNull();
       expect(underline).not.toBeNull();
       const domainColor = PLANET.byId.get(group.dataset.rl ?? "")?.color;
       expect(core?.getAttribute("stroke")).toBe(domainColor);
@@ -903,8 +906,8 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
       const dot = group.querySelector("[data-rl-dot]")!;
       expect(line.getAttribute("visibility")).not.toBe("hidden");
       expect(dot.getAttribute("visibility")).not.toBe("hidden");
-      expect(Number(line.getAttribute("x2"))).toBeCloseTo(-dx);
-      expect(Number(line.getAttribute("y2"))).toBeCloseTo(-dy);
+      expect(leaderPoints(line).at(-1)![0]).toBeCloseTo(-dx);
+      expect(leaderPoints(line).at(-1)![1]).toBeCloseTo(-dy);
     } finally {
       act(() => root.unmount());
     }
@@ -938,8 +941,8 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
           const dot = group.querySelector("[data-rl-dot]")!;
           expect(line.getAttribute("visibility"), id).not.toBe("hidden");
           expect(dot.getAttribute("visibility"), id).not.toBe("hidden");
-          expect(Number(line.getAttribute("x2")), id).toBeCloseTo(zoom * (item.lx! - item.x));
-          expect(Number(line.getAttribute("y2")), id).toBeCloseTo(zoom * (item.ly! - item.y));
+          expect(leaderPoints(line).at(-1)![0], id).toBeCloseTo(zoom * (item.lx! - item.x));
+          expect(leaderPoints(line).at(-1)![1], id).toBeCloseTo(zoom * (item.ly! - item.y));
         }
       }
     } finally {
@@ -1040,61 +1043,64 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
     expectNoLabelOverlap(items);
   }, 30000);
 
-  /*
-   * F-42 (user report #157): F-36 de-collided the label rects but never the callout
-   * leader itself — in the Marville / The Far East / New Quack City cluster one
-   * arrow painted across another region's title. Leaders (and their edge dots) are
-   * now obstacles in the same de-collision pass, on the map and the globe.
-   */
-  it("never lets a callout leader or dot cross another label's text (F-42, real pack)", async () => {
-    const { projection, occRings, unclRings, entries } = realPackInputs();
-    // F-43: one fixed compute at the 1× reference — fonts and footprints are
-    // zoom-invariant, so checking the 1× screen geometry covers every zoom.
-    const items = await computeRegionLabels({ projection, k: 1, entries, occRings, unclRings });
-    // `placeRegionLabels` starts the leader at the underline point under the name
-    // and clips it before foreign text — simulate exactly that here. Items under
-    // the legibility gate paint nothing, so they neither clip nor get clipped.
-    const visible = items.filter((item) => item.regionPx >= DEFAULT_MIN_REGION_PX);
-    const rects = labelRects(visible);
-    for (const item of visible) {
-      if (item.lx === null || item.ly === null) continue;
-      // `placeRegionLabels` starts the leader at the underline point under the name
-      // and clips it before foreign text — simulate exactly that here.
-      const underlineY = item.fontPx * CALLOUT_UNDERLINE_Y_EM;
-      const pads = leaderStrokePads(item.fontPx);
-      const clipPad = pads.linePad + 3;
-      const sx = item.x;
-      const sy = item.y + underlineY;
-      const ex = item.lx;
-      const ey = item.ly;
-      const others = rects.filter((r) => r.key !== item.key);
-      const clip = clipLeaderEnd(sx, sy, ex, ey, others, clipPad);
-      // The segment the renderer actually draws must stay clear of every text rect.
-      for (const r of others) {
-        expect(
-          segmentNearRect(sx, sy, clip.x, clip.y, r.cx, r.cy, r.ex, r.ey, 0),
-          `${item.id} drawn leader crosses ${r.id} text`,
-        ).toBe(false);
-      }
-      // The edge dot only survives an unclipped, clear run to the anchor.
-      if (clip.t >= 0.999) {
-        for (const r of others) {
-          const dotHit = Math.abs(ex - r.cx) <= r.ex + pads.dotPad && Math.abs(ey - r.cy) <= r.ey + pads.dotPad;
-          expect(dotHit, `${item.id} dot lands on ${r.id} text`).toBe(false);
+  it.each([[960, 540, 2.18], [1024, 576, 2.03], [1440, 900, 1.44]])(
+    "keeps every visible callout connected to its projected coast through pan and zoom at %ix%i (F-55)",
+    async (width, height, sceneZoom) => {
+      const projection = createMapProjection({ width, height }, 48);
+      const path = geoPath(projection);
+      const items = await computeRegionLabels({ ...realPackInputs(projection), k: 1 });
+      const outlines = new Map(PLANET.features.features.map(f => [String(f.id), ringsOfPath(path(f) ?? "")]));
+      const host = document.createElement("div");
+      const root = createRoot(host);
+      try {
+        act(() => root.render(<svg><RegionLabels items={items} /></svg>));
+        for (const k of [1, sceneZoom, sceneZoom * 1.25]) {
+          const zoom = zoomIdentity.translate(60, -30).scale(k);
+          placeRegionLabels(host, zoom);
+          const groups = [...host.querySelectorAll<SVGGElement>("[data-rl]")];
+          const active = groups.filter(g => Number(g.dataset.rlGate) * k >= DEFAULT_MIN_REGION_PX &&
+            Number(g.dataset.rlMinzoom) <= k);
+          if (k >= sceneZoom) {
+            for (const id of ["marville", "new-quack-city", "the-far-east"]) {
+              expect(active.some(g => g.dataset.rl === id && g.dataset.rlLx !== undefined), id).toBe(true);
+            }
+          }
+          for (const group of active.filter(g => g.dataset.rlLx !== undefined)) {
+            const id = group.dataset.rl!;
+            expect(group.getAttribute("visibility"), id).toBe("visible");
+            const dot = group.querySelector("[data-rl-dot]")!;
+            const line = group.querySelector("[data-rl-line]")!;
+            expect(dot.getAttribute("visibility"), id).not.toBe("hidden");
+            const route = leaderPoints(line);
+            const [x, y] = route.at(-1)!;
+            expect([x, y], id).toEqual([Number(dot.getAttribute("cx")), Number(dot.getAttribute("cy"))]);
+            const sx = Number(group.dataset.rlX), sy = Number(group.dataset.rlY);
+            const underline = group.querySelector("[data-rl-underline]")!;
+            expect(route[0][1], id).toBeCloseTo(Number(underline.getAttribute("y1")));
+            expect(route[0][0], id).toBeGreaterThanOrEqual(Number(underline.getAttribute("x1")) - 0.001);
+            expect(route[0][0], id).toBeLessThanOrEqual(Number(underline.getAttribute("x2")) + 0.001);
+            // The painted endpoint is on its own SVG coastline within one pixel.
+            const coast = outlines.get(id)!;
+            expect(coast.some(ring => ring.some(([ax, ay], i) => segmentNearRect(ax, ay, ...ring[(i + 1) % ring.length],
+              sx + x / k, sy + y / k, 1 / k, 1 / k, 0))), id).toBe(true);
+            const others = active.filter(g => g !== group).map(g => ({
+              cx: k * (Number(g.dataset.rlX) - sx), cy: k * (Number(g.dataset.rlY) - sy),
+              ex: Number(g.dataset.rlTextw) / 2, ey: Number(g.dataset.rlTexth) / 2,
+              cos: Number(g.dataset.rlCos ?? 1), sin: Number(g.dataset.rlSin ?? 0),
+            }));
+            for (let i = 1; i < route.length; i++) {
+              const [ax, ay] = route[i - 1], [bx, by] = route[i];
+              expect(clipLeaderEnd(ax, ay, bx, by, others, 1).t, id).toBe(1);
+            }
+          }
         }
+      } finally {
+        act(() => root.unmount());
       }
-    }
-    // The reported pair still gets labels — the fix relocates or shortens the
-    // callout, it does not silence it. Both are whitelisted (F-43), so callouts
-    // remain legal for them.
-    const ids = new Set(items.map((item) => item.id));
-    expect(CALLOUT_WHITELIST.has("new-quack-city")).toBe(true);
-    expect(CALLOUT_WHITELIST.has("the-far-east")).toBe(true);
-    expect(ids.has("new-quack-city")).toBe(true);
-    expect(ids.has("the-far-east")).toBe(true);
-  }, 120000);
+    }, 120000,
+  );
 
-  it("clips a drawn leader before foreign text and hides the edge dot (F-42)", () => {
+  it("routes a blocked leader around foreign text and reaches its edge dot (F-55)", () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -1136,15 +1142,21 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
       placeRegionLabels(svg, zoomIdentity);
       const group = (id: string) =>
         [...container.querySelectorAll<SVGGElement>("g[data-rl]")].find((g) => g.dataset.rl === id)!;
-      const betaLine = group("beta").querySelector<SVGLineElement>("line[data-rl-line]")!;
+      const betaLine = group("beta").querySelector<SVGPolylineElement>("polyline[data-rl-line]")!;
       const betaDot = group("beta").querySelector<SVGCircleElement>("circle[data-rl-dot]")!;
-      // Full leader would reach x2 = 500 - 100 = 400; the clip stops it before Alpha's rect.
-      expect(Number(betaLine.getAttribute("x2"))).toBeLessThan(300);
-      expect(Number(betaLine.getAttribute("x2"))).toBeGreaterThan(150);
-      expect(betaDot.getAttribute("visibility")).toBe("hidden");
-      const gammaLine = group("gamma").querySelector<SVGLineElement>("line[data-rl-line]")!;
+      const points = leaderPoints(betaLine);
+      expect(points.length).toBeGreaterThan(2);
+      expect(points.at(-1)).toEqual([400, 0]);
+      const alpha = group("alpha");
+      for (let i = 1; i < points.length; i++) {
+        const [x1, y1] = points[i - 1], [x2, y2] = points[i];
+        expect(segmentNearRect(x1, y1, x2, y2, 200, 0,
+          Number(alpha.dataset.rlTextw) / 2, Number(alpha.dataset.rlTexth) / 2, leaderStrokePads(11).linePad)).toBe(false);
+      }
+      expect(betaDot.getAttribute("visibility")).not.toBe("hidden");
+      const gammaLine = group("gamma").querySelector<SVGPolylineElement>("polyline[data-rl-line]")!;
       const gammaDot = group("gamma").querySelector<SVGCircleElement>("circle[data-rl-dot]")!;
-      expect(Number(gammaLine.getAttribute("x2"))).toBeCloseTo(200, 5);
+      expect(leaderPoints(gammaLine).at(-1)![0]).toBeCloseTo(200, 5);
       expect(gammaDot.getAttribute("visibility")).toBeNull();
     } finally {
       act(() => root.unmount());
