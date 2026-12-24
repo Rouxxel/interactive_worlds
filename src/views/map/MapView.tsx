@@ -1,6 +1,6 @@
 import { geoGraticule, geoPath } from "d3-geo";
 import type { ZoomTransform } from "d3-zoom";
-import { zoomTransform } from "d3-zoom";
+import { zoomIdentity, zoomTransform } from "d3-zoom";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, MouseEvent as ReactMouseEvent, RefObject } from "react";
 import { usePlanetData } from "../../App.tsx";
@@ -31,6 +31,7 @@ import {
 } from "./mapTransform.ts";
 import type { MapSize, MapZoom } from "./mapTransform.ts";
 import { Markers2D } from "./Markers2D.tsx";
+import GraticuleLabels, { computeGraticuleLabels } from "./GraticuleLabels.tsx";
 import { computeRegionLabels, placeRegionLabels, RegionLabels, ringsOfPath } from "./RegionLabels.tsx";
 import type { PreparedLabelDomain, RegionLabelItem } from "./RegionLabels.tsx";
 import ZoomControls from "./ZoomControls.tsx";
@@ -120,6 +121,8 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
   // Booleans, not the scale: they only change at the limits, so zoom frames do not re-render the map.
   const [atMinZoom, setAtMinZoom] = useState(true);
   const [atMaxZoom, setAtMaxZoom] = useState(false);
+  // Current zoom transform for graticule label gating (F-50).
+  const [transform, setTransform] = useState<ZoomTransform>(zoomIdentity);
   const pulse = useSelectionPulse(selectedId);
 
   // The header floats over the map's top and the list over its left: fit below the one, pan clear of both.
@@ -177,8 +180,9 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
       labelEntries,
       sphere: path({ type: "Sphere" }) ?? "",
       graticule: path(geoGraticule().step([GRATICULE_STEP_DEG, GRATICULE_STEP_DEG])()) ?? "",
+      graticuleLabels: computeGraticuleLabels(projection, size.width, size.height),
     };
-  }, [data, projection]);
+  }, [data, projection, size]);
 
   // F-43 fixed label layouts: placements + de-collision are computed ONCE per data
   // load / resize at the 1× reference — never per zoom frame or zoom settle.
@@ -235,6 +239,8 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
     placeRegionLabels(labelsRef.current, t);
     setAtMinZoom(t.k <= MIN_ZOOM + ZOOM_EPSILON);
     setAtMaxZoom(t.k >= MAX_ZOOM - ZOOM_EPSILON);
+    // F-50: track transform for graticule label gating.
+    setTransform(t);
   }, []);
 
   // The zoom buttons (F-07): ×1.5 / ÷1.5 around the visible centre, 200 ms or instant.
@@ -384,6 +390,8 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
             <WallPaths shapes={geometry.shapesById} hoveredId={hoveredId} selectedId={selectedId} />
           </g>
           <g ref={labelsRef}>
+            {/* F-50: graticule labels under region labels, gated by zoom. */}
+            <GraticuleLabels items={geometry.graticuleLabels} transform={transform} />
             <DomainLabels anchors={geometry.labels} selectedId={selectedId} />
             {/* F-32: every domain's name, inside its borders or on a water leader line. */}
             <RegionLabels items={visibleLabelItems} />
