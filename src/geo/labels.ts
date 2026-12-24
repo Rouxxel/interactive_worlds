@@ -15,9 +15,10 @@
 //   is a list, never a single point.
 //
 // Placement order per side: (1) inside the region, preferring positions near the
-// centre that keep the whole label rect inside the polygon — first horizontal,
-// then (when `LabelOptions.text`/`allowRotated` opt in) wrapped multi-line and
-// tilted orientations; (2) otherwise outside on
+// centre that keep the whole label rect inside the polygon — first horizontal
+// (coarse spiral, then a fine spiral retry when the coarse one finds nothing,
+// F-52), then (when `LabelOptions.text`/`allowRotated` opt in) wrapped multi-line
+// and tilted orientations; (2) otherwise outside on
 // a ring around the region, candidates ordered by distance then water preference,
 // accepted only when every sampled point of the label rect is free; (3) the zoom
 // gate hides the label entirely when the region's on-screen size is below
@@ -757,6 +758,28 @@ export function placeDomainLabels(
         regionPx,
       });
       continue;
+    }
+
+    // F-52 (user report #180): the coarse upright spiral (8 angles, ≤12 rings) can
+    // step clean over a feasible pocket in a small or irregular region — Killville
+    // fits a 7 px upright label inside at the 960×540 reference yet produced no
+    // placement, so it only appeared once the F-48 deferral zoomed in. Retry the
+    // SAME upright layout with the fine spiral (12 angles, ≤20 rings, /8 steps)
+    // before falling back to wrapped/tilted layouts; `screenBBoxFits` prunes sides
+    // too small for the label to begin with.
+    if (screenBBoxFits(sb, size, 0, padPx)) {
+      const fineInside = findInside(prepared, side, viewport, scale, hwDeg, hhDeg, size, 0, true);
+      if (fineInside !== null) {
+        placements.push({
+          center: fineInside,
+          leaderTo: null,
+          inside: true,
+          widthPx: size.widthPx,
+          heightPx: size.heightPx,
+          regionPx,
+        });
+        continue;
+      }
     }
 
     // Non-horizontal inside layouts (opt-in): wrapped multi-line first, then

@@ -383,14 +383,21 @@ describe("MapView (real pack)", () => {
   const labelGroups = () => [...container.querySelectorAll<SVGGElement>("g[data-rl]")];
   const labelTexts = () => [...container.querySelectorAll<SVGTextElement>("[data-rl-text]")];
   /**
-   * Waits out the async label pass (the chunked once-per-load placement, ~1.5 s at 1×).
-   * A plain sleep inside `act`, not `vi.waitFor`: React buffers updates until `act` exits,
-   * so polling the DOM inside it would never see the labels.
+   * Waits out the async label pass (the chunked once-per-load placement, ~4 s at the
+   * 960×540 reference — F-52's fine inside-search retry added ~15%). Polls in short
+   * `act` chunks rather than one fixed sleep: React only flushes updates when an
+   * `act` scope exits, so the DOM is re-checked between chunks and the wait ends as
+   * soon as the first label group lands (a fixed sleep raced the pass on slow
+   * machines and saw zero groups).
    */
-  const flushLabels = () =>
-    act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 4000));
-    });
+  const flushLabels = async () => {
+    for (let i = 0; i < 24; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      });
+      if (container.querySelector("g[data-rl]") !== null) return;
+    }
+  };
 
   it("renders name labels for the regions at 1×, and the selected domain's plate replaces its own (F-32/F-43)", async () => {
     await flushLabels();
@@ -793,23 +800,29 @@ describe("computeRegionLabels de-collision (F-36/F-37)", () => {
         expect(item.fontPx).toBeLessThanOrEqual(LABEL_FONT_BASE_PX);
       }
     }
-    // F-48: at the smallest 960×540 reference neither region fits inside even at
-    // the 7 px floor — but they are no longer dropped: the compute retries them at
-    // higher reference zooms and tags the item with the zoom its inside-fit was
-    // validated at, so the name appears once there is room (inside, never outside).
+    // F-48: a region that fits nowhere inside at the 1× reference is not dropped —
+    // the compute retries it at higher reference zooms and tags the item with the
+    // zoom its inside-fit was validated at, so the name appears once there is room
+    // (inside, never outside). F-52: Killville now fits at 1× even here.
     const unplaced = entries
       .filter((entry) => entry.prepared.feature.properties?.kind !== "wall")
       .filter((entry) => (byId.get(entry.id) ?? []).length === 0)
       .map((entry) => entry.id)
       .sort();
     expect(unplaced).toEqual([]);
-    for (const id of ["killville", "technopolis"]) {
-      const item = items.find((i) => i.id === id);
-      expect(item, `${id} must render inside at some zoom`).toBeDefined();
-      expect(item!.inside).toBe(true);
-      expect(item!.lx).toBeNull();
-      expect(item!.minZoom).toBeGreaterThan(1);
-    }
+    // F-52: the fine upright inside-search retry lets Killville fit at the 7 px
+    // floor even at the smallest 960×540 reference, so it needs no zoom deferral;
+    // Technopolis still only fits once zoomed (minZoom > 1), inside as required.
+    const killville = items.find((i) => i.id === "killville");
+    expect(killville, "killville must render inside at 960x540").toBeDefined();
+    expect(killville!.inside).toBe(true);
+    expect(killville!.lx).toBeNull();
+    expect(killville!.minZoom).toBe(1);
+    const technopolis = items.find((i) => i.id === "technopolis");
+    expect(technopolis, "technopolis must render inside at some zoom").toBeDefined();
+    expect(technopolis!.inside).toBe(true);
+    expect(technopolis!.lx).toBeNull();
+    expect(technopolis!.minZoom).toBeGreaterThan(1);
     expectNoLabelOverlap(items);
   }, 60000);
 
