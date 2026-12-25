@@ -224,6 +224,8 @@ export interface RegionLabelComputation {
   /** F-43: polled between domains — return true to abort the pass early (the view
    *  unmounted or a newer compute superseded this one). */
   cancelled?: () => boolean;
+  /** A stable prefix of the final layout, published between placement batches. */
+  onProgress?: (items: RegionLabelItem[]) => void | Promise<void>;
 }
 
 interface Candidate {
@@ -674,13 +676,12 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
           isWater: fastWater,
         };
 
-  const candidates: Candidate[] = [];
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
+  function candidatesFor(entry: PreparedLabelDomain): Candidate[] {
+    const candidates: Candidate[] = [];
     // F-40: wall-kind domains (The Shield — the only wall in the pack) are barriers,
     // not named regions: no interior label and no outside callout. They stay fully
     // selectable/pickable; the inspector and the selected accent plate carry the name.
-    if (entry.prepared.feature.properties?.kind === "wall") continue;
+    if (entry.prepared.feature.properties?.kind === "wall") return candidates;
     // F-43 fixed layout: `minRegionPx: 0` disables the engine's zoom gate — every
     // side produces a placement candidate and the per-frame gate in
     // `placeRegionLabels` re-applies `regionPx` against the live zoom instead.
@@ -732,8 +733,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
         candidates.push({ entry, placement, fontPx, refZoom, cx: c.x, cy: c.y });
       }
     }
-    if (input.cancelled?.() === true) return [];
-    if ((i + 1) % YIELD_EVERY === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    return candidates;
   }
 
   // px per degree (at the 1× projection) around a point, by finite difference — the
@@ -832,7 +832,6 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
   // perpendicular to their leader, inside labels take the fallback spiral — and is
   // dropped only when no offset both clears every placed rect and stays legal. Two
   // labels therefore never render on top of each other, and neither silently wins.
-  candidates.sort((a, b) => b.entry.area - a.entry.area);
   const occupied: LabelRect[] = [];
   /** Accepted callouts' leader strokes in compute-`k` screen px — obstacles for later labels (F-42). */
   type MapLeader = LeaderStroke & { z: number; underline: number };
@@ -865,7 +864,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     }
     return pads;
   };
-  for (const candidate of candidates) {
+  function acceptCandidate(candidate: Candidate) {
     const { placement, fontPx, refZoom } = candidate;
     // F-37: de-collide on the rotated bounding box, not the unrotated label rect.
     const half = placementHalfExtents(placement);
@@ -909,7 +908,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     };
     if (textClear && (stroke === null || !blocked(rect, stroke))) {
       acceptOriginal();
-      continue;
+      return;
     }
     // Collides: fan out beside the placed labels. The leader direction in screen px
     // at `k` orders the offsets — perpendicular to the callout's leader first.
@@ -944,7 +943,7 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
     // no offset can ever clear it), take the nearest rect-legal spot anyway — the
     // renderer then routes the leader around foreign text (`placeRegionLabels`)
     // instead of dropping the name, preserving F-36/F-41's never-drop rule.
-    if (tryOffset(true)) continue;
+    if (tryOffset(true)) return;
     if (textClear) acceptOriginal();
     else if (!tryOffset(false) && stroke !== null) {
       // Sparse fan offsets may skip a narrow legal gap between two names. Only
@@ -962,10 +961,10 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
   }
 
   const items: RegionLabelItem[] = [];
-  for (const [index, acceptedItem] of accepted.entries()) {
+  function appendItem(acceptedItem: (typeof accepted)[number], index: number) {
     const { entry, placement, fontPx, refZoom, center } = acceptedItem;
     const c = project1x(center.lon, center.lat);
-    if (c === null) continue;
+    if (c === null) return;
     let lx: number | null = null;
     let ly: number | null = null;
     if (placement.leaderTo !== null) {
@@ -1010,6 +1009,22 @@ export async function computeRegionLabels(input: RegionLabelComputation): Promis
         ? { rotationDeg: placement.rotationDeg }
         : {}),
     });
+  }
+  // A smaller region cannot displace an accepted label. Processing whole domains
+  // in the existing stable area order lets each batch paint at its final position.
+  const ordered = [...entries].sort((a, b) => b.area - a.area);
+  let batchStart = performance.now();
+  for (const [index, entry] of ordered.entries()) {
+    if (input.cancelled?.()) return [];
+    const start = accepted.length;
+    for (const candidate of candidatesFor(entry)) acceptCandidate(candidate);
+    for (let i = start; i < accepted.length; i++) appendItem(accepted[i], i);
+    const timeToYield = (index + 1) % YIELD_EVERY === 0 || (input.onProgress && performance.now() - batchStart >= 8);
+    if (timeToYield && index + 1 < ordered.length) {
+      await input.onProgress?.(items.slice());
+      await new Promise(resolve => setTimeout(resolve, 0));
+      batchStart = performance.now();
+    }
   }
   return items;
 }

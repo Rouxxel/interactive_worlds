@@ -1,11 +1,13 @@
 import { geoGraticule, geoPath } from "d3-geo";
+import type { Feature } from "geojson";
+import type { GeoProjection } from "d3-geo";
 import type { ZoomTransform } from "d3-zoom";
 import { zoomIdentity, zoomTransform } from "d3-zoom";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, MouseEvent as ReactMouseEvent, RefObject } from "react";
 import { usePlanetData } from "../../App.tsx";
 import { prepareDomain } from "../../geo/labels.ts";
-import type { PreparedDomain } from "../../geo/labels.ts";
+import { useRegionReveal } from "../useRegionReveal.ts";
 import { appStore, useAppState } from "../../state/store.ts";
 import type { AppState, AppStore } from "../../state/store.ts";
 import CompassRose from "../../ui/CompassRose.tsx";
@@ -42,6 +44,8 @@ export const FALLBACK_SIZE: MapSize = { width: 960, height: 540 };
 const GRATICULE_STEP_DEG = 15;
 /** Spacing of the unclaimed-land hatch lines, in px at 1×. */
 const HATCH_PX = 6;
+/** Place a few large labels during the sweep. Defer dense collisions until all fills can paint. */
+const INITIAL_LABEL_COUNT = 6;
 /** Starting radius of the selection pulse ring in screen px; `.selection-pulse` scales it 8×. */
 export const PULSE_RADIUS_PX = 6;
 
@@ -88,6 +92,22 @@ function isUnclaimed(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest("[data-unclaimed-id]") !== null;
 }
 
+// Cache each projected outline independently for this viewport.
+function projectShapes(features: ReadonlyMap<string, Feature>, projection: GeoProjection) {
+  const path = geoPath(projection).digits(2);
+  const cache = new Map<string, MapShape>();
+  return (id: string): MapShape | undefined => {
+    const cached = cache.get(id);
+    if (cached !== undefined) return cached;
+    const feature = features.get(id);
+    const kind = feature?.properties?.kind;
+    if (feature === undefined || (kind !== "region" && kind !== "wall" && kind !== "unclaimed")) return;
+    const shape = { id, kind, d: path(feature) ?? "" };
+    cache.set(id, shape);
+    return shape;
+  };
+}
+
 export interface MapViewProps {
   /** Defaults to the app-wide store; tests pass their own. */
   store?: AppStore;
@@ -129,106 +149,95 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
   // Re-read on every resize, since crossing 1024 px changes whether the list opens by default.
   const insets = useMemo(() => (size.width > 0 ? mapInsets(listOpensByDefault()) : mapInsets(false)), [size]);
   const projection = useMemo(() => createMapProjection(size, insets.top), [size, insets]);
-  const geometry = useMemo(() => {
+  const { visibleIds, complete } = useRegionReveal(data.domains, active, selectedId);
+  const features = useMemo(() => new Map(data.features.features.map(feature => [String(feature.id), feature])), [data]);
+  const base = useMemo(() => {
     const path = geoPath(projection).digits(2);
-    const shapes: MapShape[] = [];
-    // F-32 label layer inputs: polygon region/wall shapes are "occupied" for `isFree`,
-    // unclaimed land is free but not "water"; each domain gets an F-31 `prepareDomain`.
-    const occupiedIds = new Set<string>();
-    const unclaimedIds = new Set<string>();
-    const featureById = new Map<string, (typeof data.features.features)[number]>();
-    for (const feature of data.features.features) {
-      const kind = feature.properties?.kind;
-      const geometryType = feature.geometry?.type;
-      if (feature.id === undefined || (kind !== "region" && kind !== "wall" && kind !== "unclaimed")) continue;
-      const id = String(feature.id);
-      featureById.set(id, feature);
-      const isPolygon = geometryType === "Polygon" || geometryType === "MultiPolygon";
-      if (isPolygon && (kind === "region" || kind === "wall")) occupiedIds.add(id);
-      if (isPolygon && kind === "unclaimed") unclaimedIds.add(id);
-      shapes.push({ id, kind: kind as MapShape["kind"], d: path(feature) ?? "" });
-    }
-    const occRings = shapes.filter((s) => occupiedIds.has(s.id)).map((s) => ringsOfPath(s.d));
-    const unclRings = shapes.filter((s) => unclaimedIds.has(s.id)).map((s) => ringsOfPath(s.d));
-    const labelEntries: PreparedLabelDomain[] = [];
-    for (const domain of data.domains) {
-      const feature = featureById.get(domain.id);
-      if (feature === undefined) continue;
-      const prepared: PreparedDomain = prepareDomain(feature, { lon: domain.center.lon, lat: domain.center.lat });
-      // Larger regions win label-vs-label de-collision; sum each seam side's degree span.
-      const area = prepared.sides.reduce(
-        (sum, side) => sum + (side.bounds.maxLon - side.bounds.minLon) * (side.bounds.maxLat - side.bounds.minLat),
-        0,
-      );
-      labelEntries.push({ id: domain.id, name: domain.name, color: domain.color, prepared, area });
-    }
-    const labels: MapAnchor[] = [];
-    const markers: MapAnchor[] = [];
-    for (const domain of data.domains) {
-      const point = projection([domain.center.lon, domain.center.lat]);
-      if (point === null) continue;
-      const anchor = { id: domain.id, name: domain.name, x: point[0], y: point[1] };
-      (domain.tiny === true ? markers : labels).push(anchor);
-    }
     return {
-      shapes,
-      shapesById: new Map(shapes.map((shape) => [shape.id, shape])),
-      labels,
-      markers,
-      occRings,
-      unclRings,
-      labelEntries,
       sphere: path({ type: "Sphere" }) ?? "",
       graticule: path(geoGraticule().step([GRATICULE_STEP_DEG, GRATICULE_STEP_DEG])()) ?? "",
       graticuleLabels: computeGraticuleLabels(projection, size.width, size.height),
     };
-  }, [data, projection, size]);
+  }, [projection, size]);
 
-  // F-43 fixed label layouts: placements + de-collision are computed ONCE per data
-  // load / resize at the 1× reference — never per zoom frame or zoom settle.
-  // `placeRegionLabels` only re-projects the fixed items and re-applies the
-  // legibility gate on every zoom frame.
-  const [labelItems, setLabelItems] = useState<RegionLabelItem[]>([]);
-  const labelJob = useRef({ running: false, again: false, epoch: 0 });
-  // F-43: an unmounted view's in-flight compute aborts at the next domain boundary
-  // instead of burning CPU on placements nobody will render.
-  const labelsAlive = useRef(true);
-  // F-46: `runLabelCompute` closes over THIS render's projection/geometry, so the
-  // `again` re-run inside an in-flight pass would recompute with stale inputs and
-  // keep those items forever — on load the first pass runs at FALLBACK_SIZE, the
-  // real size arrives mid-pass (the compute is chunked over ~seconds), and every
-  // label stays in the fallback projection's pixel space while the regions render
-  // in the real one. F-43 removed the zoom-settle recompute that used to mask it.
-  // The ref always points at the newest closure, and `epoch` keeps only the latest
-  // pass's items (an older pass finishing after a newer request drops its result).
-  const runLabelComputeRef = useRef<() => void>(() => {});
+  const shapeFor = useMemo(() => projectShapes(features, projection), [features, projection]);
 
-  const runLabelCompute = useCallback(async () => {
-    const job = labelJob.current;
-    const epoch = ++job.epoch;
-    if (job.running) {
-      job.again = true;
-      return;
+  const geometry = useMemo(() => {
+    const shapes: MapShape[] = [];
+    const labels: MapAnchor[] = [];
+    const markers: MapAnchor[] = [];
+    for (const [id, feature] of features) {
+      if (!visibleIds.has(id) && !(feature.properties?.kind === "unclaimed" && (visibleIds.size || complete))) continue;
+      const shape = shapeFor(id);
+      if (shape !== undefined) shapes.push(shape);
     }
-    job.running = true;
-    try {
-      const items = await computeRegionLabels({
-        projection,
-        k: 1,
-        entries: geometry.labelEntries,
-        occRings: geometry.occRings,
-        unclRings: geometry.unclRings,
-        cancelled: () => !labelsAlive.current,
-      });
-      if (labelsAlive.current && job.epoch === epoch) setLabelItems(items);
-    } finally {
-      job.running = false;
-      if (job.again) {
-        job.again = false;
-        void runLabelComputeRef.current();
+    for (const id of visibleIds) {
+      const domain = data.byId.get(id);
+      if (!domain) continue;
+      const point = projection([domain.center.lon, domain.center.lat]);
+      if (point !== null) (domain.tiny ? markers : labels).push({ id, name: domain.name, x: point[0], y: point[1] });
+    }
+    return { shapes, shapesById: new Map(shapes.map(shape => [shape.id, shape])), labels, markers };
+  }, [visibleIds, complete, features, projection, shapeFor, data]);
+
+  // Share projected paths with the reveal. Start label work after the first region
+  // and retain the finished layout for this pack and projection on a warm return.
+  const started = visibleIds.size > 0 || complete;
+  const [labelResult, setLabelResult] = useState<{ layout: typeof shapeFor; complete: boolean; items: RegionLabelItem[] } | null>(null);
+  const labelItems = labelResult?.layout === shapeFor ? labelResult.items : [];
+  const labelsComplete = labelResult?.layout === shapeFor && labelResult.complete;
+  const sweepComplete = useRef(complete);
+  const resumeLabels = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    sweepComplete.current = complete;
+    if (complete) resumeLabels.current?.();
+  }, [complete]);
+  useEffect(() => {
+    if (!active || !started || labelsComplete) return;
+    let cancelled = false;
+    const prepare = async () => {
+      const entries: PreparedLabelDomain[] = [];
+      const occRings: ReturnType<typeof ringsOfPath>[] = [];
+      const unclRings: ReturnType<typeof ringsOfPath>[] = [];
+      let i = 0;
+      for (const [id, feature] of features) {
+        if (i++ % 4 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0));
+        if (cancelled) return;
+        const shape = shapeFor(id);
+        if (!shape) continue;
+        if (feature.geometry.type === "Polygon" || feature.geometry.type === "MultiPolygon") {
+          (shape.kind === "unclaimed" ? unclRings : occRings).push(ringsOfPath(shape.d));
+        }
+        const domain = data.byId.get(shape.id);
+        if (domain === undefined) continue;
+        const prepared = prepareDomain(feature, domain.center);
+        const area = prepared.sides.reduce(
+          (sum, side) => sum + (side.bounds.maxLon - side.bounds.minLon) * (side.bounds.maxLat - side.bounds.minLat), 0,
+        );
+        entries.push({ id: domain.id, name: domain.name, color: domain.color, prepared, area });
       }
-    }
-  }, [projection, geometry]);
+      const items = await computeRegionLabels({
+        projection, k: 1, entries, occRings, unclRings, cancelled: () => cancelled,
+        onProgress: batch => {
+          if (cancelled) return;
+          setLabelResult(previous => previous?.layout === shapeFor && previous.items.length >= batch.length
+            ? previous : { layout: shapeFor, complete: false, items: batch });
+          if (batch.length >= INITIAL_LABEL_COUNT && !sweepComplete.current) {
+            return new Promise<void>(resolve => { resumeLabels.current = resolve; });
+          }
+        },
+      });
+      if (!cancelled) {
+        setLabelResult({ layout: shapeFor, complete: true, items });
+      }
+    };
+    void prepare();
+    return () => {
+      cancelled = true;
+      resumeLabels.current?.();
+      resumeLabels.current = null;
+    };
+  }, [active, started, labelsComplete, shapeFor, features, data, projection]);
 
   const applyTransform = useCallback((t: ZoomTransform) => {
     applyLayerTransform(layerRef.current, t);
@@ -285,33 +294,7 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
     placeRegionLabels(labelsRef.current, t);
   });
 
-  // (Re)compute the fixed label layouts when the pack, projection or size changes
-  // (runLabelCompute is rebuilt with them). Zoom never retriggers this — F-43.
-  // Keep-alive (F-45): while another view is shown the map stays mounted but must not
-  // burn CPU — a hidden resize would otherwise trigger a full placement pass nobody sees.
-  // `labelsAlive = false` also aborts an in-flight pass at the next domain boundary.
-  useEffect(() => {
-    // `runLabelCompute` only changes identity when its inputs do, so this keeps the
-    // ref on the newest closure — the `again` re-run above then recomputes with the
-    // CURRENT projection/geometry instead of the superseded pass's stale ones.
-    runLabelComputeRef.current = runLabelCompute;
-    if (!active) {
-      labelsAlive.current = false;
-      return;
-    }
-    labelsAlive.current = true;
-    void runLabelCompute();
-  }, [runLabelCompute, active]);
-
-  // Leaving the view must not leave a stale hover behind, and cancels any in-flight
-  // label compute (it checks `labelsAlive` between domains).
-  useEffect(() => {
-    labelsAlive.current = true;
-    return () => {
-      labelsAlive.current = false;
-      store.hover(null);
-    };
-  }, [store]);
+  useEffect(() => () => { store.hover(null); }, [store]);
 
   // Keep-alive (F-45): the view stays mounted while hidden, so the unmount cleanup above
   // no longer runs on a switch — clear the hover when this view is not the shown one.
@@ -351,7 +334,7 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
   // drawn twice. Tiny domains have no plate (their marker is just a dot), so theirs stay.
   const selectedDomain = selectedId === null ? undefined : data.byId.get(selectedId);
   const plateSelected = selectedDomain !== undefined && selectedDomain.tiny !== true;
-  const visibleLabelItems = plateSelected ? labelItems.filter((item) => item.id !== selectedId) : labelItems;
+  const visibleLabelItems = labelItems.filter(item => visibleIds.has(item.id) && !(plateSelected && item.id === selectedId));
 
   return (
     <>
@@ -377,10 +360,10 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
             </pattern>
           </defs>
           <g ref={layerRef}>
-            <path d={geometry.sphere} data-water="" className="fill-water" />
+            <path d={base.sphere} data-water="" className="fill-water" />
             <DomainPaths shapes={geometry.shapes} byId={data.byId} hatchId={hatchId} />
             <path
-              d={geometry.graticule}
+              d={base.graticule}
               fill="none"
               className="pointer-events-none stroke-graticule"
               strokeWidth={1}
@@ -389,9 +372,9 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
             <DomainHighlights shapes={geometry.shapesById} hoveredId={hoveredId} selectedId={selectedId} />
             <WallPaths shapes={geometry.shapesById} hoveredId={hoveredId} selectedId={selectedId} />
           </g>
-          <g ref={labelsRef}>
+          <g ref={labelsRef} data-label-layout={labelsComplete ? "complete" : "pending"}>
             {/* F-50: graticule labels under region labels, gated by zoom. */}
-            <GraticuleLabels items={geometry.graticuleLabels} transform={transform} />
+            <GraticuleLabels items={base.graticuleLabels} transform={transform} />
             <DomainLabels anchors={geometry.labels} selectedId={selectedId} />
             {/* F-32: every domain's name, inside its borders or on a water leader line. */}
             <RegionLabels items={visibleLabelItems} />

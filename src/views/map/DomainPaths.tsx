@@ -47,7 +47,7 @@ export const DomainPaths = memo(function DomainPaths({ shapes, byId, hatchId }: 
               d={shape.d}
               data-domain-id={shape.id}
               fill={byId.get(shape.id)?.color}
-              className="cursor-pointer stroke-domain-border"
+              className="cursor-pointer stroke-domain-border motion-safe:transition-opacity motion-safe:duration-150 motion-safe:starting:opacity-0"
               strokeWidth={1}
               {...STROKE}
             />
