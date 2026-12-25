@@ -513,6 +513,7 @@ export function GlobePulseLayer({ registry, visibleIds, store = appStore }: Glob
     <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
       <div
         key={pulse.key}
+        hidden
         data-selection-pulse={pulse.id}
         ref={(element) => {
           if (element === null) return;

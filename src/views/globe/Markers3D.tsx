@@ -60,9 +60,9 @@ export class MarkerRegistry {
   private label: { id: string; element: HTMLElement } | null = null;
 
   attach(id: string, element: HTMLElement): void {
+    // The element starts hidden in the DOM. React can reattach a callback ref on
+    // a later commit; hiding an already projected button here would blur it.
     this.elements.set(id, element);
-    // Hidden until the first frame has placed it.
-    placeMarker(element, null);
   }
 
   detach(id: string, element: HTMLElement): void {
@@ -1141,6 +1141,7 @@ export function MarkerLayer({
             key={domain.id}
             type="button"
             aria-label={domain.name}
+            hidden
             data-marker={domain.id}
             data-selected={isSelected ? "true" : undefined}
             ref={(element) => {
