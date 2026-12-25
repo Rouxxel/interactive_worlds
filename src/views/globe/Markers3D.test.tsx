@@ -134,7 +134,7 @@ describe("MarkerLayer", () => {
 
   const buttons = () => [...container.querySelectorAll<HTMLButtonElement>("button[data-marker]")];
 
-  function render(props: { labels?: readonly GlobeLabelItem[]; labelRegistry?: LabelRegistry } = {}): void {
+  function render(props: { visibleIds?: ReadonlySet<string>; labels?: readonly GlobeLabelItem[]; labelRegistry?: LabelRegistry } = {}): void {
     act(() =>
       root.render(
         <PlanetDataContext value={PLANET}>
@@ -188,6 +188,19 @@ describe("MarkerLayer", () => {
       expect(element).toBe(container.querySelector(`[data-marker="${tiny.id}"]`));
       expect(element?.hidden).toBe(true);
     }
+  });
+
+  it("keeps keyboard focus on a projected marker as the next region is published", () => {
+    render({ visibleIds: new Set(["manhattan"]) });
+    const marker = registry.get("manhattan")!;
+    placeMarker(marker, { x: 240, y: 180 });
+    marker.focus();
+
+    render({ visibleIds: new Set(["manhattan", "marville"]) });
+    expect(registry.get("manhattan")).toBe(marker);
+    expect(marker.hidden).toBe(false);
+    expect(document.activeElement).toBe(marker);
+    expect(registry.get("marville")?.hidden).toBe(true);
   });
 
   it("selects the domain on click without the click reaching the canvas", () => {
