@@ -390,15 +390,14 @@ describe("MapView (real pack)", () => {
    * 960×540 reference — F-52's fine inside-search retry added ~15%). Polls in short
    * `act` chunks rather than one fixed sleep: React only flushes updates when an
    * `act` scope exits, so the DOM is re-checked between chunks and the wait ends as
-   * soon as the first label group lands (a fixed sleep raced the pass on slow
-   * machines and saw zero groups).
+   * when the final placement batch lands.
    */
   const flushLabels = async () => {
     for (let i = 0; i < 24; i++) {
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 500));
       });
-      if (container.querySelector("g[data-rl]") !== null) return;
+      if (container.querySelector('[data-label-layout="complete"]')) return;
     }
   };
 

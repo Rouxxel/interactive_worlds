@@ -44,6 +44,8 @@ export const FALLBACK_SIZE: MapSize = { width: 960, height: 540 };
 const GRATICULE_STEP_DEG = 15;
 /** Spacing of the unclaimed-land hatch lines, in px at 1×. */
 const HATCH_PX = 6;
+/** Place a few large labels during the sweep. Defer dense collisions until all fills can paint. */
+const INITIAL_LABEL_COUNT = 6;
 /** Starting radius of the selection pulse ring in screen px; `.selection-pulse` scales it 8×. */
 export const PULSE_RADIUS_PX = 6;
 
@@ -178,23 +180,31 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
     return { shapes, shapesById: new Map(shapes.map(shape => [shape.id, shape])), labels, markers };
   }, [visibleIds, complete, features, projection, shapeFor, data]);
 
-  // Label placement needs the complete coastline for collision and leader
-  // checks. Let the region sweep paint first and prepare the inputs in slices.
-  // Keep the finished layout on a warm return; invalidate it on resize.
-  const [labelResult, setLabelResult] = useState<{ geometry: typeof geometry; items: RegionLabelItem[] } | null>(null);
-  const labelItems = labelResult?.geometry === geometry ? labelResult.items : [];
+  // Share projected paths with the reveal. Start label work after the first region
+  // and retain the finished layout for this pack and projection on a warm return.
+  const started = visibleIds.size > 0 || complete;
+  const [labelResult, setLabelResult] = useState<{ layout: typeof shapeFor; complete: boolean; items: RegionLabelItem[] } | null>(null);
+  const labelItems = labelResult?.layout === shapeFor ? labelResult.items : [];
+  const labelsComplete = labelResult?.layout === shapeFor && labelResult.complete;
+  const sweepComplete = useRef(complete);
+  const resumeLabels = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    sweepComplete.current = complete;
+    if (complete) resumeLabels.current?.();
+  }, [complete]);
   useEffect(() => {
-    if (!active || !complete || labelResult?.geometry === geometry) return;
+    if (!active || !started || labelsComplete) return;
     let cancelled = false;
     const prepare = async () => {
       const entries: PreparedLabelDomain[] = [];
       const occRings: ReturnType<typeof ringsOfPath>[] = [];
       const unclRings: ReturnType<typeof ringsOfPath>[] = [];
-      for (let i = 0; i < geometry.shapes.length; i++) {
-        if (i % 4 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0));
+      let i = 0;
+      for (const [id, feature] of features) {
+        if (i++ % 4 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0));
         if (cancelled) return;
-        const shape = geometry.shapes[i];
-        const feature = features.get(shape.id)!;
+        const shape = shapeFor(id);
+        if (!shape) continue;
         if (feature.geometry.type === "Polygon" || feature.geometry.type === "MultiPolygon") {
           (shape.kind === "unclaimed" ? unclRings : occRings).push(ringsOfPath(shape.d));
         }
@@ -206,12 +216,28 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
         );
         entries.push({ id: domain.id, name: domain.name, color: domain.color, prepared, area });
       }
-      const items = await computeRegionLabels({ projection, k: 1, entries, occRings, unclRings, cancelled: () => cancelled });
-      if (!cancelled) setLabelResult({ geometry, items });
+      const items = await computeRegionLabels({
+        projection, k: 1, entries, occRings, unclRings, cancelled: () => cancelled,
+        onProgress: batch => {
+          if (cancelled) return;
+          setLabelResult(previous => previous?.layout === shapeFor && previous.items.length >= batch.length
+            ? previous : { layout: shapeFor, complete: false, items: batch });
+          if (batch.length >= INITIAL_LABEL_COUNT && !sweepComplete.current) {
+            return new Promise<void>(resolve => { resumeLabels.current = resolve; });
+          }
+        },
+      });
+      if (!cancelled) {
+        setLabelResult({ layout: shapeFor, complete: true, items });
+      }
     };
     void prepare();
-    return () => { cancelled = true; };
-  }, [active, complete, geometry, features, data, projection, labelResult]);
+    return () => {
+      cancelled = true;
+      resumeLabels.current?.();
+      resumeLabels.current = null;
+    };
+  }, [active, started, labelsComplete, shapeFor, features, data, projection]);
 
   const applyTransform = useCallback((t: ZoomTransform) => {
     applyLayerTransform(layerRef.current, t);
@@ -308,7 +334,7 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
   // drawn twice. Tiny domains have no plate (their marker is just a dot), so theirs stay.
   const selectedDomain = selectedId === null ? undefined : data.byId.get(selectedId);
   const plateSelected = selectedDomain !== undefined && selectedDomain.tiny !== true;
-  const visibleLabelItems = plateSelected ? labelItems.filter((item) => item.id !== selectedId) : labelItems;
+  const visibleLabelItems = labelItems.filter(item => visibleIds.has(item.id) && !(plateSelected && item.id === selectedId));
 
   return (
     <>
@@ -346,7 +372,7 @@ export default function MapView({ store = appStore, active = true }: MapViewProp
             <DomainHighlights shapes={geometry.shapesById} hoveredId={hoveredId} selectedId={selectedId} />
             <WallPaths shapes={geometry.shapesById} hoveredId={hoveredId} selectedId={selectedId} />
           </g>
-          <g ref={labelsRef}>
+          <g ref={labelsRef} data-label-layout={labelsComplete ? "complete" : "pending"}>
             {/* F-50: graticule labels under region labels, gated by zoom. */}
             <GraticuleLabels items={base.graticuleLabels} transform={transform} />
             <DomainLabels anchors={geometry.labels} selectedId={selectedId} />
