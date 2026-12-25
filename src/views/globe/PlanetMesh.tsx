@@ -3,9 +3,9 @@ import type { ThreeEvent } from "@react-three/fiber";
 import { geoPath } from "d3-geo";
 import type { GeoContext } from "d3-geo";
 import type { Feature } from "geojson";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CanvasTexture, PerspectiveCamera, SphereGeometry, SRGBColorSpace } from "three";
-import type { Mesh, MeshBasicMaterial, Texture } from "three";
+import type { Mesh, MeshBasicMaterial } from "three";
 import { usePlanetData } from "../../App.tsx";
 import type { PlanetData } from "../../data/schema.ts";
 import { uvToLonLat } from "../../geo/coords.ts";
@@ -15,7 +15,7 @@ import { pickDomain } from "../../geo/pick.ts";
 import { appStore, useAppState } from "../../state/store.ts";
 import type { AppState } from "../../state/store.ts";
 import { applyFadeOpacity, HOVER_FADE_MS, OpacityFade, screenPxToSurfaceDeg } from "./cameraFocus.ts";
-import { runInSlices } from "./timeSlice.ts";
+import { createGlobePreview, type GlobeWork } from "./globeReveal.ts";
 import type { FillPaintRequest, FillPaintResponse } from "./textureWorker.ts";
 import { getReducedMotionQuery } from "./useOrbitControls.ts";
 
@@ -77,11 +77,13 @@ interface PlanetMeshProps {
   highlight: HighlightPalette;
   /** Cursor position (client px) while a mouse or pen hovers the globe, `null` when it leaves. */
   onPointer?: (position: { x: number; y: number } | null) => void;
-  /**
-   * Called with the fill-tile textures once they are painted (over several tasks). They are
-   * not uploaded yet: the caller uploads them when the GPU is free (`useWarmStart` in `GlobeView`).
-   */
-  onTextureReady?: (textures: Texture[]) => void;
+  border: string;
+  visibleIds: ReadonlySet<string>;
+  complete: boolean;
+  reducedMotion: boolean;
+  work: GlobeWork;
+  onColored: () => void;
+  onDetailed: () => void;
 }
 
 /** One fill tile: its column and row in the grid (row 0 is the north), canvas, texture and sphere patch. */
@@ -439,13 +441,28 @@ function setCursor(element: HTMLElement, cursor: string): void {
  * selection only repaint their overlay. Pointer input raycasts the base tiles: UV → lon/lat →
  * `pickDomain`.
  */
-export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: PlanetMeshProps) {
+export function PlanetMesh({
+  palette, border, highlight, onPointer, visibleIds, complete, reducedMotion, work, onColored, onDetailed,
+}: PlanetMeshProps) {
   const data = usePlanetData();
   const gl = useThree((state) => state.gl);
   const camera = useThree((state) => state.camera);
   const viewportHeight = useThree((state) => state.size.height);
-  const selectedId = useAppState(selectSelectedId);
-  const hoveredId = useAppState(selectHoveredId);
+  const selection = useAppState(selectSelectedId);
+  const hover = useAppState(selectHoveredId);
+  const selectedId = selection !== null && visibleIds.has(selection) ? selection : null;
+  const hoveredId = hover !== null && visibleIds.has(hover) ? hover : null;
+  const preview = useMemo(() => createGlobePreview(data, palette.water, border), [data, palette.water, border]);
+  useEffect(() => () => preview.map.dispose(), [preview]);
+  const [started, setStarted] = useState(false);
+  const [painted, setPainted] = useState(false);
+  const [detailed, setDetailed] = useState(false);
+  useEffect(() => {
+    if (detailed) preview.release();
+  }, [detailed, preview]);
+  const uploaded = useRef(0);
+  const elapsed = useRef(0);
+
 
   // The highlights and the tiles are built over a few tasks, then the effect below paints the
   // fill and cuts it into the tiles. Overlay meshes stay hidden while they show nothing, so
@@ -453,6 +470,7 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
   const [fill, setFill] = useState<Fill | null>(null);
   const [highlights, setHighlights] = useState<Highlights | null>(null);
   useEffect(() => {
+    if (!started) return;
     const size = gl.capabilities.maxTextureSize >= TEXTURE_SIZE.width ? TEXTURE_SIZE : FALLBACK_TEXTURE_SIZE;
     const maxAnisotropy = gl.capabilities.getMaxAnisotropy();
     const built: Fill = { size, tiles: [] };
@@ -463,7 +481,7 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
       }),
       ...tileCreateSteps(built, maxAnisotropy),
     ];
-    const cancel = runInSlices(steps, () => {
+    const cancel = work.slices(steps, () => {
       setHighlights(builtHighlights);
       setFill(built);
     });
@@ -472,31 +490,43 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
       disposeFill(built);
       disposeHighlights(builtHighlights);
     };
-  }, [gl]);
+  }, [gl, started, work]);
   const selectionOverlay = highlights?.selection ?? null;
   const hoverOverlay = highlights?.hover ?? null;
 
   useEffect(() => {
     if (fill === null) return;
-    const done = () => onTextureReady?.(fill.tiles.map((tile) => tile.map));
+    const done = () => setPainted(true);
     // The main-thread paint: short steps spread over tasks, then cut into the tiles.
     const paintHere = () => {
       // Created here rather than at mount: allocating 4096 × 2048 pixels takes a moment.
       const source = createFillCanvas(fill.size);
       const steps = fillTextureSteps(source, data, { ...fill.size, palette });
-      return runInSlices([...steps, ...tileCutSteps(fill, source)], done);
+      return work.slices([...steps, ...tileCutSteps(fill, source)], done);
     };
     if (!canPaintInWorker()) return paintHere();
 
     // Painting the 4096 × 2048 fill takes tens of ms of rasterisation; the worker does it off
     // the main thread and transfers one bitmap per tile. Any failure falls back to `paintHere`.
     let cancelFallback: (() => void) | null = null;
-    const worker = new Worker(new URL("./textureWorker.ts", import.meta.url), { type: "module" });
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL("./textureWorker.ts", import.meta.url), { type: "module" });
+    } catch {
+      return paintHere();
+    }
     const fallBack = () => {
       worker.terminate();
       if (cancelFallback === null) cancelFallback = paintHere();
     };
+    const abort = new AbortController();
     worker.onmessage = (event: MessageEvent<FillPaintResponse>) => {
+      if ("next" in event.data) {
+        void work.yield(abort.signal).then(() => worker.postMessage(null)).catch(error => {
+          if (!abort.signal.aborted) throw error;
+        });
+        return;
+      }
       if (!event.data.ok) {
         fallBack();
         return;
@@ -512,9 +542,29 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
     worker.postMessage(paintRequest(data, fill.size, palette));
     return () => {
       worker.terminate();
+      abort.abort();
       cancelFallback?.();
     };
-  }, [fill, data, palette, onTextureReady]);
+  }, [fill, data, palette, work]);
+
+  useFrame((_, delta) => {
+    if (detailed) return;
+    elapsed.current += Math.min(delta, 0.05) * 1000;
+    const settled = preview.update(visibleIds, elapsed.current, reducedMotion);
+    if (!started && (visibleIds.size > 0 || complete)) {
+      setStarted(true);
+      onColored();
+    }
+    if (!painted || fill === null) return;
+    // Upload off-screen tiles one at a time. Swap the whole sphere only after the
+    // last geographic fade and upload, so a rectangle can never appear mid-sweep.
+    if (uploaded.current < fill.tiles.length) {
+      gl.initTexture(fill.tiles[uploaded.current++].map);
+    } else if (complete && settled) {
+      setDetailed(true);
+      onDetailed();
+    }
+  });
 
   const [hoverFade] = useState(() => new OpacityFade(HOVER_FADE_MS));
   const hoverMaterialRef = useRef<MeshBasicMaterial>(null);
@@ -569,11 +619,12 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
 
   const pick = (event: ThreeEvent<PointerEvent | MouseEvent>): string | null | undefined => {
     const tile = (event.object.userData as { tile?: FillTile }).tile;
-    if (event.uv === undefined || tile === undefined) return undefined;
-    const { u, v } = tileUvToGlobal(tile.column, tile.row, event.uv);
+    if (event.uv === undefined) return undefined;
+    const { u, v } = tile ? tileUvToGlobal(tile.column, tile.row, event.uv) : { u: event.uv.x, v: event.uv.y };
     const fov = camera instanceof PerspectiveCamera ? camera.fov : DEFAULT_FOV_DEG;
     const toleranceDeg = screenPxToSurfaceDeg(SHIELD_TOLERANCE_PX, camera.position.length(), fov, viewportHeight);
-    return pickDomain(uvToLonLat(u, v), data, toleranceDeg);
+    const id = pickDomain(uvToLonLat(u, v), data, toleranceDeg);
+    return id !== null && visibleIds.has(id) ? id : null;
   };
 
   const onPointerMove = (event: ThreeEvent<PointerEvent>) => {
@@ -602,7 +653,13 @@ export function PlanetMesh({ palette, highlight, onPointer, onTextureReady }: Pl
     <>
       {/* The handlers sit on the group, so moving between tiles never counts as leaving the globe. */}
       <group onPointerMove={onPointerMove} onPointerOut={onPointerOut} onClick={onClick}>
-        {fill?.tiles.map((tile) => (
+        {!detailed && (
+          <mesh>
+            <sphereGeometry args={[1, WIDTH_SEGMENTS, HEIGHT_SEGMENTS]} />
+            <meshBasicMaterial map={preview.map} toneMapped={false} />
+          </mesh>
+        )}
+        {detailed && fill?.tiles.map((tile) => (
           <mesh key={`${tile.column}:${tile.row}`} geometry={tile.geometry} userData={{ tile }}>
             {/* Unlit and not tone-mapped, so the texture shows the exact token and domain colours. */}
             <meshBasicMaterial map={tile.map} toneMapped={false} />

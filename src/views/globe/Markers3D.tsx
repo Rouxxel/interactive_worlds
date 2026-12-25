@@ -378,14 +378,14 @@ const YIELD_EVERY = 8;
  * `region`/`wall` cells overwrite them, so occupied always wins any overlap. Yields to
  * the event loop every `YIELD_EVERY` polygons so pack load never blocks.
  */
-async function buildFreeGrid(features: readonly Feature[]): Promise<Uint8Array> {
+async function buildFreeGrid(features: readonly Feature[], next: () => Promise<void>): Promise<Uint8Array> {
   const grid = new Uint8Array(GRID_LON_CELLS * GRID_LAT_CELLS);
   let sinceYield = 0;
   const bump = async () => {
     sinceYield += 1;
     if (sinceYield >= YIELD_EVERY) {
       sinceYield = 0;
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await next();
     }
   };
   for (const poly of labelPolys(features, UNCLAIMED_KINDS)) {
@@ -419,7 +419,9 @@ function sideForPlacement(prepared: PreparedDomain, center: LabelPoint): LabelSi
  * height) and returns the lon/lat anchors plus the free-space grid. Async and chunked:
  * each domain is one `placeDomainLabels` call, yielding every few domains.
  */
-export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: number): Promise<GlobeLabels> {
+export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: number,
+  next: () => Promise<void> = () => new Promise(resolve => setTimeout(resolve, 0)),
+): Promise<GlobeLabels> {
   const featureById = new Map<string, Feature>();
   for (const feature of data.features.features) {
     const kind = feature.properties?.kind;
@@ -450,7 +452,7 @@ export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: num
     entries.push({ id: domain.id, name: domain.name, color: domain.color, prepared, area });
   }
 
-  const grid = await buildFreeGrid(data.features.features);
+  const grid = await buildFreeGrid(data.features.features, next);
   const isFree = (lon: number, lat: number) => grid[gridIndex(lon, lat)] !== GRID_OCCUPIED;
   const isWater = (lon: number, lat: number) => grid[gridIndex(lon, lat)] === 0;
 
@@ -546,7 +548,7 @@ export async function computeGlobeLabels(data: PlanetData, viewportHeightPx: num
         area: entry.area,
       });
     }
-    if ((i + 1) % YIELD_EVERY === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    if ((i + 1) % YIELD_EVERY === 0) await next();
   }
   // De-collision priority: larger regions keep their names (ties keep input order).
   items.sort((a, b) => b.area - a.area);
@@ -1037,6 +1039,7 @@ interface MarkerLayerProps {
   registry: MarkerRegistry;
   /** Computed region-name labels (F-33); empty until `computeGlobeLabels` finishes. */
   labels?: readonly GlobeLabelItem[];
+  visibleIds?: ReadonlySet<string>;
   /** Registry the projector uses to find each label's element and leader parts. */
   labelRegistry?: LabelRegistry;
   /** Store to read and update; defaults to the app singleton (tests pass their own). */
@@ -1059,18 +1062,19 @@ interface MarkerLayerProps {
 export function MarkerLayer({
   registry,
   labels = [],
+  visibleIds,
   labelRegistry,
   store = appStore,
 }: MarkerLayerProps) {
   const data = usePlanetData();
   const selectedId = useAppState(selectSelectedId, store);
   const markers = useMemo(() => tinyDomains(data.domains), [data]);
-  const selected = selectedId === null ? undefined : data.byId.get(selectedId);
+  const selected = selectedId === null || (visibleIds && !visibleIds.has(selectedId)) ? undefined : data.byId.get(selectedId);
 
   return (
     <div data-slot="globe-markers" className="pointer-events-none absolute inset-0 overflow-hidden">
       {labelRegistry !== undefined &&
-        labels.map((item) => (
+        labels.filter(item => !visibleIds || visibleIds.has(item.id)).map((item) => (
           <div
             key={item.key}
             aria-hidden="true"
@@ -1130,7 +1134,7 @@ export function MarkerLayer({
             </svg>
           </div>
         ))}
-      {markers.map((domain) => {
+      {markers.filter(domain => !visibleIds || visibleIds.has(domain.id)).map((domain) => {
         const isSelected = domain.id === selectedId;
         return (
           <button

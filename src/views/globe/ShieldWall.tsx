@@ -19,14 +19,14 @@ const SHIELD_STEP_DEG = 1;
 const RAD_TO_DEG = 180 / Math.PI;
 
 /** Every wall polyline of `data`, as lon/lat vertex lists. Only line-geometry walls. */
-function wallLines(data: PlanetData): Position[][] {
-  const lines: Position[][] = [];
+function wallLines(data: PlanetData): { id: string; points: Position[] }[] {
+  const lines: { id: string; points: Position[] }[] = [];
   for (const feature of data.features.features) {
     if (feature.properties?.kind !== "wall") continue;
     const { geometry } = feature;
     // Polygon walls are rendered by PlanetMesh (fill texture) and BorderLines.
-    if (geometry?.type === "LineString") lines.push(geometry.coordinates);
-    else if (geometry?.type === "MultiLineString") lines.push(...geometry.coordinates);
+    if (geometry?.type === "LineString") lines.push({ id: String(feature.id), points: geometry.coordinates });
+    else if (geometry?.type === "MultiLineString") lines.push(...geometry.coordinates.map(points => ({ id: String(feature.id), points })));
   }
   return lines;
 }
@@ -59,10 +59,11 @@ function densify(line: Position[], stepDeg: number, radius: number): number[] {
 interface ShieldWallProps {
   /** The `accent` token colour. */
   color: Color;
+  visibleIds: ReadonlySet<string>;
 }
 
 /** The Shield: wall features as a screen-space `Line2` about 2 px wide (ARCHITECTURE.md §2). */
-export function ShieldWall({ color }: ShieldWallProps) {
+export function ShieldWall({ color, visibleIds }: ShieldWallProps) {
   const data = usePlanetData();
   const width = useThree((state) => state.size.width);
   const height = useThree((state) => state.size.height);
@@ -75,11 +76,11 @@ export function ShieldWall({ color }: ShieldWallProps) {
   const lines = useMemo(
     () =>
       wallLines(data)
-        .filter((line) => line.length >= 2)
+        .filter((line) => line.points.length >= 2)
         .map((line) => {
           const geometry = new LineGeometry();
-          geometry.setPositions(densify(line, SHIELD_STEP_DEG, SHIELD_RADIUS));
-          return new Line2(geometry, material);
+          geometry.setPositions(densify(line.points, SHIELD_STEP_DEG, SHIELD_RADIUS));
+          return { id: line.id, mesh: new Line2(geometry, material) };
         }),
     [data, material],
   );
@@ -92,7 +93,7 @@ export function ShieldWall({ color }: ShieldWallProps) {
   useEffect(() => () => material.dispose(), [material]);
   useEffect(
     () => () => {
-      for (const line of lines) line.geometry.dispose();
+      for (const line of lines) line.mesh.geometry.dispose();
     },
     [lines],
   );
@@ -100,7 +101,7 @@ export function ShieldWall({ color }: ShieldWallProps) {
   return (
     <group>
       {lines.map((line) => (
-        <primitive key={line.uuid} object={line} />
+        <primitive key={line.mesh.uuid} object={line.mesh} visible={visibleIds.has(line.id)} />
       ))}
     </group>
   );
