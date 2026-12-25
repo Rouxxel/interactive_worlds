@@ -389,7 +389,7 @@ describe("MapView (real pack)", () => {
    * Waits out the async label pass (the chunked once-per-load placement, ~4 s at the
    * 960×540 reference — F-52's fine inside-search retry added ~15%). Polls in short
    * `act` chunks rather than one fixed sleep: React only flushes updates when an
-   * `act` scope exits, so the DOM is re-checked between chunks and the wait ends as
+   * `act` scope exits, so the DOM is re-checked between chunks and the wait ends
    * when the final placement batch lands.
    */
   const flushLabels = async () => {

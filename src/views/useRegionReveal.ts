@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 interface RevealDomain {
   id: string;
@@ -35,7 +35,7 @@ class RegionSequence {
     return () => { this.listeners.delete(notify); };
   };
 
-  run(selected: string | null, reduced: boolean) {
+  run(selected: string | null, reduced: boolean, selectionChanged: boolean) {
     if (this.current.size === this.all.size) return;
     const publish = (ids: ReadonlySet<string>) => {
       this.current = ids;
@@ -45,9 +45,15 @@ class RegionSequence {
       publish(this.all);
       return;
     }
+    // A deliberate selection must draw its shape and pulse together on the next
+    // paint. An initial deep link still follows the empty destination frame.
+    if (selectionChanged && selected !== null && this.all.has(selected) && !this.current.has(selected)) {
+      publish(new Set(this.current).add(selected));
+    }
     // Resuming or selecting a new domain reorders only the remaining work.
     const pending = this.order.filter(id => !this.current.has(id) && id !== selected);
     if (selected !== null && this.all.has(selected) && !this.current.has(selected)) pending.unshift(selected);
+    if (pending.length === 0) return;
     let next = 0;
     let frame = 0;
     const tick = () => {
@@ -72,8 +78,12 @@ export function useRegionReveal(domains: readonly RevealDomain[], active: boolea
   const sequence = useMemo(() => new RegionSequence(domains), [domains]);
   const reducedMotion = useSyncExternalStore(subscribeMotion, prefersReducedMotion, () => true);
   const visibleIds = useSyncExternalStore(sequence.subscribe, sequence.snapshot, sequence.snapshot);
+  const priorSelection = useRef(selectedId);
   useEffect(() => {
-    if (active && ready) return sequence.run(selectedId, reducedMotion);
+    if (!active || !ready) return;
+    const selectionChanged = priorSelection.current !== selectedId;
+    priorSelection.current = selectedId;
+    return sequence.run(selectedId, reducedMotion, selectionChanged);
   }, [sequence, active, ready, selectedId, reducedMotion]);
   return { visibleIds, complete: visibleIds.size === sequence.order.length, reducedMotion };
 }

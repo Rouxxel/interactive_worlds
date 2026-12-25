@@ -51,9 +51,8 @@ it("paints the empty view, reveals from the west, pauses and resumes with the se
   view.frame();
   expect(view.read()).toBe("west");
   view.render(true, "east");
-  view.frame();
-  view.frame();
   expect(view.read()).toBe("west,east");
+  view.frame();
   view.frame();
   expect(view.read()).toBe("west,east,middle");
   view.render(false);
